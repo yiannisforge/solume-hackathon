@@ -1,0 +1,34 @@
+/**
+ * Free, DEX-native pool sources that work from Cloudflare Workers (unlike the
+ * keyless GeckoTerminal API, which throttles Cloudflare's shared egress IPs).
+ * They discover a verified asset's eligible USDC/SOL pools on their own DEX and
+ * refresh those pools' market state. Windows a source cannot provide are null.
+ */
+import type { HttpClient } from '../../lib/http';
+import type { Logger } from '../../lib/log';
+import type { NormalizedPool } from '../market/types';
+
+export interface PoolSourceContext {
+  http: HttpClient;
+  log: Logger;
+  now: () => number;
+}
+
+export interface KnownPool {
+  address: string;
+  dexId: string;
+  baseMint: string;
+  quoteMint: string;
+  poolCreatedAt: number | null;
+}
+
+export interface PoolSource {
+  readonly id: string;
+  readonly label: string;
+  /** Pools of this DEX pairing `assetMint` with canonical USDC or WSOL. */
+  discoverEligiblePools(assetMint: string, ctx: PoolSourceContext): Promise<NormalizedPool[]>;
+  /** Whether this source refreshes market data for a stored pool. */
+  refreshes(pool: Pick<KnownPool, 'dexId'>): boolean;
+  /** Fresh market data for known pools of this source (omits pools it no longer knows). */
+  refreshPools(pools: KnownPool[], ctx: PoolSourceContext): Promise<NormalizedPool[]>;
+}

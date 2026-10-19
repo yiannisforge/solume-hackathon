@@ -1,0 +1,51 @@
+{
+  "$schema": "node_modules/wrangler/config-schema.json",
+  "name": "solume",
+  "main": "src/worker/index.ts",
+  "compatibility_date": "2026-10-01",
+  "compatibility_flags": ["nodejs_compat"],
+
+  // React build output is served by Workers Static Assets. Only /api/* runs the
+  // Worker first; every other path is a static asset or falls back to index.html.
+  "assets": {
+    "not_found_handling": "single-page-application",
+    "run_worker_first": ["/api/*"]
+  },
+
+  "d1_databases": [
+    {
+      "binding": "DB",
+      "database_name": "solume",
+      // Your D1 id (from `npx wrangler d1 create solume`). Replace it if you deploy to another account.
+      // Local development (vite dev / --local) never touches the remote database.
+      "database_id": "b36c3401-58b1-4b07-b692-510e6bf3424a",
+      "migrations_dir": "migrations"
+    }
+  ],
+
+  // All times UTC. Jobs share a D1-backed per-minute call budget for the market
+  // data provider, so overlapping schedules cannot exceed provider rate limits.
+  "triggers": {
+    "crons": [
+      "* * * * *",          // market tick: new-pool discovery + market refresh
+      "*/15 * * * *",       // tokenized-asset source sync + DEX enrichment
+      "5,20,35,50 * * * *", // known-asset pool reconciliation
+      "40 * * * *"          // housekeeping
+    ]
+  },
+
+  "vars": {
+    "ENVIRONMENT": "production",
+    "LOG_LEVEL": "info",
+    // "public" (keyless GeckoTerminal), "demo" or "pro" (CoinGecko onchain; needs COINGECKO_API_KEY secret)
+    "MARKET_API_TIER": "demo",
+    // Optional override. Defaults: public 9/min, demo 25/min, pro 400/min.
+    "MARKET_CALLS_PER_MINUTE": "",
+    "NEW_BADGE_HOURS": "24",
+    "STALE_AFTER_MINUTES": "15"
+  },
+
+  "observability": {
+    "enabled": true
+  }
+}

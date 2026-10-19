@@ -1,0 +1,19 @@
+# Local development overrides (copy to .dev.vars — it is gitignored).
+# Everything here is OPTIONAL: Solume runs entirely on free, keyless sources.
+
+# --- Development-only -------------------------------------------------------
+ENVIRONMENT=development
+LOG_LEVEL=info
+# Enables POST /api/admin/jobs/:job locally (any string you like).
+ADMIN_TOKEN=change-me-local-only
+
+# --- Optional free credentials (production: use `wrangler secret put`) -------
+# Free Jupiter API key (portal.jup.ag): 1 req/s per organisation instead of keyless 0.5 req/s per IP.
+# JUPITER_API_KEY=
+# Your own free Solana RPC endpoint, tried first for Token-2022 fee inspection.
+# SOLANA_RPC_URL=
+# tokens.xyz registry API key (enables the tokens.xyz corroboration source).
+# TOKENS_XYZ_API_KEY=
+# Free CoinGecko Demo key: only improves the optional server-side GeckoTerminal path.
+# MARKET_API_TIER=demo
+# COINGECKO_API_KEY=

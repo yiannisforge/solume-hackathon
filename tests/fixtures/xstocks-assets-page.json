@@ -1,0 +1,174 @@
+{
+ "nodes": [
+  {
+   "id": "61ffe1d8-8ea0-42d7-9ac0-9501f85ad14f",
+   "name": "Take-Two Interactive Software xStock",
+   "symbol": "TTWOx",
+   "isin": "CH1580494206",
+   "underlyingSymbol": "TTWO",
+   "underlyingIsin": "US8740541094",
+   "underlying": {
+    "symbol": "TTWO",
+    "isin": "US8740541094",
+    "type": null,
+    "currency": "USD",
+    "exchange": {
+     "mic": "XNAS",
+     "abbreviation": "NASDAQ",
+     "name": "Nasdaq Stock Market",
+     "timezone": "America/New_York",
+     "country": "US"
+    }
+   },
+   "description": "Take-Two Interactive Software xStock",
+   "logo": "https://xstocks-metadata.backed.fi/logos/tokens/TTWOx.png",
+   "isTradingHalted": false,
+   "deployments": [
+    {
+     "address": "0x3234421fa54ddf0eb750ae04680cc0c4d2de2721",
+     "network": "Ethereum"
+    },
+    {
+     "address": "XssvmC28hqLgtT5kf8R8eAv3mejy4XftJ6MXB8QywTa",
+     "network": "Solana"
+    }
+   ]
+  },
+  {
+   "id": "96f43a87-976b-4076-ac84-394966c32a90",
+   "name": "Tesla xStock",
+   "symbol": "TSLAx",
+   "isin": "CH1436219252",
+   "underlyingSymbol": "TSLA",
+   "underlyingIsin": "US88160R1014",
+   "underlying": {
+    "symbol": "TSLA",
+    "isin": "US88160R1014",
+    "type": null,
+    "currency": "USD",
+    "exchange": {
+     "mic": "XNAS",
+     "abbreviation": "NASDAQ",
+     "name": "Nasdaq Stock Market",
+     "timezone": "America/New_York",
+     "country": "US"
+    }
+   },
+   "description": "Tesla xStock",
+   "logo": "https://xstocks-metadata.backed.fi/logos/tokens/TSLAx.png",
+   "isTradingHalted": false,
+   "deployments": [
+    {
+     "address": "0x8ad3c73f833d3f9a523ab01476625f269aeb7cf0",
+     "network": "Ethereum"
+    },
+    {
+     "address": "XsDoVfqeBukxuZHWhdvWHBhgEHjGNst4MLodqsJHzoB",
+     "network": "Solana"
+    }
+   ]
+  },
+  {
+   "id": "485139d7-a02e-4ff3-a827-049ce487b941",
+   "name": "Gold xStock",
+   "symbol": "GLDx",
+   "isin": "CH1436219740",
+   "underlyingSymbol": "GLD",
+   "underlyingIsin": "US78463V1070",
+   "underlying": {
+    "symbol": "GLD",
+    "isin": "US78463V1070",
+    "type": null,
+    "currency": "USD",
+    "exchange": {
+     "mic": "ARCX",
+     "abbreviation": "ARCA",
+     "name": "NYSE Arca",
+     "timezone": "America/New_York",
+     "country": "US"
+    }
+   },
+   "description": "Gold xStock",
+   "logo": "https://xstocks-metadata.backed.fi/logos/tokens/GLDx.png",
+   "isTradingHalted": false,
+   "deployments": [
+    {
+     "address": "0x2380f2673c640fb67e2d6b55b44c62f0e0e69da9",
+     "network": "Ethereum"
+    },
+    {
+     "address": "Xsv9hRk1z5ystj9MhnA7Lq4vjSsLwzL2nxrwmwtD3re",
+     "network": "Solana"
+    }
+   ]
+  },
+  {
+   "id": "37c22ceb-052c-4713-b8d8-3288868f42c7",
+   "name": "iShares 0-3 Month Treasury Bond ETF xStock",
+   "symbol": "SGOVx",
+   "isin": "CH1500008805",
+   "underlyingSymbol": "SGOV",
+   "underlyingIsin": "US46436E7186",
+   "underlying": {
+    "symbol": "SGOV",
+    "isin": "US46436E7186",
+    "type": null,
+    "currency": "USD",
+    "exchange": {
+     "mic": "XNYS",
+     "abbreviation": "NYSE",
+     "name": "New York Stock Exchange",
+     "timezone": "America/New_York",
+     "country": "US"
+    }
+   },
+   "description": "iShares 0-3 Month Treasury Bond ETF xStock",
+   "logo": "https://xstocks-metadata.backed.fi/logos/tokens/SGOVx.png",
+   "isTradingHalted": false,
+   "deployments": [
+    {
+     "address": "0x2dafa4732c8c1b25701a33b05f10f437f9599326",
+     "network": "Ethereum"
+    },
+    {
+     "address": "XsYD72ntjj7ZwoFDZCDmN2gamTcLpnywqvG7PQN5vCN",
+     "network": "Solana"
+    }
+   ]
+  },
+  {
+   "id": "00000000-0000-0000-0000-000000000000",
+   "name": "SP500 xStock",
+   "symbol": "NOSOLx",
+   "isin": "CH1436219716",
+   "underlyingSymbol": "SPY",
+   "underlyingIsin": "US78462F1030",
+   "underlying": {
+    "symbol": "SPY",
+    "isin": "US78462F1030",
+    "type": null,
+    "currency": "USD",
+    "exchange": {
+     "mic": "ARCX",
+     "abbreviation": "ARCA",
+     "name": "NYSE Arca",
+     "timezone": "America/New_York",
+     "country": "US"
+    }
+   },
+   "description": "SP500 xStock",
+   "logo": "https://xstocks-metadata.backed.fi/logos/tokens/SPYx.png",
+   "isTradingHalted": false,
+   "deployments": [
+    {
+     "address": "0x90a2a4c76b5d8c0bc892a69ea28aa775a8f2dd48",
+     "network": "Ethereum"
+    }
+   ]
+  }
+ ],
+ "page": {
+  "currentPage": 0,
+  "hasNextPage": false
+ }
+}

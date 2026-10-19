@@ -1,0 +1,116 @@
+[
+ {
+  "coingeckoId": null,
+  "displayName": "Take-Two Interactive Software, Inc.",
+  "symbol": "TTWO.US",
+  "tokens": [
+   {
+    "blockchain": "Solana",
+    "contractAddress": "TTWofwAge91oFhZs7kpQdyrVRkmevgM88xijGvQFbKo",
+    "depositEnabled": true,
+    "displayName": "Take-Two Interactive Software, Inc.",
+    "maximumWithdrawal": null,
+    "minimumDeposit": "0.0025",
+    "minimumWithdrawal": "0.005",
+    "nativeDecimals": 6,
+    "withdrawEnabled": true,
+    "withdrawalFee": "0.0025"
+   }
+  ]
+ },
+ {
+  "coingeckoId": null,
+  "displayName": "SpaceX",
+  "symbol": "SPCX.US",
+  "tokens": [
+   {
+    "blockchain": "Solana",
+    "contractAddress": "SPCXxcqXj6e5dJDVNovHN8744zkbhM2bYudU45BimGb",
+    "depositEnabled": true,
+    "displayName": "SpaceX",
+    "maximumWithdrawal": null,
+    "minimumDeposit": "0.004",
+    "minimumWithdrawal": "0.008",
+    "nativeDecimals": 6,
+    "withdrawEnabled": true,
+    "withdrawalFee": "0.004"
+   }
+  ]
+ },
+ {
+  "coingeckoId": null,
+  "displayName": "United States Oil Fund, LP",
+  "symbol": "USO.US",
+  "tokens": [
+   {
+    "blockchain": "Solana",
+    "contractAddress": "USNv3NkKA27Dh4nsHJDPhW4VoEcTQmjoZyJt2dqdwFu",
+    "depositEnabled": true,
+    "displayName": "United States Oil Fund, LP",
+    "maximumWithdrawal": null,
+    "minimumDeposit": "0.004",
+    "minimumWithdrawal": "0.008",
+    "nativeDecimals": 6,
+    "withdrawEnabled": true,
+    "withdrawalFee": "0.004"
+   }
+  ]
+ },
+ {
+  "coingeckoId": null,
+  "displayName": "Apple Inc.",
+  "symbol": "AAPL.US",
+  "tokens": [
+   {
+    "blockchain": "Solana",
+    "contractAddress": "AAPLEDt8RpzPgXyhvFzkMBofvFSQw9gpeMCoUdPdLnB8",
+    "depositEnabled": false,
+    "displayName": "Apple Inc.",
+    "maximumWithdrawal": null,
+    "minimumDeposit": "0.0015",
+    "minimumWithdrawal": "0.003",
+    "nativeDecimals": 6,
+    "withdrawEnabled": false,
+    "withdrawalFee": "0.0015"
+   }
+  ]
+ },
+ {
+  "coingeckoId": "solana",
+  "displayName": "Solana",
+  "symbol": "SOL",
+  "tokens": [
+   {
+    "blockchain": "Solana",
+    "contractAddress": "So1",
+    "depositEnabled": true,
+    "displayName": "Solana",
+    "maximumWithdrawal": null,
+    "minimumDeposit": "0.005",
+    "minimumWithdrawal": "0.01",
+    "nativeDecimals": 9,
+    "withdrawEnabled": true,
+    "withdrawalFee": "0.005"
+   }
+  ]
+ },
+ {
+  "coingeckoId": "usd-coin",
+  "displayName": "USD Coin",
+  "symbol": "USDC",
+  "tokens": [
+   {
+    "blockchain": "Solana",
+    "contractAddress": "EPjFWdd5AufqSSqeM2qN1xzybapC8G4wEGGkZwyTDt1v",
+    "depositEnabled": true,
+    "displayName": "USD Coin",
+    "maximumWithdrawal": null,
+    "minimumDeposit": "0.5",
+    "minimumWithdrawal": "1",
+    "nativeDecimals": 6,
+    "withdrawEnabled": true,
+    "withdrawalFee": "0.5"
+   }
+  ]
+ }
+]
