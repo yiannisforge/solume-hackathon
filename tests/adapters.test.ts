@@ -4,15 +4,12 @@ import { findCsvLink, normalizeOndoCsvRow, ondoAdapter, parseSolanaTokenRows } f
 import { xStocksAdapter } from '../src/worker/providers/rwa/xstocks';
 import { normalizeSuperstateInstrument } from '../src/worker/providers/rwa/superstate';
 import { normalizeJupiterToken } from '../src/worker/providers/rwa/jupiter';
-import { createGeckoTerminalProvider } from '../src/worker/providers/market/geckoterminal';
 import { meteoraDlmmEnrichment, parseMeteoraDlmmPool } from '../src/worker/providers/dex/meteora';
 import { parseCsvObjects } from '../src/worker/lib/csv';
 import { createHttpClient } from '../src/worker/lib/http';
 import { silentLogger } from '../src/worker/lib/log';
-import { unlimitedGate } from '../src/worker/lib/rate-budget';
 import xstocksPage from './fixtures/xstocks-assets-page.json';
 import backpackAssets from './fixtures/backpack-assets.json';
-import gtPoolsMulti from './fixtures/gt-pools-multi.json';
 import meteoraPool from './fixtures/meteora-dlmm-pool.json';
 import ondoCsv from './fixtures/ondo-tokens.csv?raw';
 import ondoMarkdown from './fixtures/ondo-addresses.md?raw';
@@ -106,48 +103,6 @@ describe('Superstate & Jupiter normalisation', () => {
     const t = normalizeJupiterToken({ id: 'TTWofwAge91oFhZs7kpQdyrVRkmevgM88xijGvQFbKo', name: 'Take-Two - Backpack Securities', symbol: 'TTWO', tags: ['verified', 'stocks', 'rwa', 'backpack'], liquidity: 1_000_000 }, base);
     expect(t).toMatchObject({ issuerId: 'backpack', marketHintUsd: 1_000_000 });
     expect(normalizeJupiterToken({ id: 'DezXAZ8z7PnrnRJjz3wXBoRgixCa6xjnB7YaB1pPB263', name: 'Bonk', symbol: 'BONK', tags: ['verified'] }, base)).toBeNull();
-  });
-});
-
-describe('GeckoTerminal adapter', () => {
-  it('normalises pools with dex identity, mints, native windows and creation time', async () => {
-    const provider = createGeckoTerminalProvider({
-      http: createHttpClient(silentLogger, fetchFrom({ 'https://api.geckoterminal.com/': json(gtPoolsMulti) }), async () => undefined),
-      gate: unlimitedGate(),
-      tier: 'public',
-      apiKey: null,
-      maxBatchSize: 30,
-    });
-    const pools = await provider.getPoolMarketData(['6PTm7MkUmtsLU7w6dWrMHJAt8PnzoCgcZdKyTKEhUAPL']);
-    expect(pools.length).toBe(4);
-    const zerofi = pools.find((p) => p.dexId === 'zerofi')!; // a DEX Solume has no special knowledge of
-    expect(zerofi.dexName).toBe('ZeroFi');
-    expect(zerofi.base).toMatchObject({ mint: 'TTWofwAge91oFhZs7kpQdyrVRkmevgM88xijGvQFbKo', symbol: 'TTWO' });
-    expect(zerofi.quote.mint).toBe('EPjFWdd5AufqSSqeM2qN1xzybapC8G4wEGGkZwyTDt1v');
-    expect(zerofi.market?.volume['5m']).toBeCloseTo(1410.2200025881, 6);
-    expect(zerofi.market?.volume['24h']).toBeCloseTo(354637.260646647, 6);
-    expect(pools.find((p) => p.dexId === 'meteora')?.dexName).toBe('Meteora');
-  });
-
-  it('sends the CoinGecko key only on keyed tiers', async () => {
-    const seen: { url: string; headers: Headers }[] = [];
-    const provider = createGeckoTerminalProvider({
-      http: createHttpClient(
-        silentLogger,
-        async (url, init) => {
-          seen.push({ url, headers: new Headers(init?.headers) });
-          return new Response(JSON.stringify({ data: [] }));
-        },
-        async () => undefined,
-      ),
-      gate: unlimitedGate(),
-      tier: 'pro',
-      apiKey: 'test-key',
-      maxBatchSize: 50,
-    });
-    await provider.getNewPools(1);
-    expect(seen[0]?.url).toMatch(/^https:\/\/pro-api\.coingecko\.com\/api\/v3\/onchain\/networks\/solana\/new_pools/);
-    expect(seen[0]?.headers.get('x-cg-pro-api-key')).toBe('test-key');
   });
 });
 

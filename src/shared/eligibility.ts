@@ -1,6 +1,6 @@
 /**
  * Customer-facing pool eligibility, shared by the Worker (aggregation/API) and
- * the browser (on-demand GeckoTerminal pools), so both apply the same rule.
+ * the browser, so both apply the same rule.
  *
  * A pool is eligible for an asset only when:
  *   - one side is exactly the asset's mint, and
@@ -21,7 +21,7 @@ export const CANONICAL_QUOTES: Readonly<Record<string, QuoteKind>> = {
 /**
  * Pump.fun bonding curves ("pump-fun") and Pump.fun's own AMM ("pumpswap") are
  * excluded from every customer-facing figure. Ids are as reported by the pool
- * providers (GeckoTerminal style and DexPaprika style spellings).
+ * pool data (common spellings of the Pump.fun family).
  */
 export const EXCLUDED_DEX_IDS: ReadonlySet<string> = new Set(['pump-fun', 'pumpfun', 'pump_fun', 'pumpswap', 'pump-swap']);
 
@@ -65,13 +65,30 @@ export function displaySymbol(mint: string, symbol: string | null | undefined): 
   return symbol ?? '?';
 }
 
-/** "TTWO / USDC" with the asset first and canonical quote naming. */
-export function displayPair(pool: { baseMint: string; quoteMint: string; baseSymbol: string | null; quoteSymbol: string | null }, assetMint: string | null): string {
-  const base = displaySymbol(pool.baseMint, pool.baseSymbol);
-  const quote = displaySymbol(pool.quoteMint, pool.quoteSymbol);
+/**
+ * "MSFTx / SOL": the asset first, labelled from its own exact-mint record when
+ * given; the other side named by exact mint (WSOL → SOL). Pool-reported symbols
+ * are only a fallback, and a canonical-quote name on a non-canonical mint (a
+ * provider listing the sides in the other order) is never trusted.
+ */
+export function displayPair(
+  pool: { baseMint: string; quoteMint: string; baseSymbol: string | null; quoteSymbol: string | null },
+  assetMint: string | null,
+  assetSymbol?: string | null,
+): string {
+  const label = (mint: string, symbol: string | null) => {
+    if (CANONICAL_QUOTES[mint]) return CANONICAL_QUOTES[mint];
+    if (assetMint && mint === assetMint && assetSymbol) return assetSymbol;
+    return symbol && !QUOTE_NAMES.has(symbol.toUpperCase()) ? symbol : shortMint(mint);
+  };
+  const base = label(pool.baseMint, pool.baseSymbol);
+  const quote = label(pool.quoteMint, pool.quoteSymbol);
   if (assetMint && pool.quoteMint === assetMint) return `${quote} / ${base}`;
   return `${base} / ${quote}`;
 }
+
+const QUOTE_NAMES: ReadonlySet<string> = new Set(['SOL', 'WSOL', 'USDC']);
+const shortMint = (mint: string) => `${mint.slice(0, 4)}…${mint.slice(-4)}`;
 
 /** Human DEX names for known ids; unknown ids are title-cased ("some-new-dex" → "Some New Dex"). */
 const DEX_NAMES: Record<string, string> = {
@@ -93,4 +110,31 @@ const DEX_NAMES: Record<string, string> = {
 export function dexDisplayName(dexId: string, providerName?: string | null): string {
   if (providerName && providerName.trim() !== '' && providerName !== dexId) return providerName;
   return DEX_NAMES[dexId] ?? dexId.split(/[-_]/).map((w) => (w ? w[0]!.toUpperCase() + w.slice(1) : w)).join(' ');
+}
+
+/**
+ * DEX family: the venue a user thinks of ("Meteora", "Raydium"), grouping a DEX's
+ * pool programs. Volume shares, "Top DEX" and NEW POOL ("first pool for this
+ * asset on this DEX") work per family. Unknown DEX ids are their own family.
+ */
+export function dexFamily(dexId: string): string {
+  const id = dexId.toLowerCase();
+  if (id === 'meteora' || id.startsWith('meteora-')) return 'meteora';
+  if (id === 'raydium' || id.startsWith('raydium-')) return 'raydium';
+  if (id === 'orca' || id.startsWith('orca-')) return 'orca';
+  return id;
+}
+
+const FAMILY_NAMES: Record<string, string> = { meteora: 'Meteora', raydium: 'Raydium', orca: 'Orca' };
+
+export function dexFamilyName(family: string): string {
+  return FAMILY_NAMES[family] ?? dexDisplayName(family);
+}
+
+/** SQL equivalent of dexFamily() for a column (keep in sync). */
+export function dexFamilySql(column: string): string {
+  return `CASE WHEN ${column} = 'meteora' OR ${column} LIKE 'meteora-%' THEN 'meteora'
+               WHEN ${column} = 'raydium' OR ${column} LIKE 'raydium-%' THEN 'raydium'
+               WHEN ${column} = 'orca' OR ${column} LIKE 'orca-%' THEN 'orca'
+               ELSE LOWER(${column}) END`;
 }

@@ -1,0 +1,477 @@
+/**
+ * Live market service: current market values (≤ 60 s) for what is on screen.
+ *
+ * Holds the latest Jupiter headline per token and the latest snapshot per pool
+ * in memory, each with the time it was fetched. It refreshes only what someone
+ * is looking at, in priority order:
+ *   1. expanded assets — pools refreshed immediately on request (Meteora
+ *      first) and every ~15 s while open;
+ *   2. the visible Markets page — headline every ~20 s, pools every ~25 s;
+ *   3. nothing else: interest expires ~45 s after the last request.
+ * Background assets are left to the cron jobs (D1), whose values are never
+ * displayed as current.
+ *
+ * Sources (all free, keyless): Jupiter Tokens API; Meteora DLMM and DAMM v2
+ * Data APIs (per asset, plus 5-minute candles for 5m/6h when that timeframe is
+ * on screen); Raydium v3 and Orca (batched by pool address).
+ */
+import { LIVE_MAX_AGE_MS, type Timeframe } from '../../shared/domain';
+import type { FeeValue } from '../../shared/pools';
+import type { HttpClient } from '../lib/http';
+import type { Logger } from '../lib/log';
+import { errorMessage } from '../lib/log';
+import type { RequestGate } from '../lib/rate-budget';
+import { chunk, mapWithConcurrency } from '../lib/util';
+import type { PoolEnrichment } from '../providers/dex/types';
+import type { TokenMarketProvider, TokenMarketStats } from '../providers/market/jupiter-tokens';
+import type { NormalizedPool } from '../providers/market/types';
+import { DAMM_V2, DLMM, fetchCandleWindows, listEligibleMeteoraPools } from '../providers/pools/meteora-pools';
+import { orcaPoolSource } from '../providers/pools/orca-pools';
+import { raydiumPoolSource } from '../providers/pools/raydium-pools';
+import type { KnownPool } from '../providers/pools/types';
+
+export const LIVE_TIMING = {
+  tokenRefreshAfterMs: 20_000,
+  visiblePoolRefreshAfterMs: 25_000,
+  expandedPoolRefreshAfterMs: 15_000,
+  /** Interest lapses this long after the last request (the browser polls every ~10 s). */
+  interestTtlMs: 45_000,
+  /** Longest a request waits for a refresh before answering with what it has. */
+  waitTimeoutMs: 6_000,
+  /** A visible page with no live pool values yet waits this long for the first refresh. */
+  coldStartWaitMs: 2_500,
+} as const;
+
+export interface LivePoolRef {
+  address: string;
+  dexId: string;
+  baseMint: string;
+  quoteMint: string;
+  poolCreatedAt: number | null;
+}
+
+export interface LiveAssetRequest {
+  mint: string;
+  pools: LivePoolRef[];
+}
+
+export interface LiveRequest {
+  tf: Timeframe;
+  /** Mints whose headline (Jupiter) must be live. */
+  tokens: string[];
+  /** Assets whose eligible pools must be live. */
+  assets: LiveAssetRequest[];
+  /** expanded = refresh this asset's pools now and wait for them. */
+  mode: 'visible' | 'expanded';
+}
+
+export interface LivePool {
+  address: string;
+  source: string;
+  /** When the source call that produced this snapshot started. */
+  at: number;
+  /** The source answered (at `at`) but no longer lists this pool. */
+  missing: boolean;
+  /** Timeframes whose window (from 5-minute candles) could not be fetched for this snapshot. */
+  missingWindows: Timeframe[];
+  baseMint: string;
+  quoteMint: string;
+  volume: Record<Timeframe, number | null>;
+  fees: Partial<Record<Timeframe, FeeValue>> | null;
+  liquidityUsd: number | null;
+  basePriceUsd: number | null;
+  quotePriceUsd: number | null;
+  enrichment: PoolEnrichment | null;
+}
+
+export interface LiveToken {
+  at: number;
+  /** null = Jupiter does not know this token. */
+  stats: TokenMarketStats | null;
+}
+
+export interface LiveResponse {
+  now: number;
+  tokens: Record<string, LiveToken>;
+  pools: Record<string, LivePool>;
+  /** Eligible pools a source listed that the request did not (to store as structure). */
+  discovered: NormalizedPool[];
+}
+
+export interface LiveDeps {
+  http: HttpClient;
+  log: Logger;
+  now: () => number;
+  jupiter: TokenMarketProvider;
+}
+
+interface Source {
+  id: string;
+  /** Live sources in refresh priority order: Meteora first. */
+  priority: number;
+  handles(dexId: string): boolean;
+  kind: 'asset' | 'pools';
+  listAsset?(http: HttpClient, mint: string, now: number, interactive: boolean): Promise<NormalizedPool[]>;
+  candles?(http: HttpClient, address: string, now: number): Promise<{ m5: number | null; h6: number | null }>;
+  refreshPools?(pools: KnownPool[], deps: LiveDeps): Promise<NormalizedPool[]>;
+}
+
+export const LIVE_SOURCES: Source[] = [
+  {
+    id: DLMM.id,
+    priority: 0,
+    handles: (d) => d === DLMM.dexId,
+    kind: 'asset',
+    listAsset: (http, mint, now, interactive) => listEligibleMeteoraPools(http, DLMM, mint, now, interactive ? 6_000 : 12_000),
+    candles: (http, address, now) => fetchCandleWindows(http, DLMM, address, now),
+  },
+  {
+    id: DAMM_V2.id,
+    priority: 0,
+    handles: (d) => d === DAMM_V2.dexId,
+    kind: 'asset',
+    listAsset: (http, mint, now, interactive) => listEligibleMeteoraPools(http, DAMM_V2, mint, now, interactive ? 6_000 : 12_000),
+    candles: (http, address, now) => fetchCandleWindows(http, DAMM_V2, address, now),
+  },
+  {
+    id: raydiumPoolSource.id,
+    priority: 1,
+    handles: (d) => raydiumPoolSource.refreshes({ dexId: d }),
+    kind: 'pools',
+    refreshPools: (pools, deps) => raydiumPoolSource.refreshPools(pools, { http: deps.http, log: deps.log, now: deps.now }),
+  },
+  {
+    id: orcaPoolSource.id,
+    priority: 1,
+    handles: (d) => orcaPoolSource.refreshes({ dexId: d }),
+    kind: 'pools',
+    refreshPools: (pools, deps) => orcaPoolSource.refreshPools(pools, { http: deps.http, log: deps.log, now: deps.now }),
+  },
+];
+
+/** The live source for a DEX id, or null when no free source measures that DEX. */
+export function liveSourceFor(dexId: string): Source | null {
+  return LIVE_SOURCES.find((s) => s.handles(dexId)) ?? null;
+}
+
+interface AssetInterest {
+  pools: LivePoolRef[];
+  until: number;
+  expanded: boolean;
+  tfs: Map<Timeframe, number>;
+}
+
+/** Spacing between calls to one provider (Jupiter keyless ≈ 0.5 req/s per IP). */
+export function createSpacingGate(minSpacingMs: number, now: () => number = Date.now): RequestGate {
+  let next = 0;
+  let granted = 0;
+  return {
+    get granted() {
+      return granted;
+    },
+    async acquire() {
+      const t = now();
+      const wait = Math.max(0, next - t);
+      next = Math.max(t, next) + minSpacingMs;
+      granted++;
+      if (wait > 0) await new Promise((r) => setTimeout(r, wait));
+    },
+  };
+}
+
+export class LiveMarketCore {
+  readonly tokens = new Map<string, LiveToken>();
+  readonly pools = new Map<string, LivePool>();
+  /** Per asset and source: when that source last answered for the asset. */
+  readonly sourceAt = new Map<string, Map<string, number>>();
+  private readonly tokenInterest = new Map<string, number>();
+  private readonly assetInterest = new Map<string, AssetInterest>();
+  private readonly inflight = new Map<string, Promise<void>>();
+  private readonly tokenInflight = new Map<string, Promise<void>>();
+  private discovered = new Map<string, NormalizedPool>();
+
+  constructor(private readonly deps: LiveDeps) {}
+
+  /** Serve a request: register interest, refresh what must be refreshed, return snapshots. */
+  async request(req: LiveRequest): Promise<LiveResponse> {
+    const now = this.deps.now();
+    const until = now + LIVE_TIMING.interestTtlMs;
+    for (const m of req.tokens) this.tokenInterest.set(m, until);
+    for (const a of req.assets) {
+      const prev = this.assetInterest.get(a.mint);
+      const tfs = prev?.tfs ?? new Map<Timeframe, number>();
+      tfs.set(req.tf, until);
+      this.assetInterest.set(a.mint, { pools: a.pools, until, expanded: req.mode === 'expanded' || ((prev?.expanded ?? false) && (prev?.until ?? 0) > now), tfs });
+    }
+
+    // Headline: a requested token that is not live is fetched before answering.
+    const missingTokens = req.tokens.filter((m) => !this.isLiveToken(m, now));
+    const waits: Promise<unknown>[] = [];
+    if (missingTokens.length > 0) waits.push(this.refreshTokens(missingTokens));
+    if (req.mode === 'expanded') {
+      // Expanded asset: refresh its pools now (Meteora first), and wait for them.
+      for (const a of req.assets) waits.push(this.refreshAsset(a.mint, LIVE_TIMING.expandedPoolRefreshAfterMs, true));
+    } else {
+      // Visible page: start due refreshes now; wait briefly only on a cold start
+      // (no live pool value yet), otherwise answer at once and let them land.
+      const started = req.assets.map((a) => this.refreshAsset(a.mint, LIVE_TIMING.visiblePoolRefreshAfterMs, false));
+      const cold = req.assets.some((a) => a.pools.length > 0 && !a.pools.some((p) => this.isLivePool(p.address, now)));
+      if (cold) waits.push(withTimeout(Promise.allSettled(started), LIVE_TIMING.coldStartWaitMs));
+    }
+    if (waits.length > 0) await withTimeout(Promise.allSettled(waits), LIVE_TIMING.waitTimeoutMs);
+    return this.snapshot(req);
+  }
+
+  /** Background pass: refresh everything with live interest that is due. Returns ms until the next pass, or null when idle. */
+  async tick(): Promise<number | null> {
+    const now = this.deps.now();
+    for (const [m, until] of this.tokenInterest) if (until <= now) this.tokenInterest.delete(m);
+    for (const [m, a] of this.assetInterest) if (a.until <= now) this.assetInterest.delete(m);
+    if (this.tokenInterest.size === 0 && this.assetInterest.size === 0) return null;
+
+    const dueTokens = [...this.tokenInterest.keys()].filter((m) => (this.tokens.get(m)?.at ?? 0) <= now - LIVE_TIMING.tokenRefreshAfterMs);
+    const jobs: Promise<unknown>[] = [];
+    if (dueTokens.length > 0) jobs.push(this.refreshTokens(dueTokens));
+    // Expanded assets first, then the visible page.
+    const assets = [...this.assetInterest.entries()].sort((a, b) => Number(b[1].expanded) - Number(a[1].expanded));
+    for (const [mint, a] of assets) {
+      jobs.push(this.refreshAsset(mint, a.expanded ? LIVE_TIMING.expandedPoolRefreshAfterMs : LIVE_TIMING.visiblePoolRefreshAfterMs, false));
+    }
+    await Promise.allSettled(jobs);
+    return 5_000;
+  }
+
+  hasInterest(): boolean {
+    return this.tokenInterest.size > 0 || this.assetInterest.size > 0;
+  }
+
+  private isLivePool(address: string, now: number): boolean {
+    const p = this.pools.get(address);
+    return p !== undefined && now - p.at <= LIVE_MAX_AGE_MS;
+  }
+
+  private isLiveToken(mint: string, now: number): boolean {
+    const t = this.tokens.get(mint);
+    return t !== undefined && now - t.at <= LIVE_MAX_AGE_MS;
+  }
+
+  /** One in-flight refresh per key; later callers share it. */
+  private once(key: string, run: () => Promise<void>): Promise<void> {
+    const existing = this.inflight.get(key);
+    if (existing) return existing;
+    const p = run()
+      .catch((err: unknown) => this.deps.log.warn('live.refresh_failed', { key, error: errorMessage(err) }))
+      .finally(() => this.inflight.delete(key));
+    this.inflight.set(key, p);
+    return p;
+  }
+
+  /** Fetch headline stats (batched by 100); waits for batches already in flight for these mints. */
+  refreshTokens(mints: string[]): Promise<void> {
+    const waits = new Set<Promise<void>>();
+    const toFetch: string[] = [];
+    for (const m of new Set(mints)) {
+      const running = this.tokenInflight.get(m);
+      if (running) waits.add(running);
+      else toFetch.push(m);
+    }
+    for (const batch of chunk(toFetch, this.deps.jupiter.batchSize)) {
+      const run = (async () => {
+        const at = this.deps.now();
+        const rows = await this.deps.jupiter.getTokenStats(batch);
+        const byMint = new Map(rows.map((r) => [r.mint, r]));
+        for (const m of batch) this.tokens.set(m, { at, stats: byMint.get(m) ?? null });
+      })()
+        .catch((err: unknown) => this.deps.log.warn('live.tokens_failed', { mints: batch.length, error: errorMessage(err) }))
+        .finally(() => batch.forEach((m) => this.tokenInflight.delete(m)));
+      for (const m of batch) this.tokenInflight.set(m, run);
+      waits.add(run);
+    }
+    return Promise.allSettled([...waits]).then(() => undefined);
+  }
+
+  /**
+   * Refresh one asset's pools on every live source that is due (older than
+   * `refreshAfterMs`). Meteora sources are started first.
+   */
+  refreshAsset(mint: string, refreshAfterMs: number, interactive: boolean): Promise<void> {
+    const interest = this.assetInterest.get(mint);
+    if (!interest) return Promise.resolve();
+    const now = this.deps.now();
+    const at = this.sourceAt.get(mint);
+    const bySource = new Map<Source, LivePoolRef[]>();
+    for (const s of LIVE_SOURCES) bySource.set(s, []);
+    for (const p of interest.pools) {
+      const s = liveSourceFor(p.dexId);
+      if (s) bySource.get(s)!.push(p);
+    }
+    const jobs: Promise<void>[] = [];
+    for (const s of [...LIVE_SOURCES].sort((a, b) => a.priority - b.priority)) {
+      const refs = bySource.get(s)!;
+      // Meteora is listed per asset (which also discovers new pools), so an
+      // expanded asset is always asked; batch sources only for known pools.
+      if (refs.length === 0 && !(s.kind === 'asset' && interest.expanded)) continue;
+      if ((at?.get(s.id) ?? 0) > now - refreshAfterMs && !this.missingWindow(s, refs, interest, now)) continue;
+      // Interactive (expanded): only this asset's pools, so the answer is fast.
+      jobs.push(s.kind === 'asset' ? this.refreshMeteora(s, mint, refs, interest, interactive) : this.refreshBatch(s, interactive ? mint : null));
+    }
+    return Promise.allSettled(jobs).then(() => undefined);
+  }
+
+  /**
+   * A timeframe now on screen (5m/6h come from candles) that the current
+   * snapshots of this source lack: refresh at once instead of waiting.
+   */
+  private missingWindow(s: Source, refs: LivePoolRef[], interest: AssetInterest, now: number): boolean {
+    if (s.kind !== 'asset') return false;
+    const tfs = [...interest.tfs.entries()].filter(([tf, until]) => until > now && (tf === '5m' || tf === '6h')).map(([tf]) => tf);
+    if (tfs.length === 0) return false;
+    return refs.some((r) => {
+      const p = this.pools.get(r.address);
+      return p !== undefined && !p.missing && tfs.some((tf) => p.volume[tf] === null);
+    });
+  }
+
+  private refreshMeteora(s: Source, mint: string, refs: LivePoolRef[], interest: AssetInterest, interactive: boolean): Promise<void> {
+    return this.once(`${s.id}:${mint}`, async () => {
+      const at = this.deps.now();
+      const listed = await s.listAsset!(this.deps.http, mint, at, interactive);
+      const known = new Set(refs.map((r) => r.address));
+      const tfs = new Set([...interest.tfs.entries()].filter(([, until]) => until > at).map(([tf]) => tf));
+      const needCandles = listed.filter((p) => {
+        const v = p.market?.volume;
+        return (tfs.has('5m') && (v?.['1h'] ?? 0) > 0) || (tfs.has('6h') && (v?.['24h'] ?? 0) > 0);
+      });
+      const candles = new Map<string, { m5: number | null; h6: number | null }>();
+      await mapWithConcurrency(needCandles, 6, async (p) => {
+        try {
+          candles.set(p.address, await s.candles!(this.deps.http, p.address, at));
+        } catch {
+          candles.set(p.address, { m5: null, h6: null });
+        }
+      });
+      for (const p of listed) {
+        const c = candles.get(p.address);
+        if (c && p.market) {
+          if (c.m5 !== null) p.market.volume['5m'] = c.m5;
+          if (c.h6 !== null) p.market.volume['6h'] = c.h6;
+        }
+        const missingWindows: Timeframe[] = [];
+        if (c && tfs.has('5m') && c.m5 === null && p.market?.volume['5m'] === null) missingWindows.push('5m');
+        if (c && tfs.has('6h') && c.h6 === null && p.market?.volume['6h'] === null) missingWindows.push('6h');
+        this.store(p, at, missingWindows);
+        if (!known.has(p.address)) this.discovered.set(p.address, p);
+      }
+      const listedSet = new Set(listed.map((p) => p.address));
+      for (const r of refs) if (!listedSet.has(r.address)) this.storeMissing(r, s.id, at);
+      this.markSource(mint, s.id, at);
+    });
+  }
+
+  /** Raydium / Orca: one batched refresh of every interested pool of the source (or of one asset). */
+  private refreshBatch(s: Source, onlyMint: string | null): Promise<void> {
+    return this.once(onlyMint ? `${s.id}:${onlyMint}` : s.id, async () => {
+      const at = this.deps.now();
+      const refs = new Map<string, { ref: LivePoolRef; mint: string }>();
+      for (const [mint, a] of this.assetInterest) {
+        if (onlyMint && mint !== onlyMint) continue;
+        for (const p of a.pools) if (s.handles(p.dexId)) refs.set(p.address, { ref: p, mint });
+      }
+      if (refs.size === 0) return;
+      const known: KnownPool[] = [...refs.values()].map(({ ref }) => ({ address: ref.address, dexId: ref.dexId, baseMint: ref.baseMint, quoteMint: ref.quoteMint, poolCreatedAt: ref.poolCreatedAt }));
+      const fresh = await s.refreshPools!(known, this.deps);
+      const got = new Set<string>();
+      for (const p of fresh) {
+        if (!refs.has(p.address)) continue;
+        this.store(p, at, []);
+        got.add(p.address);
+      }
+      for (const [address, { ref }] of refs) if (!got.has(address)) this.storeMissing(ref, s.id, at);
+      for (const mint of new Set([...refs.values()].map((r) => r.mint))) this.markSource(mint, s.id, at);
+    });
+  }
+
+  private store(p: NormalizedPool, at: number, missingWindows: Timeframe[]) {
+    const m = p.market;
+    this.pools.set(p.address, {
+      address: p.address,
+      source: p.source,
+      at,
+      missing: false,
+      missingWindows,
+      baseMint: p.base.mint,
+      quoteMint: p.quote.mint,
+      volume: m ? { ...m.volume } : { '5m': null, '1h': null, '6h': null, '24h': null },
+      fees: m?.fees ?? null,
+      liquidityUsd: m?.liquidityUsd ?? null,
+      basePriceUsd: m?.basePriceUsd ?? null,
+      quotePriceUsd: m?.quotePriceUsd ?? null,
+      enrichment: p.enrichment ?? null,
+    });
+  }
+
+  private storeMissing(r: LivePoolRef, source: string, at: number) {
+    this.pools.set(r.address, {
+      address: r.address,
+      source,
+      at,
+      missing: true,
+      missingWindows: [],
+      baseMint: r.baseMint,
+      quoteMint: r.quoteMint,
+      volume: { '5m': null, '1h': null, '6h': null, '24h': null },
+      fees: null,
+      liquidityUsd: null,
+      basePriceUsd: null,
+      quotePriceUsd: null,
+      enrichment: null,
+    });
+  }
+
+  private markSource(mint: string, source: string, at: number) {
+    const m = this.sourceAt.get(mint) ?? new Map<string, number>();
+    m.set(source, at);
+    this.sourceAt.set(mint, m);
+  }
+
+  /** Only values refreshed within 60 s leave the service. */
+  snapshot(req: LiveRequest): LiveResponse {
+    const now = this.deps.now();
+    const tokens: Record<string, LiveToken> = {};
+    for (const m of req.tokens) {
+      const t = this.tokens.get(m);
+      if (t && now - t.at <= LIVE_MAX_AGE_MS) tokens[m] = t;
+    }
+    const pools: Record<string, LivePool> = {};
+    for (const a of req.assets) {
+      for (const p of a.pools) {
+        const s = this.pools.get(p.address);
+        if (s && now - s.at <= LIVE_MAX_AGE_MS) pools[p.address] = s;
+      }
+    }
+    const wanted = new Set(req.assets.map((a) => a.mint));
+    const discovered = [...this.discovered.values()].filter((p) => wanted.has(p.base.mint) || wanted.has(p.quote.mint));
+    for (const p of discovered) this.discovered.delete(p.address);
+    // Newly discovered pools are live too.
+    for (const p of discovered) {
+      const s = this.pools.get(p.address);
+      if (s && now - s.at <= LIVE_MAX_AGE_MS) pools[p.address] = s;
+    }
+    return { now, tokens, pools, discovered };
+  }
+
+  /** Counters for /api/status. */
+  stats() {
+    return {
+      tokens: this.tokens.size,
+      pools: this.pools.size,
+      interestedTokens: this.tokenInterest.size,
+      interestedAssets: this.assetInterest.size,
+      inflight: this.inflight.size + this.tokenInflight.size,
+    };
+  }
+}
+
+function withTimeout<T>(p: Promise<T>, ms: number): Promise<T | undefined> {
+  return Promise.race([p, new Promise<undefined>((r) => setTimeout(() => r(undefined), ms))]);
+}

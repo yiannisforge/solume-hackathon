@@ -8,7 +8,14 @@
  */
 import { TIMEFRAMES, type Timeframe } from '../../shared/domain';
 import { dexDisplayName, isEligiblePool } from '../../shared/eligibility';
-import type { DexVolume } from '../../shared/api-types';
+
+/** Per-DEX background aggregate stored in the summary (structure + background volume; not displayed as current). */
+export interface DexVolume {
+  dexId: string;
+  dexName: string;
+  volume: number;
+  poolCount: number;
+}
 
 export interface PoolMarketSnapshot {
   capturedAt: number;

@@ -1,23 +1,18 @@
 /**
  * Shapes returned by Solume's public Worker API. The frontend depends only on
  * these types, never on any third-party provider response format.
+ *
+ * Current market values (price, change, volume, fees, liquidity, volume shares)
+ * are only present when refreshed within the last 60 s; each carries the time
+ * it was fetched (`…At`) so the browser can also stop showing it once it ages
+ * past 60 s. Structural data (identity, DEX, pool type, bin/tick, configured
+ * fee, creation time) has no such limit.
  */
-import type {
-  AssetStatus,
-  AssetType,
-  CandidateStatus,
-  SourceHealth,
-  Timeframe,
-} from './domain';
+import type { AssetStatus, AssetType, CandidateStatus, SourceHealth, Timeframe } from './domain';
+import type { VolumeSplit } from './markets';
+import type { FeeModel, FeeValue } from './pools';
 
 export type TimeframeValues<T> = Record<Timeframe, T>;
-
-export interface DexVolume {
-  dexId: string;
-  dexName: string;
-  volume: number;
-  poolCount: number;
-}
 
 /** [unix ms, price usd] */
 export type SparkPoint = [number, number];
@@ -37,6 +32,19 @@ export interface TransferFeeView {
   checkedAt: number | null;
 }
 
+/** Structural: which DEXes have eligible pools for an asset (no market values). */
+export interface DexPresence {
+  dexId: string;
+  dexName: string;
+  poolCount: number;
+}
+
+/** Where the asset's live eligible pool volume trades, for the selected timeframe. */
+export interface VolumeSplitView extends VolumeSplit {
+  /** Oldest fetch time among the pool values used (null when not computed). */
+  asOf: number | null;
+}
+
 export interface AssetListItem {
   mint: string;
   symbol: string;
@@ -48,25 +56,23 @@ export interface AssetListItem {
   underlyingName: string | null;
   status: AssetStatus;
   logoUrl: string | null;
-  /** Headline (Jupiter token-level) values for the selected timeframe. */
+  /** When the headline (Jupiter token-level) values were fetched; null = not live. */
+  headlineAt: number | null;
+  /** live; refreshing = requested but not refreshed within 60 s; none = Jupiter has no data for this token. */
+  headlineStatus: 'live' | 'refreshing' | 'none';
+  /** Headline values for the selected timeframe (null unless live). */
   priceUsd: number | null;
   priceChange: number | null;
-  volume: number;
-  volumes: TimeframeValues<number>;
-  changes: TimeframeValues<number | null>;
-  headlineAsOf: number | null;
-  /** Sum over eligible SOL/USDC pools (pool-level; need not equal the headline). */
-  poolVolume: number;
-  liquidityUsd: number | null;
+  volume: number | null;
+  /** Number of eligible SOL/USDC pools (structural). */
   poolCount: number;
-  dexes: DexVolume[];
+  dexes: DexPresence[];
+  /** Live volume split for the selected timeframe; null when not requested (beyond the visible page). */
+  split: VolumeSplitView | null;
   sparkline: SparkPoint[];
   transferFee: TransferFeeView | null;
   isNew: boolean;
   hasNewPool: boolean;
-  firstSeen: number;
-  dataAsOf: number | null;
-  stale: boolean;
 }
 
 export interface AssetListResponse {
@@ -76,18 +82,22 @@ export interface AssetListResponse {
   limit: number;
   offset: number;
   items: AssetListItem[];
-  /** Sum of headline volume for the selected timeframe over all matching assets. */
+  /** Σ live headline volume for the timeframe over matching assets (only those with live data). */
   totalVolume: number;
-  marketDataAsOf: number | null;
-  marketDataStale: boolean;
+  /** Matching assets whose headline is live. */
+  liveCount: number;
 }
 
 export interface PoolEnrichmentView {
   source: string;
+  /** "DLMM", "DAMM v2", "CLMM", "CPMM", "AMM v4", "Whirlpool", "Splash". */
   poolType: string | null;
   binStep: number | null;
-  baseFeePct: number | null;
-  maxFeePct: number | null;
+  tickSpacing: number | null;
+  /** Configured (base) fee rate in percent. */
+  feeRatePct: number | null;
+  variableFee: 'dynamic' | 'adaptive' | null;
+  /** "DLMM · Bin 10 · 0.10%". */
   summary: string | null;
 }
 
@@ -96,24 +106,27 @@ export interface PoolView {
   address: string;
   dexId: string;
   dexName: string;
-  name: string | null;
+  /** DEX family ("meteora", "raydium", …) and its display name. */
+  family: string;
+  familyName: string;
   baseMint: string;
   quoteMint: string;
-  baseSymbol: string | null;
-  quoteSymbol: string | null;
-  /** True when the asset is the quote side of this pool. */
-  assetIsQuote: boolean;
   /** "TTWO / SOL": asset first, WSOL shown as SOL. */
   pair: string;
   quoteKind: 'USDC' | 'SOL' | null;
+  /** A free live source measures this DEX (Meteora, Raydium, Orca). */
+  measured: boolean;
+  /** When the current values were fetched (≤ 60 s); null = not live (values are null). */
+  liveAt: number | null;
   volumes: TimeframeValues<number | null>;
+  fees: TimeframeValues<FeeValue | null>;
+  feeModel: FeeModel | null;
   priceUsd: number | null;
   liquidityUsd: number | null;
+  /** On-chain creation time (structural). */
   poolCreatedAt: number | null;
-  firstSeen: number;
+  /** First eligible pool ever observed for this asset on this DEX, within 24 h. */
   isNew: boolean;
-  capturedAt: number | null;
-  stale: boolean;
   enrichment: PoolEnrichmentView | null;
   links: ExternalLink[];
 }
@@ -121,6 +134,8 @@ export interface PoolView {
 export interface ExternalLink {
   label: string;
   url: string;
+  /** The pool's own page on its DEX. */
+  native?: boolean;
 }
 
 export interface EvidenceView {
@@ -148,9 +163,14 @@ export interface AssetDetailResponse {
 
 export interface AssetPoolsResponse {
   mint: string;
+  symbol: string;
   timeframe: Timeframe;
-  totalVolume: number;
+  generatedAt: number;
+  /** Eligible pools, Meteora first, each group by selected-timeframe volume (desc). */
   pools: PoolView[];
+  /** Meteora selection by selected-timeframe volume (addresses into `pools`). */
+  meteora: { usdc: string | null; sol: string | null; others: string[] };
+  split: VolumeSplitView;
 }
 
 export interface CandidateView {
@@ -172,19 +192,6 @@ export interface CandidateListResponse {
   items: CandidateView[];
 }
 
-export interface NewPoolItem {
-  pool: PoolView;
-  assetMint: string;
-  assetSymbol: string;
-  assetName: string;
-}
-
-export interface NewListingsResponse {
-  thresholdHours: number;
-  assets: AssetListItem[];
-  pools: NewPoolItem[];
-}
-
 export interface SourceStatusView {
   id: string;
   label: string;
@@ -199,7 +206,6 @@ export interface SourceStatusView {
 export interface StatusResponse {
   generatedAt: number;
   environment: string;
-  marketTier: string;
   counts: {
     verified: number;
     corroborated: number;
@@ -209,11 +215,12 @@ export interface StatusResponse {
     assetsWithMarkets: number;
     dexes: number;
   };
-  marketData: {
-    lastSuccess: number | null;
-    oldestActiveCapture: number | null;
-    stale: boolean;
-    staleAfterMinutes: number;
+  live: {
+    /** Oldest live headline among assets with eligible markets (null = none live). */
+    headlineAsOf: number | null;
+    liveAssets: number;
+    trackedAssets: number;
+    maxAgeSeconds: number;
   };
   sources: SourceStatusView[];
   jobs: SourceStatusView[];

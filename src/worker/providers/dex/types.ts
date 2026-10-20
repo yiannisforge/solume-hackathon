@@ -21,7 +21,14 @@ export interface PoolEnrichment {
   poolType: string | null;
   /** Only for bin-based liquidity models (e.g. Meteora DLMM). Never inferred. */
   binStep: number | null;
-  feeInfo: Record<string, number | string | null> | null;
+  /**
+   * Fee configuration as the DEX reports it. Well-known keys:
+   *   feeRatePct    configured (base) trade fee in percent
+   *   feeModel      'fixed' | 'dynamic'
+   *   variableFee   'dynamic' | 'adaptive' (absent for a fixed rate)
+   *   tickSpacing   concentrated-liquidity tick spacing
+   */
+  feeInfo: Record<string, number | string | boolean | null> | null;
   metadata: Record<string, unknown>;
 }
 

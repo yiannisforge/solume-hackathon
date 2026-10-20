@@ -18,7 +18,14 @@ import {
   type AssetRow,
 } from '../db/assets';
 import { eventStatement, runBatched } from '../db/events';
-import { existingPoolAddresses, marketStateStatement, poolUpsertStatement, refreshScheduleStatement, type DiscoveredVia } from '../db/pools';
+import {
+  existingPoolAddresses,
+  marketStateStatement,
+  poolUpsertStatement,
+  refreshScheduleStatement,
+  sourceEnrichmentStatement,
+  type DiscoveredVia,
+} from '../db/pools';
 import type { NormalizedPool, TokenRef } from '../providers/market/types';
 import type { JobContext } from '../jobs/context';
 import { eligibleAssetSide, eligibleQuote, type QuoteKind } from '../../shared/eligibility';
@@ -83,6 +90,7 @@ export async function ingestPools(ctx: JobContext, pools: readonly NormalizedPoo
     const createdRecently = pool.poolCreatedAt !== null && now - pool.poolCreatedAt <= ctx.config.newBadgeMs;
     const isBackfill = isNew && !createdRecently && (opts.backfill?.(pool) ?? false);
     stmts.push(poolUpsertStatement(db, pool, rwaMint, opts.via, isBackfill, now, quote));
+    if (pool.enrichment) stmts.push(sourceEnrichmentStatement(db, pool.network, pool.address, pool.enrichment, now));
     const state = marketStateStatement(db, pool);
     if (state) {
       stmts.push(state);

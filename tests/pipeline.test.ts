@@ -1,10 +1,10 @@
 import { env } from 'cloudflare:workers';
 import { beforeEach, describe, expect, it } from 'vitest';
-import type { AssetListResponse, AssetPoolsResponse, CandidateListResponse, StatusResponse } from '../src/shared/api-types';
+import type { AssetListResponse, AssetPoolsResponse, CandidateListResponse } from '../src/shared/api-types';
 import { createApp } from '../src/worker/api/app';
-import { refreshMarkets, runMarketTick } from '../src/worker/jobs/market-tick';
+import { runMarketTick } from '../src/worker/jobs/market-tick';
 import { runReconcile } from '../src/worker/jobs/reconcile';
-import { ProviderError, RateLimitedError } from '../src/worker/lib/http';
+import type { NormalizedPool } from '../src/worker/providers/market/types';
 import { syncRwaSources } from '../src/worker/services/source-sync';
 import { ingestPools } from '../src/worker/services/pool-ingest';
 import { recomputeSummaries } from '../src/worker/services/summaries';
@@ -12,18 +12,33 @@ import { refreshTokenMarkets } from '../src/worker/services/token-markets';
 import { enrichPools } from '../src/worker/services/enrichment';
 import { meteoraDlmmEnrichment } from '../src/worker/providers/dex/meteora';
 import meteoraPool from './fixtures/meteora-dlmm-pool.json';
-import { FakeMarketProvider, FakeTokenProvider, USDC, WSOL, addr, count, fetchFrom, market, pool, resetDb, rwaAsset, staticSource, testContext } from './helpers';
+import {
+  FakeTokenProvider,
+  USDC,
+  WSOL,
+  addr,
+  count,
+  dexApis,
+  liveCore,
+  market,
+  meteoraPoolJson,
+  pool,
+  raydiumPoolJson,
+  resetDb,
+  rwaAsset,
+  staticPoolSource,
+  staticSource,
+  testApp,
+  testContext,
+} from './helpers';
 
 const TTWO = addr('TTWO-mint');
 const TSLA = addr('TSLA-mint');
 const GOLD = addr('GOLD-mint');
 
-const app = createApp();
-async function api<T>(path: string): Promise<T> {
-  const res = await app.request(path, {}, env);
-  expect(res.status, `${path} -> ${res.status}`).toBe(200);
-  return (await res.json()) as T;
-}
+// Raw app for validation / auth tests; data tests use testApp(liveCore(...)).
+const app = createApp({ live: () => liveCore() });
+const api = testApp(liveCore());
 
 /** Admit TTWO (first party), TSLA (first party) and GOLD (two independent registries). */
 async function seedUniverse() {
@@ -93,15 +108,14 @@ describe('tokenized-asset source sync', () => {
 
   it('a candidate is promoted when issuer evidence arrives, never before', async () => {
     const mint = addr('cand');
-    const provider = new FakeMarketProvider();
-    const ctx = testContext({ provider });
+    const ctx = testContext();
     await ingestPools(ctx, [pool(addr('p-cand'), { mint, symbol: 'NVDAx', name: 'NVIDIA xStock' }, { mint: USDC, symbol: 'USDC' }, 'raydium', market({ '1h': 10 }))], {
-      via: 'new_pool_feed',
+      via: 'reconciliation',
     });
     expect(await count('candidate_assets', "mint = ?1 AND status = 'candidate'", mint)).toBe(1);
     expect(await count('assets', 'mint = ?1', mint)).toBe(0); // heuristics never admit
 
-    const withIssuer = testContext({ provider, sources: [staticSource('rwa:issuer', 'first_party', [rwaAsset(mint, 'NVDAx')])] });
+    const withIssuer = testContext({ sources: [staticSource('rwa:issuer', 'first_party', [rwaAsset(mint, 'NVDAx')])] });
     await syncRwaSources(withIssuer);
     expect(await count('assets', "mint = ?1 AND verification_status = 'verified'", mint)).toBe(1);
     expect(await count('candidate_assets', "mint = ?1 AND status = 'promoted'", mint)).toBe(1);
@@ -112,34 +126,36 @@ describe('pool discovery', () => {
   it('a new pool for an existing asset attaches to it, on any DEX (req 4, 5)', async () => {
     const { ctx } = await seedUniverse();
     const r = await ingestPools(ctx, [pool(addr('p1'), { mint: TTWO, symbol: 'TTWO' }, { mint: USDC, symbol: 'USDC' }, 'hyperdex-v9', market({ '1h': 1234 }))], {
-      via: 'new_pool_feed',
+      via: 'reconciliation',
     });
     expect(r.newPools).toBe(1);
     const row = await env.DB.prepare(`SELECT rwa_mint, dex_id, discovered_via, is_backfill FROM pools WHERE address = ?1`).bind(addr('p1')).first();
-    expect(row).toMatchObject({ rwa_mint: TTWO, dex_id: 'hyperdex-v9', discovered_via: 'new_pool_feed', is_backfill: 0 });
+    expect(row).toMatchObject({ rwa_mint: TTWO, dex_id: 'hyperdex-v9', discovered_via: 'reconciliation', is_backfill: 0 });
     expect(await count('assets', 'mint = ?1 AND has_markets = 1', TTWO)).toBe(1);
   });
 
-  it('the same pool from the new-pool feed and reconciliation is stored once (req 3)', async () => {
-    const provider = new FakeMarketProvider();
+  it('the same pool from two sources (and two scans) is stored once (req 3)', async () => {
     const { ctx: base } = await seedUniverse();
-    const ctx = { ...base, market: () => provider };
+    await env.DB.prepare(`INSERT INTO token_market_state (mint, captured_at, source, volume_24h, next_refresh_at) VALUES (?1, ?2, 'market:jupiter', 1000, 0)`).bind(TTWO, Date.now()).run();
     const p = pool(addr('p-dup'), { mint: TTWO, symbol: 'TTWO' }, { mint: USDC, symbol: 'USDC' }, 'meteora', market({ '1h': 500 }));
-    provider.newPools = [p];
-    provider.poolsByToken.set(TTWO, [p, pool(addr('p-other'), { mint: TTWO, symbol: 'TTWO' }, { mint: WSOL, symbol: 'SOL' }, 'orca', market({ '1h': 50 }))]);
-    await ingestPools(ctx, [p], { via: 'new_pool_feed' });
+    const other = pool(addr('p-other'), { mint: TTWO, symbol: 'TTWO' }, { mint: WSOL, symbol: 'SOL' }, 'orca', market({ '1h': 50 }));
+    const a = staticPoolSource('pools:a', ['meteora'], new Map([[TTWO, [p]]]));
+    const b = staticPoolSource('pools:b', ['orca'], new Map([[TTWO, [p, other]]]));
+    const ctx = { ...base, poolSources: [a, b] };
+    await runReconcile(ctx, { maxDurationMs: 5_000 });
+    await env.DB.prepare(`UPDATE assets SET free_pool_sync_at = 0`).run();
     await runReconcile(ctx, { maxDurationMs: 5_000 });
     expect(await count('pools', 'address = ?1', addr('p-dup'))).toBe(1);
     expect(await count('pools', 'rwa_mint = ?1', TTWO)).toBe(2);
-    const s = await env.DB.prepare(`SELECT volume_1h, pool_count FROM asset_market_summary WHERE mint = ?1`).bind(TTWO).first<{ volume_1h: number; pool_count: number }>();
-    expect(s).toMatchObject({ volume_1h: 550, pool_count: 2 });
+    const s = await env.DB.prepare(`SELECT pool_count FROM asset_market_summary WHERE mint = ?1`).bind(TTWO).first<{ pool_count: number }>();
+    expect(s).toMatchObject({ pool_count: 2 });
   });
 
   it('a fake "AAPL" pool is never admitted to the universe (req 6)', async () => {
     const { ctx } = await seedUniverse();
     const fake = addr('fake-aapl');
     await ingestPools(ctx, [pool(addr('p-fake'), { mint: fake, symbol: 'AAPL', name: 'Apple' }, { mint: WSOL, symbol: 'SOL' }, 'pump-fun', market({ '1h': 99_999 }))], {
-      via: 'new_pool_feed',
+      via: 'reconciliation',
     });
     expect(await count('assets', 'mint = ?1', fake)).toBe(0);
     expect(await count('pools', 'address = ?1', addr('p-fake'))).toBe(0);
@@ -150,115 +166,78 @@ describe('pool discovery', () => {
   it('stablecoin quote sides never become assets or candidates (req 9)', async () => {
     const { ctx } = await seedUniverse();
     await ingestPools(ctx, [pool(addr('p-stable'), { mint: TTWO, symbol: 'TTWO' }, { mint: USDC, symbol: 'USDC', name: 'USD Coin' } as never, 'raydium', market({ '1h': 1 }))], {
-      via: 'new_pool_feed',
+      via: 'reconciliation',
     });
     expect(await count('assets', 'mint = ?1', USDC)).toBe(0);
     expect(await count('candidate_assets', 'mint = ?1', USDC)).toBe(0);
   });
 
-  it('reconciliation survives a 429 and still lists existing pools (production regression)', async () => {
-    const provider = new FakeMarketProvider();
+  it('discovery survives one source failing and still lists the other sources (production regression)', async () => {
     const { ctx: base } = await seedUniverse();
-    const ctx = { ...base, market: () => provider };
-    provider.poolsByToken.set(TTWO, [
-      pool(addr('r1'), { mint: TTWO, symbol: 'TTWO' }, { mint: USDC, symbol: 'USDC' }, 'raydium-clmm', market({ '24h': 4_000_000 })),
-      pool(addr('m1'), { mint: TTWO, symbol: 'TTWO' }, { mint: USDC, symbol: 'USDC' }, 'meteora', market({ '24h': 2_000_000 })),
-    ]);
-    provider.failWith = new RateLimitedError('market:geckoterminal', 30_000);
-    provider.failTimes = 1;
-    const stats = await runReconcile(ctx, { maxDurationMs: 5_000 });
-    expect((stats['geckoterminal'] as { rateLimited: number }).rateLimited).toBe(1);
-    expect(await count('pools', 'rwa_mint = ?1', TTWO)).toBe(2);
-    expect(await count('pools', "rwa_mint = ?1 AND dex_id IN ('raydium-clmm','meteora')", TTWO)).toBe(2);
+    await env.DB.prepare(`INSERT INTO token_market_state (mint, captured_at, source, volume_24h, next_refresh_at) VALUES (?1, ?2, 'market:jupiter', 1000, 0)`).bind(TTWO, Date.now()).run();
+    const ray = staticPoolSource('pools:raydium', ['raydium-clmm'], new Map([[TTWO, [pool(addr('r1'), { mint: TTWO, symbol: 'TTWO' }, { mint: USDC, symbol: 'USDC' }, 'raydium-clmm', market({ '24h': 4_000_000 }))]]]));
+    const met = staticPoolSource('pools:meteora', ['meteora'], new Map([[TTWO, [pool(addr('m1'), { mint: TTWO, symbol: 'TTWO' }, { mint: USDC, symbol: 'USDC' }, 'meteora', market({ '24h': 2_000_000 }))]]]), { failTimes: 1 });
+    const stats = await runReconcile({ ...base, poolSources: [met, ray] }, { maxDurationMs: 5_000 });
+    expect((stats['free'] as { errors: Record<string, number> }).errors).toEqual({ 'pools:meteora': 1 });
+    expect(await count('pools', "rwa_mint = ?1 AND dex_id = 'raydium-clmm'", TTWO)).toBe(1);
+    expect(await env.DB.prepare(`SELECT status FROM source_sync_state WHERE source_id = 'pools:meteora'`).first()).toMatchObject({ status: 'failing' });
   });
 
-  it('a pool created before Solume existed is found by reconciliation and not flagged NEW', async () => {
-    const provider = new FakeMarketProvider();
+  it('a pool created before Solume existed is found by discovery and not flagged NEW', async () => {
     const { ctx: base } = await seedUniverse();
-    const ctx = { ...base, market: () => provider };
-    provider.poolsByToken.set(TSLA, [pool(addr('old'), { mint: TSLA, symbol: 'TSLAx' }, { mint: USDC, symbol: 'USDC' }, 'raydium-clmm', market({ '24h': 10_000 }))]);
+    await env.DB.prepare(`INSERT INTO token_market_state (mint, captured_at, source, volume_24h, next_refresh_at) VALUES (?1, ?2, 'market:jupiter', 1000, 0)`).bind(TSLA, Date.now()).run();
+    const byMint = new Map<string, NormalizedPool[]>([[TSLA, [pool(addr('old'), { mint: TSLA, symbol: 'TSLAx' }, { mint: USDC, symbol: 'USDC' }, 'raydium-clmm', market({ '24h': 10_000 }))]]]);
+    const ctx = { ...base, poolSources: [staticPoolSource('pools:raydium', ['raydium-clmm', 'orca'], byMint)] };
     await runReconcile(ctx, { maxDurationMs: 5_000 });
-    const row = await env.DB.prepare(`SELECT is_backfill, discovered_via FROM pools WHERE address = ?1`).bind(addr('old')).first();
-    expect(row).toMatchObject({ is_backfill: 1 });
+    expect(await env.DB.prepare(`SELECT is_backfill FROM pools WHERE address = ?1`).bind(addr('old')).first()).toMatchObject({ is_backfill: 1 });
     // A pool created minutes ago and found later IS new.
-    provider.poolsByToken.set(TSLA, [
-      ...provider.poolsByToken.get(TSLA)!,
-      pool(addr('fresh'), { mint: TSLA, symbol: 'TSLAx' }, { mint: WSOL, symbol: 'SOL' }, 'orca', market({ '1h': 5 }), { poolCreatedAt: Date.now() - 60_000 }),
-    ]);
-    await env.DB.prepare(`UPDATE assets SET next_reconcile_at = 0`).run();
+    byMint.set(TSLA, [...byMint.get(TSLA)!, pool(addr('fresh'), { mint: TSLA, symbol: 'TSLAx' }, { mint: WSOL, symbol: 'SOL' }, 'orca', market({ '24h': 5 }), { poolCreatedAt: Date.now() - 60_000 })]);
+    await env.DB.prepare(`UPDATE assets SET free_pool_sync_at = 0`).run();
     await runReconcile(ctx, { maxDurationMs: 5_000 });
     expect(await env.DB.prepare(`SELECT is_backfill FROM pools WHERE address = ?1`).bind(addr('fresh')).first()).toMatchObject({ is_backfill: 0 });
   });
 });
 
-describe('market refresh & staleness', () => {
+describe('background tick and live API', () => {
+  /** TTWO: Meteora USDC + Raydium SOL pools; TSLA: Raydium USDC. Live sources serve the same pools. */
   async function withPools() {
-    const provider = new FakeMarketProvider();
     const tokens = new FakeTokenProvider();
     const { ctx: base } = await seedUniverse();
-    const ctx = { ...base, market: () => provider, tokenMarket: () => tokens };
-    const p1 = pool(addr('ttwo-meteora'), { mint: TTWO, symbol: 'TTWO' }, { mint: USDC, symbol: 'USDC' }, 'meteora', market({ '5m': 3600, '1h': 110_000, '24h': 2_000_000 }));
-    const p2 = pool(addr('ttwo-raydium'), { mint: TTWO, symbol: 'TTWO' }, { mint: WSOL, symbol: 'WSOL' }, 'raydium-clmm', market({ '5m': 3100, '1h': 68_000, '24h': 3_100_000 }));
-    const p3 = pool(addr('tsla-raydium'), { mint: TSLA, symbol: 'TSLAx' }, { mint: USDC, symbol: 'USDC' }, 'raydium-clmm', market({ '5m': 10, '1h': 120_000, '24h': 2_500_000 }));
+    const ctx = { ...base, tokenMarket: () => tokens };
+    const p1 = pool(addr('ttwo-meteora'), { mint: TTWO, symbol: 'TTWO' }, { mint: USDC, symbol: 'USDC' }, 'meteora', market({ '24h': 2_000_000 }));
+    const p2 = pool(addr('ttwo-raydium'), { mint: TTWO, symbol: 'TTWO' }, { mint: WSOL, symbol: 'WSOL' }, 'raydium-clmm', market({ '24h': 3_100_000 }));
+    const p3 = pool(addr('tsla-raydium'), { mint: TSLA, symbol: 'TSLAx' }, { mint: USDC, symbol: 'USDC' }, 'raydium-clmm', market({ '24h': 2_500_000 }));
     await ingestPools(ctx, [p1, p2, p3], { via: 'reconciliation' });
     await recomputeSummaries(ctx, [TTWO, TSLA]);
-    for (const p of [p1, p2, p3]) provider.marketByPool.set(p.address, p);
     // Headline (Jupiter token-level): TTWO leads on 1h, TSLA on 5m and 24h.
     tokens.set(TTWO, { '5m': 5_000, '1h': 150_000, '6h': 900_000, '24h': 4_000_000 }, 205, { '5m': 0.1, '1h': -0.2, '6h': 0.5, '24h': 1.5 });
     tokens.set(TSLA, { '5m': 8_000, '1h': 90_000, '6h': 1_000_000, '24h': 6_000_000 }, 366, { '5m': -0.3, '1h': 0.4, '6h': -1, '24h': 2.5 });
     await refreshTokenMarkets(ctx, tokens, 5);
-    return { ctx, provider, tokens, p1, p2, p3 };
+    const fetchFn = dexApis({
+      dlmm: { [TTWO]: [meteoraPoolJson({ address: p1.address, x: TTWO, xSymbol: 'TTWO', y: USDC, ySymbol: 'USDC', volume: { '1h': 110_000, '24h': 2_000_000 } })] },
+      raydium: [
+        raydiumPoolJson({ id: p2.address, mintA: TTWO, symA: 'TTWO', mintB: WSOL, symB: 'WSOL', feeRate: 0.0025, dayVolume: 3_100_000 }),
+        raydiumPoolJson({ id: p3.address, mintA: TSLA, symA: 'TSLAx', mintB: USDC, symB: 'USDC', feeRate: 0.0025, dayVolume: 2_500_000 }),
+      ],
+    });
+    return { ctx, tokens, p1, p2, p3, api: testApp(liveCore({ tokens, fetchFn })) };
   }
 
-  it('the tick refreshes headline (Jupiter) and pools, and recomputes eligible pool totals', async () => {
-    const { ctx, provider, p1 } = await withPools();
+  it('the tick refreshes the background headline and pool state from free sources', async () => {
+    const { ctx, p1 } = await withPools();
     await env.DB.prepare(`UPDATE pools SET next_market_refresh_at = 0`).run();
     await env.DB.prepare(`UPDATE token_market_state SET next_refresh_at = 0`).run();
-    provider.marketByPool.set(p1.address, { ...p1, market: market({ '5m': 9999, '1h': 1, '24h': 1 }) });
-    const res = await runMarketTick(ctx);
+    const refreshed = { ...p1, market: market({ '24h': 1_234 }) };
+    const res = await runMarketTick({ ...ctx, poolSources: [staticPoolSource('pools:meteora', ['meteora'], new Map([[TTWO, [refreshed]]]))] });
     expect(res['headline']).toMatchObject({ updated: 2, missing: 1 }); // GOLD unknown to the fake Jupiter
-    expect((res['geckoterminal'] as { refresh: unknown }).refresh).toMatchObject({ updated: 3 });
-    const s = await env.DB.prepare(`SELECT volume_5m FROM asset_market_summary WHERE mint = ?1`).bind(TTWO).first<{ volume_5m: number }>();
-    expect(s?.volume_5m).toBe(9999 + 3100);
-  });
-
-  it('an outage keeps the last known state, records the failure and marks data stale (req 11)', async () => {
-    const { ctx, provider, tokens } = await withPools();
-    // Pool provider outage
-    const before = await env.DB.prepare(`SELECT * FROM pool_market_state ORDER BY pool_address`).all();
-    await env.DB.prepare(`UPDATE pools SET next_market_refresh_at = 0`).run();
-    provider.failWith = new ProviderError('market:geckoterminal HTTP 503', 'market:geckoterminal', 503);
-    await refreshMarkets(ctx, provider, 3);
-    expect((await env.DB.prepare(`SELECT * FROM pool_market_state ORDER BY pool_address`).all()).results).toEqual(before.results);
-    expect(await env.DB.prepare(`SELECT status FROM source_sync_state WHERE source_id = 'market:geckoterminal'`).first()).toMatchObject({ status: 'failing' });
-
-    // Headline provider outage
-    const tokenBefore = await env.DB.prepare(`SELECT * FROM token_market_state ORDER BY mint`).all();
-    await env.DB.prepare(`UPDATE token_market_state SET next_refresh_at = 0`).run();
-    tokens.failWith = new ProviderError('market:jupiter HTTP 503', 'market:jupiter', 503);
-    const r = await refreshTokenMarkets(ctx, tokens, 2);
-    expect(r.stopped).toBe('error');
-    const tokenAfter = await env.DB.prepare(`SELECT * FROM token_market_state ORDER BY mint`).all();
-    expect(tokenAfter.results.map((x) => (x as { volume_24h: number }).volume_24h)).toEqual(tokenBefore.results.map((x) => (x as { volume_24h: number }).volume_24h));
-    const jrow = await env.DB.prepare(`SELECT * FROM source_sync_state WHERE source_id = 'market:jupiter'`).first();
-    expect(jrow, JSON.stringify(jrow)).toMatchObject({ status: 'degraded' });
-
-    // Time passes with no successful refresh: values still shown, flagged stale.
-    await env.DB.prepare(`UPDATE token_market_state SET captured_at = captured_at - 3600000`).run();
-    await env.DB.prepare(`UPDATE source_sync_state SET last_success = last_success - 3600000 WHERE source_id = 'market:jupiter'`).run();
-    await env.DB.prepare(`UPDATE pool_market_state SET captured_at = captured_at - 3600000`).run();
-    const list = await api<AssetListResponse>('/api/assets?timeframe=24h');
-    expect(list.marketDataStale).toBe(true);
-    const ttwo = list.items.find((a) => a.mint === TTWO)!;
-    expect(ttwo.stale).toBe(true);
-    expect(ttwo.volume).toBe(4_000_000);
-    const pools = await api<AssetPoolsResponse>(`/api/assets/${TTWO}/pools?timeframe=1h`);
-    expect(pools.pools.every((p) => p.stale)).toBe(true);
-    expect((await api<StatusResponse>('/api/status')).marketData.stale).toBe(true);
+    expect(res['freePools']).toMatchObject({ refreshed: 1 });
+    expect(res['geckoterminal']).toBeUndefined();
+    const s = await env.DB.prepare(`SELECT volume_24h FROM pool_market_state WHERE pool_address = ?1`).bind(p1.address).first<{ volume_24h: number }>();
+    expect(s?.volume_24h).toBe(1_234);
   });
 
   it('the global timeframe drives headline volume, change, sorting and pool order (req 2, 10, 11, 14)', async () => {
-    await withPools();
+    const { api } = await withPools();
     const h1 = await api<AssetListResponse>('/api/assets?timeframe=1h');
     expect(h1.items.map((a) => a.symbol)).toEqual(['TTWO', 'TSLAx']);
     expect(h1.items[0]).toMatchObject({ volume: 150_000, priceChange: -0.2, priceUsd: 205 });
@@ -268,19 +247,19 @@ describe('market refresh & staleness', () => {
     expect(m5.items[1]).toMatchObject({ volume: 5_000, priceChange: 0.1 });
     const d24 = await api<AssetListResponse>('/api/assets?timeframe=24h');
     expect(d24.items[0]).toMatchObject({ symbol: 'TSLAx', volume: 6_000_000, priceChange: 2.5 });
-    // The headline is token-level; the eligible pool sum is reported separately and need not match.
-    expect(d24.items.find((a) => a.symbol === 'TTWO')).toMatchObject({ volume: 4_000_000, poolVolume: 5_100_000 });
+    // Live eligible pool split at 24h: Raydium 3.1m vs Meteora 2.0m.
+    expect(d24.items.find((a) => a.symbol === 'TTWO')!.split).toMatchObject({ status: 'ok', total: 5_100_000, top: { family: 'raydium' } });
 
-    const p5 = await api<AssetPoolsResponse>(`/api/assets/${TTWO}/pools?timeframe=5m`);
-    expect(p5.pools.map((p) => p.dexId)).toEqual(['meteora', 'raydium-clmm']);
-    expect(p5.totalVolume).toBe(6700);
     const p24 = await api<AssetPoolsResponse>(`/api/assets/${TTWO}/pools?timeframe=24h`);
-    expect(p24.pools.map((p) => p.dexId)).toEqual(['raydium-clmm', 'meteora']);
-    expect(p24.totalVolume).toBe(5_100_000);
+    expect(p24.pools.map((p) => p.dexId)).toEqual(['meteora', 'raydium-clmm']); // Meteora first
+    expect(p24.pools.map((p) => p.volumes['24h'])).toEqual([2_000_000, 3_100_000]);
+    const p1h = await api<AssetPoolsResponse>(`/api/assets/${TTWO}/pools?timeframe=1h`);
+    expect(p1h.pools.find((p) => p.dexId === 'raydium-clmm')!.volumes['1h']).toBeNull(); // Raydium publishes 24h only
+    expect(p1h.split).toMatchObject({ status: 'unavailable', reason: 'Raydium does not publish 1H pool volume' });
   });
 
   it('API filters: issuer, type, dex, status, search, markets (req 12)', async () => {
-    await withPools();
+    const { api } = await withPools();
     expect((await api<AssetListResponse>('/api/assets?issuer=backpack')).items.map((a) => a.symbol)).toEqual(['TTWO']);
     expect((await api<AssetListResponse>('/api/assets?dex=meteora')).items.map((a) => a.symbol)).toEqual(['TTWO']);
     expect((await api<AssetListResponse>('/api/assets?search=tesla')).items.map((a) => a.symbol)).toEqual(['TSLAx']);
@@ -289,7 +268,7 @@ describe('market refresh & staleness', () => {
     expect((await api<AssetListResponse>('/api/assets?status=corroborated&markets=all')).items.map((a) => a.status)).toEqual(['corroborated']);
     expect((await api<AssetListResponse>('/api/assets?sort=symbol&direction=asc&markets=all')).items.map((a) => a.symbol)).toEqual(['GOLDT', 'TSLAx', 'TTWO']);
     const ttwo = (await api<AssetListResponse>('/api/assets?timeframe=24h')).items.find((a) => a.symbol === 'TTWO')!;
-    expect(ttwo.dexes.map((d) => d.dexId)).toEqual(['raydium-clmm', 'meteora']);
+    expect(ttwo.dexes.map((d) => d.dexId).sort()).toEqual(['meteora', 'raydium-clmm']);
   });
 
   it('API validation rejects bad input and caps sizes', async () => {
@@ -318,16 +297,11 @@ describe('market refresh & staleness', () => {
 
 describe('Meteora enrichment persisted on the pool (req 16)', () => {
   it('attaches DLMM bin step from the Data API to the stored pool and the API view', async () => {
-    const provider = new FakeMarketProvider();
     const { ctx: base } = await seedUniverse();
     const address = 'F1mbBZYKXGFx5nraY3cK4RgNR5EuShntQ8xDKDD5HY1z';
     const fixture = { ...meteoraPool, address, token_x: { ...meteoraPool.token_x, address: TTWO } };
-    const ctx = {
-      ...base,
-      market: () => provider,
-      enrichers: [meteoraDlmmEnrichment],
-      http: testContext({ fetchFn: fetchFrom({ [`https://dlmm.datapi.meteora.ag/pools/${address}`]: () => new Response(JSON.stringify(fixture)) }) }).http,
-    };
+    const fetchFn = dexApis({ dlmm: { [TTWO]: [fixture] } });
+    const ctx = { ...base, enrichers: [meteoraDlmmEnrichment], http: testContext({ fetchFn }).http };
     await ingestPools(
       ctx,
       [
@@ -341,11 +315,12 @@ describe('Meteora enrichment persisted on the pool (req 16)', () => {
     const row = await env.DB.prepare(`SELECT pool_type, bin_step FROM pools WHERE address = ?1`).bind(address).first();
     expect(row).toMatchObject({ pool_type: 'DLMM', bin_step: meteoraPool.pool_config.bin_step });
     expect(await env.DB.prepare(`SELECT bin_step FROM pools WHERE address = ?1`).bind(addr('ray')).first()).toMatchObject({ bin_step: null });
-    const view = await api<AssetPoolsResponse>(`/api/assets/${TTWO}/pools`);
+    // The live DLMM list carries the same configuration; Raydium has no live answer here.
+    const view = await testApp(liveCore({ fetchFn }))<AssetPoolsResponse>(`/api/assets/${TTWO}/pools?timeframe=24h`);
     const dlmm = view.pools.find((p) => p.address === address)!;
     expect(dlmm.enrichment).toMatchObject({ poolType: 'DLMM', binStep: meteoraPool.pool_config.bin_step });
     expect(dlmm.enrichment?.summary).toContain(`DLMM · Bin ${meteoraPool.pool_config.bin_step}`);
-    expect(view.pools.find((p) => p.dexId === 'raydium-clmm')?.enrichment).toBeNull();
+    expect(view.pools.find((p) => p.dexId === 'raydium-clmm')?.enrichment ?? null).toBeNull();
   });
 });
 
@@ -354,7 +329,7 @@ describe('candidates API', () => {
     const { ctx } = await seedUniverse();
     const mint = addr('newstock');
     await ingestPools(ctx, [pool(addr('p-new'), { mint, symbol: 'ACMEx', name: 'Acme Corp xStock' }, { mint: USDC, symbol: 'USDC' }, 'raydium', market({ '1h': 3 }))], {
-      via: 'new_pool_feed',
+      via: 'reconciliation',
     });
     const c = await api<CandidateListResponse>('/api/candidates');
     expect(c.items.map((x) => x.mint)).toContain(mint);

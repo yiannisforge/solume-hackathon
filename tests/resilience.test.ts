@@ -1,6 +1,5 @@
 import { env } from 'cloudflare:workers';
 import { beforeEach, describe, expect, it } from 'vitest';
-import { splitLanes } from '../src/worker/config';
 import { createHttpClient, parseRetryAfter, ProviderError, RateLimitedError } from '../src/worker/lib/http';
 import { silentLogger } from '../src/worker/lib/log';
 import { BudgetExhaustedError, createD1RateGate, pacedAllowance } from '../src/worker/lib/rate-budget';
@@ -49,7 +48,7 @@ describe('D1 rate budget', () => {
     await expect(createD1RateGate(env.DB, { provider: 'p', lane: 'p:tick', limitPerMinute: 5, now: () => t }).acquire()).rejects.toBeInstanceOf(BudgetExhaustedError);
   });
 
-  it('paces a daily allowance evenly across the day (Demo-key credits)', async () => {
+  it('paces a daily allowance evenly across the day (quota-capped keys)', async () => {
     const midnight = Date.UTC(2026, 9, 19);
     expect(pacedAllowance(320, midnight)).toBe(3); // small burst only
     expect(pacedAllowance(320, midnight + 12 * 3_600_000)).toBe(163);
@@ -62,16 +61,10 @@ describe('D1 rate budget', () => {
     expect(gate.granted).toBe(4);
   });
 
-  it('demo tier gets a daily cap; keyless and paid do not; a keyed tier without a key degrades to keyless', () => {
-    const base = { DB: env.DB };
-    expect(loadConfig({ ...base, MARKET_API_TIER: 'demo', COINGECKO_API_KEY: 'k' }).market.dailyLanes).toEqual({ tick: 240, reconcile: 80 });
-    expect(loadConfig({ ...base, MARKET_API_TIER: 'pro', COINGECKO_API_KEY: 'k' }).market.dailyLanes).toBeNull();
-    expect(loadConfig({ ...base, MARKET_API_TIER: 'pro' }).market.tier).toBe('public');
-  });
-
-  it('splits budgets into lanes that always leave room for reconciliation', () => {
-    expect(splitLanes(4)).toEqual({ tick: 3, reconcile: 1 });
-    expect(splitLanes(400)).toEqual({ tick: 300, reconcile: 100 });
+  it('config carries no paid or GeckoTerminal market-data settings', () => {
+    const c = loadConfig({ DB: env.DB } as never) as unknown as Record<string, unknown>;
+    expect(c['market']).toBeUndefined();
+    expect(Object.keys(c).join(',')).not.toMatch(/gecko|coingecko|tier/i);
   });
 });
 

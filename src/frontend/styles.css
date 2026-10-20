@@ -148,8 +148,17 @@ main {
   background: var(--green);
   box-shadow: 0 0 8px rgba(20, 241, 149, 0.6);
 }
-.status-pill.is-stale .dot {
+.status-pill.is-refreshing .dot {
   background: var(--warn);
+  animation: pulse 1.2s ease-in-out infinite;
+}
+.status-pill.is-refreshing {
+  color: var(--warn);
+}
+@keyframes pulse {
+  50% {
+    opacity: 0.35;
+  }
 }
 
 /* ---------- Layout ---------- */
@@ -972,4 +981,130 @@ th.num {
 }
 .footnote {
   margin-top: 12px;
+}
+
+/* ---------- Live values, fees, native links ---------- */
+.fee-est {
+  color: var(--muted);
+  border-bottom: 1px dotted var(--faint);
+  cursor: help;
+}
+.links a.native-link {
+  color: var(--text);
+  font-weight: 600;
+}
+
+/* Meteora share / top DEX (Markets table) */
+.share {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  justify-content: flex-end;
+}
+.share-bar {
+  width: 38px;
+  height: 5px;
+  border-radius: 3px;
+  background: var(--border-strong);
+  overflow: hidden;
+}
+.share-bar > span {
+  display: block;
+  height: 100%;
+  background: var(--purple);
+}
+.top-dex.is-meteora {
+  color: var(--purple);
+  font-weight: 600;
+}
+
+/* Expanded asset: split line, Meteora first */
+.split-line {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: baseline;
+  gap: 8px;
+  padding: 8px 0 12px;
+  font-size: 13px;
+}
+.split-label {
+  color: var(--muted);
+  text-transform: uppercase;
+  letter-spacing: 0.06em;
+  font-size: 11px;
+}
+.split-part .sep {
+  margin: 0 6px;
+  color: var(--faint);
+}
+.split-part.is-meteora {
+  color: var(--purple);
+}
+.meteora-section {
+  border: 1px solid rgba(153, 69, 255, 0.45);
+  background: linear-gradient(180deg, rgba(153, 69, 255, 0.08), rgba(153, 69, 255, 0.02));
+  border-radius: var(--radius);
+  padding: 12px 14px 14px;
+  margin-bottom: 18px;
+}
+.meteora-section h3 {
+  color: var(--purple);
+}
+.meteora-cards {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(300px, 1fr));
+  gap: 12px;
+  margin: 8px 0 10px;
+}
+.meteora-card {
+  border: 1px solid var(--border-strong);
+  background: var(--panel);
+  border-radius: var(--radius);
+  padding: 12px 14px;
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  min-width: 0;
+}
+.card-head {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+}
+.card-label {
+  color: var(--muted);
+  text-transform: uppercase;
+  letter-spacing: 0.06em;
+  font-size: 11px;
+}
+.card-pair {
+  font-size: 17px;
+  font-weight: 600;
+}
+.card-stats {
+  display: grid;
+  grid-template-columns: auto 1fr;
+  gap: 4px 14px;
+  margin: 0;
+  font-size: 13px;
+}
+.card-stats dt {
+  color: var(--muted);
+}
+.card-stats dd {
+  margin: 0;
+  text-align: right;
+}
+.card-info {
+  font-family: var(--mono);
+  font-size: 12px;
+  color: var(--text);
+}
+.card-foot {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  font-size: 12px;
 }

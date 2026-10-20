@@ -1,0 +1,372 @@
+{
+ "data": [
+  {
+   "address": "6EVgUURuvprazVdpd717E9uqruHcqRPbhRKDm5Czdidu",
+   "whirlpoolsConfig": "2LecshUwdy9xi7meFgHtFJQNSKk4KdTrcpvaB56dP2NQ",
+   "whirlpoolBump": [
+    253
+   ],
+   "tickSpacing": 64,
+   "tickSpacingSeed": [
+    1,
+    4
+   ],
+   "feeRate": 3000,
+   "protocolFeeRate": 1300,
+   "liquidity": "255553962270",
+   "sqrtPrice": "192356324912747720546",
+   "tickCurrentIndex": 46891,
+   "protocolFeeOwedA": "45119",
+   "protocolFeeOwedB": "2832210",
+   "tokenMintA": "BABANGA4JE7Kkam4nTrALAwAVgsNJUuFJnnkF7S16BZp",
+   "tokenVaultA": "GFkGEBL1hcEyR5yBYsfz7799pzBpYDepBEWoWEYfj3x4",
+   "feeGrowthGlobalA": "1515885070450692111",
+   "tokenMintB": "EPjFWdd5AufqSSqeM2qN1xzybapC8G4wEGGkZwyTDt1v",
+   "tokenVaultB": "DFPFEMRvgGSpJX1GQN26D3y24cuCpJWn4GJFRzdJ4DbS",
+   "feeGrowthGlobalB": "421902102298475030341",
+   "rewardLastUpdatedTimestamp": "2026-10-19T22:09:35Z",
+   "updatedAt": "2026-10-19T22:09:43.616052Z",
+   "updatedSlot": 458993643,
+   "writeVersion": 28836164851,
+   "hasWarning": false,
+   "poolType": "whirlpool",
+   "tokenA": {
+    "address": "BABANGA4JE7Kkam4nTrALAwAVgsNJUuFJnnkF7S16BZp",
+    "programId": "TokenzQdBNbLqP5VEhdkAS6EPFLC1PHnBqCXEpPxuEb",
+    "imageUrl": "https://backpack.exchange/api/stock-logo/BABA",
+    "name": "Alibaba Group Holding - Backpack Securities",
+    "symbol": "BABA",
+    "decimals": 6,
+    "tags": [
+     "confidentialTransferMint",
+     "defaultAccountState",
+     "metadataPointer",
+     "pausableConfig",
+     "permanentDelegate",
+     "scaledUiAmountConfig",
+     "tokenMetadata",
+     "transferHook"
+    ]
+   },
+   "tokenB": {
+    "address": "EPjFWdd5AufqSSqeM2qN1xzybapC8G4wEGGkZwyTDt1v",
+    "programId": "TokenkegQfeZyiNwAJbNbGKPFXCWuBvf9Ss623VQ5DA",
+    "imageUrl": "https://raw.githubusercontent.com/solana-labs/token-list/main/assets/mainnet/EPjFWdd5AufqSSqeM2qN1xzybapC8G4wEGGkZwyTDt1v/logo.png",
+    "name": "USD Coin",
+    "symbol": "USDC",
+    "decimals": 6,
+    "tags": []
+   },
+   "price": "108.7360361006757883",
+   "tvlUsdc": "188404.1385183728165073",
+   "yieldOverTvl": "0.00186254937325003000",
+   "tokenBalanceA": "1104591611",
+   "tokenBalanceB": "67939112470",
+   "stats": {
+    "24h": {
+     "volume": "116970.670038369000",
+     "fees": "361.02468380192949427820",
+     "rewards": null,
+     "yieldOverTvl": "0.00186257047999403000",
+     "volumeDelta": "1.7392100002192400",
+     "feesDelta": "1.81773396108977590710",
+     "rewardsDelta": null,
+     "yieldOverTvlDelta": "1.99597709894999402581",
+     "tvlDelta": "-0.08582833802054464341",
+     "priceDelta": "0.00125573734498259364738318994049"
+    },
+    "7d": {
+     "volume": "2913943.63163437",
+     "fees": "9204.58103382287004088600",
+     "rewards": null,
+     "yieldOverTvl": "0.0463998828669482",
+     "volumeDelta": "0.7756398029588030",
+     "feesDelta": "0.30709098138862759548",
+     "rewardsDelta": null,
+     "yieldOverTvlDelta": "0.24139249437022841165",
+     "tvlDelta": null,
+     "priceDelta": null
+    },
+    "30d": {
+     "volume": "10054625.43951880",
+     "fees": "47341.27367177062849015200",
+     "rewards": null,
+     "yieldOverTvl": "0.1601037980281860",
+     "volumeDelta": null,
+     "feesDelta": null,
+     "rewardsDelta": null,
+     "yieldOverTvlDelta": null,
+     "tvlDelta": null,
+     "priceDelta": null
+    }
+   },
+   "rewards": [],
+   "lockedLiquidityPercent": [],
+   "addressLookupTable": "8Du1CTszaj4LGFcZbCwHa64xHEyMUHGkmaFZKTTgFiq8",
+   "feeTierIndex": 1025,
+   "adaptiveFeeEnabled": true,
+   "adaptiveFee": {
+    "currentRate": 0,
+    "maxRate": 100000,
+    "constants": {
+     "filterPeriod": 30,
+     "decayPeriod": 600,
+     "reductionFactor": 5000,
+     "adaptiveFeeControlFactor": 40000,
+     "maxVolatilityAccumulator": 100000,
+     "tickGroupSize": 64,
+     "majorSwapThresholdTicks": 64
+    },
+    "variables": {
+     "lastReferenceUpdateTimestamp": "2026-10-19T22:09:30Z",
+     "lastMajorSwapTimestamp": "2026-10-11T16:33:07Z",
+     "volatilityReference": 0,
+     "tickGroupIndexReference": 732,
+     "volatilityAccumulator": 0
+    }
+   },
+   "tradeEnableTimestamp": "1970-01-01T00:00:00Z"
+  },
+  {
+   "address": "8YU7gLMh4T8RuGepxAuigTqZeGfBn3TDS6tnuj951XbW",
+   "whirlpoolsConfig": "2LecshUwdy9xi7meFgHtFJQNSKk4KdTrcpvaB56dP2NQ",
+   "whirlpoolBump": [
+    252
+   ],
+   "tickSpacing": 16,
+   "tickSpacingSeed": [
+    16,
+    0
+   ],
+   "feeRate": 1600,
+   "protocolFeeRate": 1300,
+   "liquidity": "16132219455",
+   "sqrtPrice": "192496283526306358042",
+   "tickCurrentIndex": 46906,
+   "protocolFeeOwedA": "36475",
+   "protocolFeeOwedB": "3843823",
+   "tokenMintA": "BABANGA4JE7Kkam4nTrALAwAVgsNJUuFJnnkF7S16BZp",
+   "tokenVaultA": "GaxEXi4P82pTHUzs6nw79BGKp9SSuRptcafyreBjxWs9",
+   "feeGrowthGlobalA": "5181750810647251",
+   "tokenMintB": "EPjFWdd5AufqSSqeM2qN1xzybapC8G4wEGGkZwyTDt1v",
+   "tokenVaultB": "EVc7ArPvcQ6qT4Ysb3ovwjHmohyEZDLDKUHQp47h1y5a",
+   "feeGrowthGlobalB": "549369030965524884",
+   "rewardLastUpdatedTimestamp": "2026-10-19T22:08:48Z",
+   "updatedAt": "2026-10-19T22:08:56.171232Z",
+   "updatedSlot": 458993429,
+   "writeVersion": 28835514144,
+   "hasWarning": false,
+   "poolType": "whirlpool",
+   "tokenA": {
+    "address": "BABANGA4JE7Kkam4nTrALAwAVgsNJUuFJnnkF7S16BZp",
+    "programId": "TokenzQdBNbLqP5VEhdkAS6EPFLC1PHnBqCXEpPxuEb",
+    "imageUrl": "https://backpack.exchange/api/stock-logo/BABA",
+    "name": "Alibaba Group Holding - Backpack Securities",
+    "symbol": "BABA",
+    "decimals": 6,
+    "tags": [
+     "confidentialTransferMint",
+     "defaultAccountState",
+     "metadataPointer",
+     "pausableConfig",
+     "permanentDelegate",
+     "scaledUiAmountConfig",
+     "tokenMetadata",
+     "transferHook"
+    ]
+   },
+   "tokenB": {
+    "address": "EPjFWdd5AufqSSqeM2qN1xzybapC8G4wEGGkZwyTDt1v",
+    "programId": "TokenkegQfeZyiNwAJbNbGKPFXCWuBvf9Ss623VQ5DA",
+    "imageUrl": "https://raw.githubusercontent.com/solana-labs/token-list/main/assets/mainnet/EPjFWdd5AufqSSqeM2qN1xzybapC8G4wEGGkZwyTDt1v/logo.png",
+    "name": "USD Coin",
+    "symbol": "USDC",
+    "decimals": 6,
+    "tags": []
+   },
+   "price": "108.8943265169231571",
+   "tvlUsdc": "6181.2524648074018591",
+   "yieldOverTvl": "0.0019225814354534",
+   "tokenBalanceA": "41447977",
+   "tokenBalanceB": "1660911715",
+   "stats": {
+    "24h": {
+     "volume": "7427.475772930810",
+     "fees": "11.88614410967238968329",
+     "rewards": null,
+     "yieldOverTvl": "0.00192259766990319000",
+     "volumeDelta": "0.1475146051944590",
+     "feesDelta": "0.14744972379536206996",
+     "rewardsDelta": null,
+     "yieldOverTvlDelta": "0.28523023852281854032",
+     "tvlDelta": "-0.10735940586096732545",
+     "priceDelta": "0.00205120704145771892526030690236"
+    },
+    "7d": {
+     "volume": "268005.093783524000",
+     "fees": "428.82676364260546686379",
+     "rewards": null,
+     "yieldOverTvl": "0.0693729585370386",
+     "volumeDelta": "7.5777930590740100",
+     "feesDelta": "7.59988653216313168029",
+     "rewardsDelta": null,
+     "yieldOverTvlDelta": "7.59958586186242574484",
+     "tvlDelta": null,
+     "priceDelta": null
+    },
+    "30d": {
+     "volume": "304101.364698271000",
+     "fees": "486.43972350498466922515",
+     "rewards": null,
+     "yieldOverTvl": "0.0787164567152230",
+     "volumeDelta": null,
+     "feesDelta": null,
+     "rewardsDelta": null,
+     "yieldOverTvlDelta": null,
+     "tvlDelta": null,
+     "priceDelta": null
+    }
+   },
+   "rewards": [],
+   "lockedLiquidityPercent": [],
+   "addressLookupTable": "7syC8e489htzrYSfk2h9nFgC7ZaKSR3ex9cw5DpjFiCp",
+   "feeTierIndex": 16,
+   "adaptiveFeeEnabled": false,
+   "adaptiveFee": null,
+   "tradeEnableTimestamp": "1970-01-01T00:00:00Z"
+  },
+  {
+   "address": "4RbPzfze9MsZ1Y6z3N5G8unFm3NYHpY7caHxnSeg7UzJ",
+   "whirlpoolsConfig": "2LecshUwdy9xi7meFgHtFJQNSKk4KdTrcpvaB56dP2NQ",
+   "whirlpoolBump": [
+    252
+   ],
+   "tickSpacing": 96,
+   "tickSpacingSeed": [
+    7,
+    4
+   ],
+   "feeRate": 6500,
+   "protocolFeeRate": 1300,
+   "liquidity": "137998939900",
+   "sqrtPrice": "4276440046056883547",
+   "tickCurrentIndex": -29237,
+   "protocolFeeOwedA": "19425219",
+   "protocolFeeOwedB": "450955",
+   "tokenMintA": "So11111111111111111111111111111111111111112",
+   "tokenVaultA": "GBp2YjZCNdNpjXtnR4e1sxQEGwrYtGSVrScPaWQJQKxy",
+   "feeGrowthGlobalA": "12491965607873231272",
+   "tokenMintB": "XsoBhf2ufR8fTyNSjqfU71DYGaE6Z3SUGAidpzriAA4",
+   "tokenVaultB": "AHfGFDZ2PGo3m9JCui328E14kaDzcejcAQFehnDaFDPV",
+   "feeGrowthGlobalB": "579408276732333225",
+   "rewardLastUpdatedTimestamp": "2026-10-19T22:09:35Z",
+   "updatedAt": "2026-10-19T22:09:43.000279Z",
+   "updatedSlot": 458993641,
+   "writeVersion": 28836156770,
+   "hasWarning": false,
+   "poolType": "whirlpool",
+   "tokenA": {
+    "address": "So11111111111111111111111111111111111111112",
+    "programId": "TokenkegQfeZyiNwAJbNbGKPFXCWuBvf9Ss623VQ5DA",
+    "imageUrl": "https://raw.githubusercontent.com/solana-labs/token-list/main/assets/mainnet/So11111111111111111111111111111111111111112/logo.png",
+    "name": "Solana",
+    "symbol": "SOL",
+    "decimals": 9,
+    "tags": []
+   },
+   "tokenB": {
+    "address": "XsoBhf2ufR8fTyNSjqfU71DYGaE6Z3SUGAidpzriAA4",
+    "programId": "TokenzQdBNbLqP5VEhdkAS6EPFLC1PHnBqCXEpPxuEb",
+    "imageUrl": "https://xstocks-metadata.backed.fi/logos/tokens/PLTRx.png",
+    "name": "Palantir xStock",
+    "symbol": "PLTRx",
+    "decimals": 8,
+    "tags": [
+     "confidentialTransferMint",
+     "defaultAccountState",
+     "metadataPointer",
+     "pausableConfig",
+     "permanentDelegate",
+     "scaledUiAmountConfig",
+     "tokenMetadata",
+     "transferHook"
+    ]
+   },
+   "price": "0.53743423830621343770",
+   "tvlUsdc": "4167.9264089913340128",
+   "yieldOverTvl": "0.00174349555931861000",
+   "tokenBalanceA": "7452979044",
+   "tokenBalanceB": "1743291407",
+   "stats": {
+    "24h": {
+     "volume": "1117.963259329720",
+     "fees": "7.65019212415993663170",
+     "rewards": null,
+     "yieldOverTvl": "0.00174310729304907000",
+     "volumeDelta": "16.3311886775353000",
+     "feesDelta": "16.76013034307400044160",
+     "rewardsDelta": null,
+     "yieldOverTvlDelta": "15.08428056464818776741",
+     "tvlDelta": "0.04861563518081279588",
+     "priceDelta": "-0.029424385226378053012745256172145120"
+    },
+    "7d": {
+     "volume": "15064.214056698900",
+     "fees": "188.941627313924248491116000",
+     "rewards": null,
+     "yieldOverTvl": "0.0234878393070158",
+     "volumeDelta": "-0.3393668908499590",
+     "feesDelta": "0.10045006284491239096",
+     "rewardsDelta": null,
+     "yieldOverTvlDelta": "-0.42982811670997086596",
+     "tvlDelta": null,
+     "priceDelta": null
+    },
+    "30d": {
+     "volume": "136497.234968756000",
+     "fees": "1089.169984201929348835596000",
+     "rewards": null,
+     "yieldOverTvl": "0.2128239222259620",
+     "volumeDelta": null,
+     "feesDelta": null,
+     "rewardsDelta": null,
+     "yieldOverTvlDelta": null,
+     "tvlDelta": null,
+     "priceDelta": null
+    }
+   },
+   "rewards": [],
+   "lockedLiquidityPercent": [],
+   "addressLookupTable": "A6pTCWNC9c7uTxAudNiiWDataKo3wBLJxXVSDZA2hFT4",
+   "feeTierIndex": 1031,
+   "adaptiveFeeEnabled": true,
+   "adaptiveFee": {
+    "currentRate": 4,
+    "maxRate": 100000,
+    "constants": {
+     "filterPeriod": 30,
+     "decayPeriod": 600,
+     "reductionFactor": 5000,
+     "adaptiveFeeControlFactor": 40000,
+     "maxVolatilityAccumulator": 100000,
+     "tickGroupSize": 96,
+     "majorSwapThresholdTicks": 96
+    },
+    "variables": {
+     "lastReferenceUpdateTimestamp": "2026-10-19T22:09:35Z",
+     "lastMajorSwapTimestamp": "2026-10-17T20:38:45Z",
+     "volatilityReference": 625,
+     "tickGroupIndexReference": -305,
+     "volatilityAccumulator": 625
+    }
+   },
+   "tradeEnableTimestamp": "1970-01-01T00:00:00Z"
+  }
+ ],
+ "meta": {
+  "cursor": {
+   "previous": null,
+   "next": null
+  }
+ }
+}

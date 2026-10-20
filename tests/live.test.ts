@@ -1,0 +1,281 @@
+import { env } from 'cloudflare:workers';
+import { beforeEach, describe, expect, it } from 'vitest';
+import type { AssetListResponse, AssetPoolsResponse } from '../src/shared/api-types';
+import { computeVolumeSplit, selectMeteoraPools, type SplitPoolInput } from '../src/shared/markets';
+import { ingestPools } from '../src/worker/services/pool-ingest';
+import { syncRwaSources } from '../src/worker/services/source-sync';
+import { recomputeSummaries } from '../src/worker/services/summaries';
+import {
+  FakeTokenProvider,
+  USDC,
+  WSOL,
+  addr,
+  dexApis,
+  liveCore,
+  market,
+  meteoraPoolJson,
+  orcaPoolJson,
+  pool,
+  raydiumPoolJson,
+  resetDb,
+  rwaAsset,
+  staticSource,
+  testApp,
+  testContext,
+  type DexApiScript,
+} from './helpers';
+
+beforeEach(resetDb);
+
+describe('volume split (Meteora share, top DEX)', () => {
+  const p = (family: string, volume: number | null, volume24h: number | null, extra: Partial<SplitPoolInput> = {}): SplitPoolInput => ({ family, measured: true, live: true, volume, volume24h, ...extra });
+
+  it('shares of live eligible pool volume by DEX family; top DEX; Meteora share', () => {
+    const s = computeVolumeSplit([p('meteora', 45, 400), p('raydium', 31, 300), p('orca', 16, 200), p('meteora', 8, 100)], '24h');
+    expect(s.status).toBe('ok');
+    expect(s.total).toBe(100);
+    expect(s.meteoraShare).toBeCloseTo(0.53, 6);
+    expect(s.top).toMatchObject({ family: 'meteora', name: 'Meteora' });
+    expect(s.shares.map((x) => `${x.name} ${Math.round(x.share * 100)}%`)).toEqual(['Meteora 53%', 'Raydium 31%', 'Orca 16%']);
+  });
+
+  it('a material pool without the timeframe makes the split unavailable; an immaterial one is ignored', () => {
+    const material = computeVolumeSplit([p('meteora', 50, 1_000), p('raydium', null, 3_000)], '1h');
+    expect(material).toMatchObject({ status: 'unavailable', reason: 'Raydium does not publish 1H pool volume', meteoraShare: null });
+    const immaterial = computeVolumeSplit([p('meteora', 50, 1_000), p('raydium', null, 10)], '1h');
+    expect(immaterial).toMatchObject({ status: 'ok', meteoraShare: 1 });
+    // A pool with no 24h volume has none in shorter windows.
+    expect(computeVolumeSplit([p('meteora', 50, 1_000), p('raydium', null, 0)], '1h')).toMatchObject({ status: 'ok', meteoraShare: 1 });
+  });
+
+  it('a pool not refreshed within 60 s → unavailable (refreshing); unmeasured DEXes are disclosed; no volume → none', () => {
+    expect(computeVolumeSplit([p('meteora', 50, 100), p('raydium', 10, 100, { live: false })], '24h')).toMatchObject({ status: 'unavailable', refreshing: true });
+    const disclosed = computeVolumeSplit([p('meteora', 50, 100), p('zerofi', null, null, { measured: false, live: false })], '24h');
+    expect(disclosed).toMatchObject({ status: 'ok', meteoraShare: 1, unmeasured: ['ZeroFi'] });
+    expect(computeVolumeSplit([p('meteora', 0, 0)], '1h')).toMatchObject({ status: 'none', total: 0 });
+  });
+});
+
+describe('Meteora top-pool selection', () => {
+  const c = (address: string, quoteKind: 'USDC' | 'SOL', volume: number | null, liquidityUsd = 1) => ({ address, quoteKind, volume, liquidityUsd });
+
+  it('top USDC and top SOL pool by selected-timeframe volume; others exclude the primaries, sorted by volume', () => {
+    const s = selectMeteoraPools([c('u1', 'USDC', 10), c('u2', 'USDC', 80), c('s1', 'SOL', 5), c('s2', 'SOL', 21), c('u3', 'USDC', null, 999)]);
+    expect(s.usdc?.address).toBe('u2');
+    expect(s.sol?.address).toBe('s2');
+    expect(s.others.map((x) => x.address)).toEqual(['u1', 's1', 'u3']);
+  });
+
+  it('missing quote types: only the other is shown; neither → no Meteora section', () => {
+    expect(selectMeteoraPools([c('u1', 'USDC', 3)])).toMatchObject({ usdc: { address: 'u1' }, sol: null, others: [] });
+    expect(selectMeteoraPools([c('s1', 'SOL', 3)])).toMatchObject({ usdc: null, sol: { address: 's1' } });
+    expect(selectMeteoraPools([])).toEqual({ usdc: null, sol: null, others: [] });
+  });
+});
+
+// ---- Live service + API -----------------------------------------------------------
+
+const TTWO = addr('TTWO-live');
+const SPCX = addr('SPCX-live');
+const QUIET = addr('QUIET-live');
+const M_USDC_BIG = addr('m-usdc-big');
+const M_USDC_SMALL = addr('m-usdc-small');
+const M_SOL = addr('m-sol');
+const DAMM_SOL = addr('damm-sol');
+const RAY = addr('ray');
+const ORCA = addr('orca');
+const ZEROFI = addr('zerofi');
+
+/**
+ * TTWO trades on Meteora (two USDC DLMM pools, one SOL DLMM pool, one SOL DAMM v2
+ * pool), Raydium, Orca and ZeroFi (no free source). The DEX APIs serve live values.
+ */
+async function seed(opts: { script?: Partial<DexApiScript>; now?: () => number } = {}) {
+  const ctx = testContext({
+    sources: [staticSource('rwa:issuer', 'first_party', [rwaAsset(TTWO, 'TTWO'), rwaAsset(SPCX, 'SPCX'), rwaAsset(QUIET, 'QUIET')])],
+  });
+  await syncRwaSources(ctx);
+  const T = (address: string, quote: string, dexId: string, v24 = 1_000) =>
+    pool(address, { mint: TTWO, symbol: 'TTWO' }, { mint: quote, symbol: quote === USDC ? 'USDC' : 'SOL' }, dexId, market({ '24h': v24 }));
+  await ingestPools(
+    ctx,
+    [
+      T(M_USDC_BIG, USDC, 'meteora'),
+      T(M_USDC_SMALL, USDC, 'meteora'),
+      T(M_SOL, WSOL, 'meteora'),
+      T(DAMM_SOL, WSOL, 'meteora-damm-v2'),
+      T(RAY, WSOL, 'raydium-clmm'),
+      T(ORCA, USDC, 'orca'),
+      T(ZEROFI, USDC, 'zerofi'),
+      pool(addr('spcx-m'), { mint: SPCX, symbol: 'SPCX' }, { mint: USDC, symbol: 'USDC' }, 'meteora', market({ '24h': 500 })),
+    ],
+    { via: 'reconciliation', backfill: () => true },
+  );
+  await recomputeSummaries(ctx, [TTWO, SPCX, QUIET]);
+  const tokens = new FakeTokenProvider();
+  tokens.set(TTWO, { '5m': 1_000, '1h': 40_000, '6h': 200_000, '24h': 900_000 }, 205);
+  tokens.set(SPCX, { '5m': 10, '1h': 400, '6h': 2_000, '24h': 9_000 }, 30);
+  const DLMM = (address: string, y: string, ySymbol: string, volume: Record<string, number>, binStep: number, baseFeePct: number) =>
+    meteoraPoolJson({ address, x: TTWO, xSymbol: 'TTWO', y, ySymbol, volume, binStep, baseFeePct, tvl: 90_000 });
+  const script: DexApiScript = {
+    dlmm: {
+      [TTWO]: [
+        // 1h leader is the small pool; 24h leader is the big one.
+        DLMM(M_USDC_BIG, USDC, 'USDC', { '30m': 1_000, '1h': 2_000, '12h': 50_000, '24h': 82_400 }, 4, 0.04),
+        DLMM(M_USDC_SMALL, USDC, 'USDC', { '30m': 3_000, '1h': 6_000, '12h': 10_000, '24h': 20_000 }, 10, 0.1),
+        DLMM(M_SOL, WSOL, 'SOL', { '30m': 500, '1h': 1_000, '12h': 15_000, '24h': 21_800 }, 10, 0.1),
+      ],
+      [SPCX]: [meteoraPoolJson({ address: addr('spcx-m'), x: SPCX, xSymbol: 'SPCX', y: USDC, ySymbol: 'USDC', volume: { '1h': 50, '24h': 900 } })],
+    },
+    damm: { [TTWO]: [meteoraPoolJson({ address: DAMM_SOL, x: TTWO, xSymbol: 'TTWO', y: WSOL, ySymbol: 'SOL', volume: { '1h': 100, '24h': 2_000 }, baseFeePct: 0.25, damm: { dynamic: false } })] },
+    raydium: [raydiumPoolJson({ id: RAY, mintA: TTWO, symA: 'TTWO', mintB: WSOL, symB: 'WSOL', feeRate: 0.0025, dayVolume: 60_000 })],
+    orca: [orcaPoolJson({ address: ORCA, mintA: TTWO, symA: 'TTWO', mintB: USDC, symB: 'USDC', feeRate: 3000, adaptive: true, volume24h: 13_800, fees24h: 42 })],
+    candles: {
+      [M_USDC_BIG]: candles(),
+      [M_USDC_SMALL]: candles(),
+      [M_SOL]: candles(),
+      [DAMM_SOL]: candles(),
+    },
+    ...opts.script,
+  };
+  const calls: string[] = [];
+  const core = liveCore({ tokens, fetchFn: dexApis(script, calls), ...(opts.now ? { now: opts.now } : {}) });
+  return { ctx, core, api: testApp(core), calls, tokens, script };
+}
+
+/** 6 h of 5-minute candles at $100 each (current partial candle included). */
+function candles() {
+  const nowS = Math.floor(Date.now() / 1000);
+  const start = Math.floor(nowS / 300) * 300;
+  return Array.from({ length: 73 }, (_, i) => ({ timestamp: start - i * 300, volume: 100 }));
+}
+
+describe('live service', () => {
+  it('2/3. expanding an asset refreshes its pools immediately, Meteora first, and serves them live', async () => {
+    const { api, calls } = await seed();
+    const res = await api<AssetPoolsResponse>(`/api/assets/${TTWO}/pools?timeframe=24h`);
+    const hosts = calls.map((u) => new URL(u).host);
+    expect(hosts[0]).toBe('dlmm.datapi.meteora.ag'); // Meteora is asked first
+    expect(hosts.indexOf('api-v3.raydium.io')).toBeGreaterThan(hosts.indexOf('dlmm.datapi.meteora.ag'));
+    expect(res.pools.every((p) => !p.measured || (p.liveAt !== null && res.generatedAt - p.liveAt <= 60_000))).toBe(true);
+    // Meteora first, other DEXes after.
+    expect(res.pools.slice(0, 4).every((p) => p.family === 'meteora')).toBe(true);
+    expect(res.pools.map((p) => p.familyName)).toContain('ZeroFi');
+  });
+
+  it('4/5/7/10. top Meteora USDC and SOL pools follow the selected timeframe; others list the rest', async () => {
+    const { api } = await seed();
+    const d24 = await api<AssetPoolsResponse>(`/api/assets/${TTWO}/pools?timeframe=24h`);
+    expect(d24.meteora.usdc).toBe(M_USDC_BIG); // $82.4k vs $20k
+    expect(d24.meteora.sol).toBe(M_SOL); // $21.8k vs DAMM v2 $2k
+    expect(d24.meteora.others.sort()).toEqual([DAMM_SOL, M_USDC_SMALL].sort());
+    const big = d24.pools.find((p) => p.address === M_USDC_BIG)!;
+    expect(big).toMatchObject({ pair: 'TTWO / USDC', volumes: { '24h': 82_400 }, liquidityUsd: 90_000, enrichment: { summary: 'DLMM · Bin 4 · 0.04%' } });
+    expect(big.fees['24h']).toMatchObject({ estimated: false });
+    expect(big.links.map((l) => l.label)).toEqual(['Meteora', 'GMGN', 'DEX Screener', 'Solscan']);
+
+    const h1 = await api<AssetPoolsResponse>(`/api/assets/${TTWO}/pools?timeframe=1h`);
+    expect(h1.meteora.usdc).toBe(M_USDC_SMALL); // $6k vs $2k in the last hour
+    // 5m and 6h come from candles (fetched because that timeframe is on screen).
+    const h6 = await api<AssetPoolsResponse>(`/api/assets/${TTWO}/pools?timeframe=6h`);
+    expect(h6.pools.find((p) => p.address === M_SOL)!.volumes['6h']).toBe(7_200);
+    expect(h6.pools.find((p) => p.address === M_SOL)!.fees['6h']).toBeNull(); // DLMM fee is dynamic: never estimated
+    expect(h6.pools.find((p) => p.address === DAMM_SOL)!.fees['6h']).toEqual({ usd: 18, estimated: true }); // fixed 0.25% DAMM v2
+  });
+
+  it('8/9. Meteora share and top DEX at 24h; unavailable at 1h because Raydium/Orca publish 24h only', async () => {
+    const { api } = await seed();
+    const d24 = await api<AssetPoolsResponse>(`/api/assets/${TTWO}/pools?timeframe=24h`);
+    // Meteora 82.4k + 20k + 21.8k + 2k = 126.2k; Raydium 60k; Orca 13.8k → total 200k.
+    expect(d24.split).toMatchObject({ status: 'ok', total: 200_000, top: { family: 'meteora' }, unmeasured: ['ZeroFi'] });
+    expect(d24.split.meteoraShare).toBeCloseTo(0.631, 3);
+    expect(d24.split.shares.map((s) => s.name)).toEqual(['Meteora', 'Raydium', 'Orca']);
+    const h1 = await api<AssetPoolsResponse>(`/api/assets/${TTWO}/pools?timeframe=1h`);
+    expect(h1.split).toMatchObject({ status: 'unavailable', reason: 'Orca, Raydium do not publish 1H pool volume' });
+
+    // The Markets row carries the same split for the visible page.
+    const list = await api<AssetListResponse>('/api/assets?timeframe=24h');
+    const row = list.items.find((a) => a.mint === TTWO)!;
+    expect(row.split).toMatchObject({ status: 'ok', top: { family: 'meteora' } });
+    expect(row.split!.meteoraShare).toBeCloseTo(0.631, 3);
+    expect(row.headlineStatus).toBe('live');
+  });
+
+  it('11. fee values are stable across repeated refreshes; a source omitting fee config never erases it', async () => {
+    let t = Date.now();
+    const { api, script } = await seed({ now: () => t });
+    const first = await api<AssetPoolsResponse>(`/api/assets/${TTWO}/pools?timeframe=24h`);
+    await new Promise((r) => setTimeout(r, 20)); // let structure persistence land
+    const fees = (r: AssetPoolsResponse) => r.pools.map((p) => [p.address, p.fees['24h']?.usd ?? null, p.enrichment?.summary ?? null]);
+    for (let i = 0; i < 3; i++) {
+      t += 20_000;
+      expect(fees(await api<AssetPoolsResponse>(`/api/assets/${TTWO}/pools?timeframe=24h`))).toEqual(fees(first));
+    }
+    // Raydium now answers without its fee configuration: the stored structural config stays.
+    script.raydium = [{ ...(script.raydium![0] as object), feeRate: null, hasDynamicFee: null, config: null }];
+    t += 20_000;
+    const after = await api<AssetPoolsResponse>(`/api/assets/${TTWO}/pools?timeframe=24h`);
+    expect(after.pools.find((p) => p.address === RAY)!.enrichment?.summary).toBe('CLMM · Tick 60 · 0.25%');
+  });
+
+  it('14/15. values older than 60 s are unavailable, never shown as current', async () => {
+    let t = Date.now();
+    const { api, script, tokens } = await seed({ now: () => t });
+    const live = await api<AssetPoolsResponse>(`/api/assets/${TTWO}/pools?timeframe=24h`);
+    expect(live.pools.find((p) => p.address === M_USDC_BIG)!.volumes['24h']).toBe(82_400);
+    // Every source fails from now on; 61 s later nothing old is presented as current.
+    script.fail = { dlmm: 99, damm: 99, raydium: 99, orca: 99 };
+    tokens.failWith = new Error('jupiter down');
+    t += 61_000;
+    const later = await api<AssetPoolsResponse>(`/api/assets/${TTWO}/pools?timeframe=24h`);
+    for (const p of later.pools) {
+      expect(p.liveAt).toBeNull();
+      expect(p.volumes['24h']).toBeNull();
+      expect(p.fees['24h']).toBeNull();
+      expect(p.liquidityUsd).toBeNull();
+    }
+    expect(later.pools.find((p) => p.address === M_USDC_BIG)!.enrichment?.summary).toBe('DLMM · Bin 4 · 0.04%'); // structure stays
+    expect(later.split).toMatchObject({ status: 'unavailable', refreshing: true });
+    const list = await api<AssetListResponse>('/api/assets?timeframe=24h');
+    const row = list.items.find((a) => a.mint === TTWO)!;
+    expect(row).toMatchObject({ headlineAt: null, headlineStatus: 'refreshing', volume: null, priceUsd: null });
+    expect(list.totalVolume).toBe(0);
+  });
+
+  it('3. the visible page is prioritised: only its assets get live pool refreshes; interest lapses when nobody looks', async () => {
+    let t = Date.now();
+    const { api, core, calls } = await seed({ now: () => t });
+    await api<AssetListResponse>('/api/assets?timeframe=24h&limit=1'); // only TTWO is visible
+    await new Promise((r) => setTimeout(r, 30));
+    expect(calls.some((u) => u.includes(`query=${TTWO}`))).toBe(true);
+    expect(calls.some((u) => u.includes(`query=${SPCX}`))).toBe(false);
+    // Background pass refreshes what is still visible...
+    calls.length = 0;
+    t += 30_000;
+    expect(await core.tick()).not.toBeNull();
+    expect(calls.length).toBeGreaterThan(0);
+    // ...and stops once interest lapses.
+    t += 60_000;
+    expect(await core.tick()).toBeNull();
+  });
+
+  it('a Meteora pool the live listing discovers is shown at once and stored as structure', async () => {
+    const NEW = addr('m-new');
+    const { api, script } = await seed();
+    (script.dlmm![TTWO] as unknown[]).push(
+      meteoraPoolJson({ address: NEW, x: TTWO, xSymbol: 'TTWO', y: USDC, ySymbol: 'USDC', volume: { '1h': 10, '24h': 50 }, createdAt: Date.now() - 3_600_000 }),
+    );
+    const res = await api<AssetPoolsResponse>(`/api/assets/${TTWO}/pools?timeframe=24h`);
+    expect(res.pools.find((p) => p.address === NEW)).toMatchObject({ isNew: false, volumes: { '24h': 50 } }); // TTWO already had Meteora pools
+    await new Promise((r) => setTimeout(r, 50));
+    expect(await env.DB.prepare(`SELECT dex_id, eligible FROM pools WHERE address = ?1`).bind(NEW).first()).toMatchObject({ dex_id: 'meteora', eligible: 1 });
+  });
+
+  it('12. no GeckoTerminal request is ever made', async () => {
+    const { api, calls } = await seed();
+    await api<AssetListResponse>('/api/assets?timeframe=1h');
+    for (const tf of ['5m', '1h', '6h', '24h']) await api<AssetPoolsResponse>(`/api/assets/${TTWO}/pools?timeframe=${tf}`);
+    expect(calls.length).toBeGreaterThan(0);
+    expect(calls.some((u) => /gecko/i.test(u))).toBe(false);
+  });
+});

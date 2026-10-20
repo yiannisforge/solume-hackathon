@@ -42,7 +42,7 @@ export function CandidatesPage() {
         <h2>Candidates</h2>
         <p className="muted small">
           Mints that might be tokenized assets — seen in new pools or listed by a single independent registry — but whose identity is not yet proven. Candidates never
-          appear in Markets. A candidate is admitted only when an issuer source lists the exact mint (Verified) or enough independent registries do (Corroborated);
+          appear in Markets. A candidate is admitted only when an issuer source lists the exact mint (Verified) or enough trusted independent registries do (Verified (independent));
           naming heuristics alone can never admit one.
         </p>
         <div className="filters">

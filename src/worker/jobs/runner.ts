@@ -8,7 +8,6 @@ import { createHttpClient, type FetchFn } from '../lib/http';
 import { createLogger, errorMessage, type Logger } from '../lib/log';
 import { createD1RateGate } from '../lib/rate-budget';
 import { dexEnrichmentProviders } from '../providers/dex/registry';
-import { createGeckoTerminalProvider, GECKOTERMINAL_PROVIDER_ID } from '../providers/market/geckoterminal';
 import { createRwaSources } from '../providers/rwa/registry';
 import { createJupiterMarketProvider, JUPITER_MARKET_ID } from '../providers/market/jupiter-tokens';
 import { freePoolSources } from '../providers/pools/registry';
@@ -24,9 +23,9 @@ export const JOB_NAMES = ['market-tick', 'source-sync', 'reconcile', 'housekeepi
 export type JobName = (typeof JOB_NAMES)[number];
 
 export const JOB_LABELS: Record<JobName, string> = {
-  'market-tick': 'Jupiter token refresh + pool refresh + new-pool discovery',
+  'market-tick': 'Jupiter ranking refresh + background pool state',
   'source-sync': 'Tokenized-asset source sync + DEX enrichment + transfer fees',
-  reconcile: 'Pool discovery (Meteora, Raydium, GeckoTerminal)',
+  reconcile: 'Pool discovery (Meteora DLMM / DAMM v2, Raydium, Orca)',
   housekeeping: 'Housekeeping',
 };
 
@@ -63,25 +62,6 @@ export function createJobContext(env: Env, opts: { fetchFn?: FetchFn; log?: Logg
           // keyless ~0.5 req/s per IP; a free key allows 1 req/s per organisation
           minSpacingMs: config.jupiterApiKey ? 1_100 : 2_100,
           maxCalls,
-          log,
-          now,
-        }),
-      }),
-    market: (budget) =>
-      createGeckoTerminalProvider({
-        http,
-        tier: config.market.tier,
-        apiKey: config.market.apiKey,
-        maxBatchSize: config.market.multiBatchSize,
-        now,
-        gate: createD1RateGate(env.DB, {
-          provider: GECKOTERMINAL_PROVIDER_ID,
-          lane: `${GECKOTERMINAL_PROVIDER_ID}:${budget.lane}`,
-          limitPerMinute: config.market.lanes[budget.lane],
-          minSpacingMs: config.market.minSpacingMs,
-          ...(config.market.dailyLanes ? { dailyLimit: config.market.dailyLanes[budget.lane] } : {}),
-          ...(budget.maxCalls !== undefined ? { maxCalls: budget.maxCalls } : {}),
-          ...(budget.waitUntil !== undefined ? { waitUntil: budget.waitUntil } : {}),
           log,
           now,
         }),

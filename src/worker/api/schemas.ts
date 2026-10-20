@@ -31,7 +31,8 @@ export const assetListQuery = z.object({
     .enum(['0', '1', 'true', 'false'])
     .optional()
     .transform((v) => v === '1' || v === 'true'),
-  limit: z.coerce.number().int().min(1).max(200).optional().default(100),
+  // The visible page is what the live service keeps refreshed, so pages stay small.
+  limit: z.coerce.number().int().min(1).max(100).optional().default(50),
   offset: z.coerce.number().int().min(0).max(10_000).optional().default(0),
 });
 export type AssetListQuery = z.infer<typeof assetListQuery>;
@@ -42,8 +43,6 @@ export const candidateListQuery = z.object({
   limit: z.coerce.number().int().min(1).max(200).optional().default(100),
   offset: z.coerce.number().int().min(0).max(10_000).optional().default(0),
 });
-
-export const newListingsQuery = z.object({ timeframe: timeframeQuery });
 
 /** Escape LIKE wildcards in user search text. */
 export function likePattern(search: string): string {

@@ -1,51 +1,25 @@
 /**
- * Read-side queries for the public API. Reads only Solume's own tables and maps
- * rows to the shared API types; no provider-specific data leaves this module
- * except through those types.
+ * D1 read side: structure (assets, eligible pools, enrichment, evidence) plus
+ * the background Jupiter values used only to rank and filter. Current market
+ * values shown to users come from the live service (see live-view.ts).
  */
-import type {
-  AssetListItem,
-  AssetListResponse,
-  CandidateListResponse,
-  DexVolume,
-  EvidenceView,
-  FiltersResponse,
-  PoolView,
-  SourceStatusView,
-  SparkPoint,
-  StatusResponse,
-  TransferFeeView,
-} from '../../shared/api-types';
+import type { CandidateListResponse, DexPresence, EvidenceView, FiltersResponse, SourceStatusView, SparkPoint, TransferFeeView } from '../../shared/api-types';
 import { ASSET_TYPES, type AssetType, type Timeframe } from '../../shared/domain';
-import type { AppConfig } from '../config';
+import { dexDisplayName, dexFamily, dexFamilySql } from '../../shared/eligibility';
 import type { AssetRow, CandidateRow, EvidenceRow } from '../db/assets';
-import { poolsForMints, type PoolWithStateRow } from '../db/pools';
+import type { PoolWithStateRow } from '../db/pools';
 import { listSyncStates, type SyncStateRow } from '../db/sync-state';
 import { safeJsonParse } from '../lib/util';
-import { JUPITER_MARKET_ID } from '../providers/market/jupiter-tokens';
-import { isLiveMarket, sortPoolsForTimeframe } from '../services/aggregation';
-import { dexDisplayName, displayPair, displaySymbol, isEligiblePool } from '../../shared/eligibility';
-import { rowToPoolWithState } from '../services/summaries';
-import { poolLinks } from './links';
 import { likePattern, type AssetListQuery } from './schemas';
 
-/** Eligible-pool summary columns (pool-level). */
-interface SummaryColumns {
-  computed_at: number | null;
-  data_as_of: number | null;
-  volume_5m: number | null;
-  volume_1h: number | null;
-  volume_6h: number | null;
-  volume_24h: number | null;
-  liquidity_usd: number | null;
+/** Background (D1) columns: ranking/filter only, never displayed as current values. */
+export interface RankingColumns {
   pool_count: number | null;
+  dex_ids: string | null;
   dex_breakdown_json: string | null;
   sparkline_json: string | null;
-  newest_pool_first_seen: number | null;
-}
-/** Headline token-level columns (Jupiter). */
-interface TokenColumns {
-  t_captured_at: number | null;
+  liquidity_usd: number | null;
+  has_new_pool: number;
   t_price: number | null;
   t_vol_5m: number | null;
   t_vol_1h: number | null;
@@ -56,38 +30,90 @@ interface TokenColumns {
   t_chg_6h: number | null;
   t_chg_24h: number | null;
 }
-type AssetWithSummary = AssetRow & SummaryColumns & TokenColumns;
+export type AssetWithRanking = AssetRow & RankingColumns;
 
-const TF_COL: Record<Timeframe, string> = { '5m': '5m', '1h': '1h', '6h': '6h', '24h': '24h' };
+const NEW_POOL_WINDOW_MS = 24 * 3_600_000;
 
-const ASSET_SELECT = `SELECT a.*, s.computed_at, s.data_as_of, s.volume_5m, s.volume_1h, s.volume_6h, s.volume_24h,
-         s.liquidity_usd, s.pool_count, s.dex_breakdown_json, s.sparkline_json, s.newest_pool_first_seen,
-         t.captured_at AS t_captured_at, t.price_usd AS t_price,
+/**
+ * NEW POOL: the first eligible SOL/USDC pool ever observed for the asset on
+ * that DEX (family), first seen — and, when known, created — within 24 h.
+ * Pools found while backfilling history (an asset's or a source's first scan)
+ * are history, never new. `since` is a server-computed integer.
+ */
+export function newPoolExistsSql(assetMintExpr: string, since: number): string {
+  const s = Math.floor(since);
+  return `EXISTS (SELECT 1 FROM pools n WHERE n.rwa_mint = ${assetMintExpr} AND n.eligible = 1 AND n.is_backfill = 0
+      AND n.first_seen >= ${s} AND (n.pool_created_at IS NULL OR n.pool_created_at >= ${s})
+      AND NOT EXISTS (SELECT 1 FROM pools o WHERE o.rwa_mint = n.rwa_mint AND o.eligible = 1 AND o.address <> n.address
+        AND ${dexFamilySql('o.dex_id')} = ${dexFamilySql('n.dex_id')}
+        AND (o.first_seen < n.first_seen OR (o.first_seen = n.first_seen AND o.address < n.address))))`;
+}
+
+/** Same rule in code, for one asset's eligible pools. Returns the addresses that are NEW. */
+export function newPoolAddresses(pools: readonly Pick<PoolWithStateRow, 'address' | 'dex_id' | 'first_seen' | 'is_backfill' | 'pool_created_at'>[], now: number): Set<string> {
+  const since = now - NEW_POOL_WINDOW_MS;
+  const firstByFamily = new Map<string, (typeof pools)[number]>();
+  for (const p of pools) {
+    const fam = dexFamily(p.dex_id);
+    const cur = firstByFamily.get(fam);
+    if (!cur || p.first_seen < cur.first_seen || (p.first_seen === cur.first_seen && p.address < cur.address)) firstByFamily.set(fam, p);
+  }
+  const out = new Set<string>();
+  for (const p of firstByFamily.values()) {
+    if (p.is_backfill === 0 && p.first_seen >= since && (p.pool_created_at === null || p.pool_created_at >= since)) out.add(p.address);
+  }
+  return out;
+}
+
+function assetSelect(now: number): string {
+  return `SELECT a.*, s.pool_count, s.dex_ids, s.dex_breakdown_json, s.sparkline_json, s.liquidity_usd,
+         ${newPoolExistsSql('a.mint', now - NEW_POOL_WINDOW_MS)} AS has_new_pool,
+         t.price_usd AS t_price,
          t.volume_5m AS t_vol_5m, t.volume_1h AS t_vol_1h, t.volume_6h AS t_vol_6h, t.volume_24h AS t_vol_24h,
          t.change_5m AS t_chg_5m, t.change_1h AS t_chg_1h, t.change_6h AS t_chg_6h, t.change_24h AS t_chg_24h`;
+}
 const ASSET_FROM = `FROM assets a LEFT JOIN asset_market_summary s ON s.mint = a.mint LEFT JOIN token_market_state t ON t.mint = a.mint`;
 
-function sortExpression(q: AssetListQuery): string {
-  const tf = TF_COL[q.timeframe];
-  const dir = q.direction === 'asc' ? 'ASC' : 'DESC';
-  switch (q.sort) {
-    case 'volume':
-      return `COALESCE(t.volume_${tf}, 0) ${dir}, COALESCE(t.volume_24h, 0) DESC`;
-    case 'change':
-      return `t.change_${tf} ${dir} NULLS LAST`;
-    case 'price':
-      return `t.price_usd ${dir} NULLS LAST`;
-    case 'liquidity':
-      return `s.liquidity_usd ${dir} NULLS LAST`;
-    case 'pools':
-      return `COALESCE(s.pool_count, 0) ${dir}`;
-    case 'symbol':
-      return `a.symbol COLLATE NOCASE ${dir}`;
-    case 'name':
-      return `a.name COLLATE NOCASE ${dir}`;
-    case 'first_seen':
-      return `a.first_seen ${dir}`;
+/** Upper bound on rows ranked per request ("include assets without pools" covers ~3,100). */
+const MAX_RANKED_ROWS = 5_000;
+
+/** All assets matching the filters (unsorted; ranking happens with live values). */
+export async function matchingAssets(db: D1Database, q: AssetListQuery, now: number): Promise<AssetWithRanking[]> {
+  const where: string[] = [];
+  const binds: (string | number)[] = [];
+  const bind = (v: string | number) => {
+    binds.push(v);
+    return `?${binds.length}`;
+  };
+  const esc = (v: string) => v.replace(/[\\%_]/g, (c) => `\\${c}`);
+
+  const statuses = q.status.length > 0 ? q.status : ['verified', 'corroborated'];
+  where.push(`a.verification_status IN (${statuses.map(bind).join(',')})`);
+  // Default: only assets with at least one eligible SOL/USDC pool.
+  if (q.markets === 'active') where.push(`COALESCE(s.pool_count, 0) > 0`);
+  if (q.type.length > 0) where.push(`a.asset_type IN (${q.type.map(bind).join(',')})`);
+  if (q.issuer.length > 0) where.push(`a.issuer_id IN (${q.issuer.map(bind).join(',')})`);
+  if (q.dex.length > 0) where.push(`(${q.dex.map((d) => `s.dex_ids LIKE ${bind(`%,${esc(d)},%`)} ESCAPE '\\'`).join(' OR ')})`);
+  if (q.fee === 'none') where.push(`COALESCE(a.current_transfer_fee_bps, 0) = 0`);
+  if (q.fee === 'bearing') where.push(`COALESCE(a.current_transfer_fee_bps, 0) > 0`);
+  if (q.new) {
+    const since = now - NEW_POOL_WINDOW_MS;
+    where.push(`((a.is_backfill = 0 AND a.first_seen >= ${bind(since)}) OR ${newPoolExistsSql('a.mint', since)})`);
   }
+  if (q.search) {
+    const p = bind(likePattern(q.search));
+    const exact = bind(q.search);
+    where.push(`(a.symbol LIKE ${p} ESCAPE '\\' OR a.name LIKE ${p} ESCAPE '\\' OR a.underlying_symbol LIKE ${p} ESCAPE '\\' OR a.mint = ${exact})`);
+  }
+  const { results } = await db
+    .prepare(`${assetSelect(now)} ${ASSET_FROM} WHERE ${where.join(' AND ')} LIMIT ${MAX_RANKED_ROWS}`)
+    .bind(...binds)
+    .all<AssetWithRanking>();
+  return results;
+}
+
+export async function getAsset(db: D1Database, mint: string, now: number): Promise<AssetWithRanking | null> {
+  return db.prepare(`${assetSelect(now)} ${ASSET_FROM} WHERE a.mint = ?1`).bind(mint).first<AssetWithRanking>();
 }
 
 export function mapTransferFee(r: AssetRow): TransferFeeView | null {
@@ -105,114 +131,14 @@ export function mapTransferFee(r: AssetRow): TransferFeeView | null {
   };
 }
 
-export function mapAssetItem(r: AssetWithSummary, tf: Timeframe, config: AppConfig, now: number): AssetListItem {
-  const volumes = {
-    '5m': r.t_vol_5m ?? 0,
-    '1h': r.t_vol_1h ?? 0,
-    '6h': r.t_vol_6h ?? 0,
-    '24h': r.t_vol_24h ?? 0,
-  } satisfies Record<Timeframe, number>;
-  const changes: Record<Timeframe, number | null> = { '5m': r.t_chg_5m, '1h': r.t_chg_1h, '6h': r.t_chg_6h, '24h': r.t_chg_24h };
-  const poolVolumes: Record<Timeframe, number> = { '5m': r.volume_5m ?? 0, '1h': r.volume_1h ?? 0, '6h': r.volume_6h ?? 0, '24h': r.volume_24h ?? 0 };
-  const dexes = safeJsonParse<Partial<Record<Timeframe, DexVolume[]>>>(r.dex_breakdown_json, {})[tf] ?? [];
-  const sparkline = safeJsonParse<Partial<Record<Timeframe, SparkPoint[]>>>(r.sparkline_json, {})[tf] ?? [];
-  const poolCount = r.pool_count ?? 0;
-  const headlineAsOf = r.t_captured_at ?? null;
-  return {
-    mint: r.mint,
-    symbol: r.symbol,
-    name: r.name,
-    issuer: r.issuer,
-    issuerId: r.issuer_id,
-    assetType: r.asset_type,
-    underlyingSymbol: r.underlying_symbol,
-    underlyingName: r.underlying_name,
-    status: r.verification_status,
-    logoUrl: r.logo_url,
-    priceUsd: r.t_price ?? null,
-    priceChange: changes[tf],
-    volume: volumes[tf],
-    volumes,
-    changes,
-    headlineAsOf,
-    poolVolume: poolVolumes[tf],
-    liquidityUsd: r.liquidity_usd ?? null,
-    poolCount,
-    dexes,
-    sparkline,
-    transferFee: mapTransferFee(r),
-    isNew: r.is_backfill === 0 && now - r.first_seen <= config.newBadgeMs,
-    hasNewPool: r.newest_pool_first_seen !== null && now - r.newest_pool_first_seen <= config.newBadgeMs,
-    firstSeen: r.first_seen,
-    dataAsOf: headlineAsOf,
-    stale: headlineAsOf !== null && now - headlineAsOf > config.staleAfterMs,
-  };
+/** Structural DEX presence from the summary (names and pool counts, no volumes). */
+export function dexPresence(r: RankingColumns): DexPresence[] {
+  const breakdown = safeJsonParse<Partial<Record<Timeframe, { dexId: string; dexName: string; poolCount: number }[]>>>(r.dex_breakdown_json, {});
+  return (breakdown['24h'] ?? []).map((d) => ({ dexId: d.dexId, dexName: dexDisplayName(d.dexId, d.dexName), poolCount: d.poolCount }));
 }
 
-/** Headline freshness = last successful Jupiter refresh. */
-async function marketFreshness(db: D1Database, config: AppConfig, now: number) {
-  const row = await db
-    .prepare(`SELECT last_success FROM source_sync_state WHERE source_id = ?1`)
-    .bind(JUPITER_MARKET_ID)
-    .first<{ last_success: number | null }>();
-  const asOf = row?.last_success ?? null;
-  return { asOf, stale: asOf === null || now - asOf > config.staleAfterMs };
-}
-
-export async function listAssets(db: D1Database, q: AssetListQuery, config: AppConfig, now: number): Promise<AssetListResponse> {
-  const where: string[] = [];
-  const binds: (string | number)[] = [];
-  const bind = (v: string | number) => {
-    binds.push(v);
-    return `?${binds.length}`;
-  };
-  const tf = TF_COL[q.timeframe];
-  const esc = (v: string) => v.replace(/[\\%_]/g, (c) => `\\${c}`);
-
-  const statuses = q.status.length > 0 ? q.status : ['verified', 'corroborated'];
-  where.push(`a.verification_status IN (${statuses.map(bind).join(',')})`);
-  // Default: only assets with at least one eligible SOL/USDC pool.
-  if (q.markets === 'active') where.push(`COALESCE(s.pool_count, 0) > 0`);
-  if (q.type.length > 0) where.push(`a.asset_type IN (${q.type.map(bind).join(',')})`);
-  if (q.issuer.length > 0) where.push(`a.issuer_id IN (${q.issuer.map(bind).join(',')})`);
-  if (q.dex.length > 0) where.push(`(${q.dex.map((d) => `s.dex_ids LIKE ${bind(`%,${esc(d)},%`)} ESCAPE '\\'`).join(' OR ')})`);
-  if (q.fee === 'none') where.push(`COALESCE(a.current_transfer_fee_bps, 0) = 0`);
-  if (q.fee === 'bearing') where.push(`COALESCE(a.current_transfer_fee_bps, 0) > 0`);
-  if (q.new) {
-    const since = bind(now - config.newBadgeMs);
-    where.push(`((a.is_backfill = 0 AND a.first_seen >= ${since}) OR COALESCE(s.newest_pool_first_seen, 0) >= ${since})`);
-  }
-  if (q.search) {
-    const p = bind(likePattern(q.search));
-    const exact = bind(q.search);
-    where.push(`(a.symbol LIKE ${p} ESCAPE '\\' OR a.name LIKE ${p} ESCAPE '\\' OR a.underlying_symbol LIKE ${p} ESCAPE '\\' OR a.mint = ${exact})`);
-  }
-  const from = `${ASSET_FROM} WHERE ${where.join(' AND ')}`;
-
-  const [totals, rows, freshness] = await Promise.all([
-    db.prepare(`SELECT COUNT(*) AS n, COALESCE(SUM(t.volume_${tf}), 0) AS v ${from}`).bind(...binds).first<{ n: number; v: number }>(),
-    db
-      .prepare(`${ASSET_SELECT} ${from} ORDER BY ${sortExpression(q)}, a.symbol COLLATE NOCASE ASC, a.mint ASC LIMIT ${q.limit} OFFSET ${q.offset}`)
-      .bind(...binds)
-      .all<AssetWithSummary>(),
-    marketFreshness(db, config, now),
-  ]);
-
-  return {
-    timeframe: q.timeframe,
-    generatedAt: now,
-    total: totals?.n ?? 0,
-    totalVolume: totals?.v ?? 0,
-    limit: q.limit,
-    offset: q.offset,
-    items: rows.results.map((r) => mapAssetItem(r, q.timeframe, config, now)),
-    marketDataAsOf: freshness.asOf,
-    marketDataStale: freshness.stale,
-  };
-}
-
-export async function getAsset(db: D1Database, mint: string): Promise<AssetWithSummary | null> {
-  return db.prepare(`${ASSET_SELECT} ${ASSET_FROM} WHERE a.mint = ?1`).bind(mint).first<AssetWithSummary>();
+export function sparklineFor(r: RankingColumns, tf: Timeframe): SparkPoint[] {
+  return safeJsonParse<Partial<Record<Timeframe, SparkPoint[]>>>(r.sparkline_json, {})[tf] ?? [];
 }
 
 export async function getEvidence(db: D1Database, mint: string, labels: ReadonlyMap<string, string>): Promise<EvidenceView[]> {
@@ -231,63 +157,6 @@ export async function getEvidence(db: D1Database, mint: string, labels: Readonly
     firstObservedAt: e.first_observed_at,
     observedAt: e.observed_at,
   }));
-}
-
-export function mapPoolView(r: PoolWithStateRow, mint: string | null, config: AppConfig, now: number): PoolView {
-  const s = r.state;
-  const fee = safeJsonParse<{ baseFeePct?: number | null; maxFeePct?: number | null }>(r.fee_info, {});
-  const assetIsQuote = mint !== null && r.quote_mint === mint && r.base_mint !== mint;
-  const enrichment =
-    r.enrichment_status === 'ok'
-      ? {
-          source: r.enrichment_source ?? 'unknown',
-          poolType: r.pool_type,
-          binStep: r.bin_step,
-          baseFeePct: fee.baseFeePct ?? null,
-          maxFeePct: fee.maxFeePct ?? null,
-          summary: [r.pool_type, r.bin_step !== null ? `Bin ${r.bin_step}` : null, fee.baseFeePct != null ? `${fee.baseFeePct}% fee` : null]
-            .filter(Boolean)
-            .join(' · '),
-        }
-      : null;
-  return {
-    network: r.network,
-    address: r.address,
-    dexId: r.dex_id,
-    dexName: dexDisplayName(r.dex_id, r.dex_name),
-    name: r.name,
-    baseMint: r.base_mint,
-    quoteMint: r.quote_mint,
-    baseSymbol: displaySymbol(r.base_mint, r.base_symbol),
-    quoteSymbol: displaySymbol(r.quote_mint, r.quote_symbol),
-    assetIsQuote,
-    pair: displayPair({ baseMint: r.base_mint, quoteMint: r.quote_mint, baseSymbol: r.base_symbol, quoteSymbol: r.quote_symbol }, mint),
-    quoteKind: (r.quote_kind as PoolView['quoteKind']) ?? null,
-    volumes: {
-      '5m': s?.volume_5m ?? null,
-      '1h': s?.volume_1h ?? null,
-      '6h': s?.volume_6h ?? null,
-      '24h': s?.volume_24h ?? null,
-    },
-    priceUsd: s ? (assetIsQuote ? s.quote_price_usd : s.base_price_usd) : null,
-    liquidityUsd: s?.liquidity_usd ?? null,
-    poolCreatedAt: r.pool_created_at,
-    firstSeen: r.first_seen,
-    isNew: r.is_backfill === 0 && now - r.first_seen <= config.newBadgeMs,
-    capturedAt: s?.captured_at ?? null,
-    stale: s !== null && now - s.captured_at > config.staleAfterMs,
-    enrichment,
-    links: poolLinks(r.address, r.pool_type),
-  };
-}
-
-export async function getAssetPools(db: D1Database, mint: string, tf: Timeframe, config: AppConfig, now: number) {
-  const rows = (await poolsForMints(db, [mint])).filter((r) => isEligiblePool({ baseMint: r.base_mint, quoteMint: r.quote_mint, dexId: r.dex_id }, mint));
-  const byKey = new Map(rows.map((r) => [`${r.network}:${r.address}`, r]));
-  const sorted = sortPoolsForTimeframe(rows.map(rowToPoolWithState).filter(isLiveMarket), tf);
-  const pools = sorted.map((p) => mapPoolView(byKey.get(`${p.network}:${p.address}`)!, mint, config, now));
-  const totalVolume = pools.reduce((sum, p) => sum + (p.volumes[tf] ?? 0), 0);
-  return { mint, timeframe: tf, totalVolume, pools };
 }
 
 export async function listCandidates(
@@ -326,42 +195,6 @@ export async function listCandidates(
   };
 }
 
-export async function listNew(db: D1Database, tf: Timeframe, config: AppConfig, now: number) {
-  const since = now - config.newBadgeMs;
-  const [assets, pools] = await Promise.all([
-    db
-      .prepare(
-        `${ASSET_SELECT} ${ASSET_FROM}
-         WHERE a.verification_status IN ('verified','corroborated') AND a.is_backfill = 0 AND a.first_seen >= ?1
-         ORDER BY a.first_seen DESC LIMIT 100`,
-      )
-      .bind(since)
-      .all<AssetWithSummary>(),
-    db
-      .prepare(
-        `SELECT p.address, p.rwa_mint, a.symbol, a.name FROM pools p
-         JOIN assets a ON a.mint = p.rwa_mint AND a.verification_status IN ('verified','corroborated')
-         WHERE p.eligible = 1 AND p.is_backfill = 0 AND p.first_seen >= ?1 ORDER BY p.first_seen DESC LIMIT 100`,
-      )
-      .bind(since)
-      .all<{ address: string; rwa_mint: string; symbol: string; name: string }>(),
-  ]);
-
-  const mints = [...new Set(pools.results.map((p) => p.rwa_mint))];
-  const poolRows = mints.length > 0 ? await poolsForMints(db, mints) : [];
-  const byAddress = new Map(poolRows.map((r) => [r.address, r]));
-  return {
-    thresholdHours: config.newBadgeMs / 3_600_000,
-    assets: assets.results.map((r) => mapAssetItem(r, tf, config, now)),
-    pools: pools.results
-      .map((p) => {
-        const row = byAddress.get(p.address);
-        return row ? { pool: mapPoolView(row, p.rwa_mint, config, now), assetMint: p.rwa_mint, assetSymbol: p.symbol, assetName: p.name } : null;
-      })
-      .filter((x): x is NonNullable<typeof x> => x !== null),
-  };
-}
-
 export async function getFilters(db: D1Database): Promise<FiltersResponse> {
   const [issuers, types, dexes] = await db.batch([
     db.prepare(
@@ -392,7 +225,7 @@ export async function getFilters(db: D1Database): Promise<FiltersResponse> {
   };
 }
 
-function statusView(r: SyncStateRow): SourceStatusView {
+export function statusView(r: SyncStateRow): SourceStatusView {
   return {
     id: r.source_id,
     label: r.label ?? r.source_id,
@@ -405,8 +238,8 @@ function statusView(r: SyncStateRow): SourceStatusView {
   };
 }
 
-export async function getStatus(db: D1Database, config: AppConfig, now: number): Promise<StatusResponse> {
-  const [counts, states, freshness, oldest] = await Promise.all([
+export async function getStatusBase(db: D1Database) {
+  const [counts, states, tracked] = await Promise.all([
     db
       .prepare(
         `SELECT
@@ -418,34 +251,20 @@ export async function getStatus(db: D1Database, config: AppConfig, now: number):
            (SELECT COUNT(*) FROM asset_market_summary WHERE pool_count > 0) AS assetsWithMarkets,
            (SELECT COUNT(DISTINCT dex_id) FROM pools WHERE eligible = 1) AS dexes`,
       )
-      .first<StatusResponse['counts']>(),
+      .first<{ verified: number; corroborated: number; rejected: number; candidates: number; pools: number; assetsWithMarkets: number; dexes: number }>(),
     listSyncStates(db),
-    marketFreshness(db, config, now),
     db
-      .prepare(`SELECT MIN(captured_at) AS t FROM token_market_state WHERE COALESCE(volume_1h, 0) > 0`)
-      .first<{ t: number | null }>(),
+      .prepare(
+        `SELECT s.mint FROM asset_market_summary s JOIN assets a ON a.mint = s.mint
+         LEFT JOIN token_market_state t ON t.mint = s.mint
+         WHERE s.pool_count > 0 AND a.verification_status IN ('verified','corroborated')
+         ORDER BY COALESCE(t.volume_24h, 0) DESC LIMIT 400`,
+      )
+      .all<{ mint: string }>(),
   ]);
   return {
-    generatedAt: now,
-    environment: config.environment,
-    marketTier: config.market.tier,
     counts: counts ?? { verified: 0, corroborated: 0, rejected: 0, candidates: 0, pools: 0, assetsWithMarkets: 0, dexes: 0 },
-    marketData: {
-      lastSuccess: freshness.asOf,
-      oldestActiveCapture: oldest?.t ?? null,
-      stale: freshness.stale,
-      staleAfterMinutes: config.staleAfterMs / 60_000,
-    },
-    sources: states.filter((s) => s.kind !== 'job').map(statusView),
-    jobs: states.filter((s) => s.kind === 'job').map(statusView),
+    states,
+    trackedMints: tracked.results.map((r) => r.mint),
   };
-}
-
-
-/** Compact admitted-mint list for the browser's new-pool matching. */
-export async function getUniverse(db: D1Database) {
-  const { results } = await db
-    .prepare(`SELECT mint, symbol FROM assets WHERE verification_status IN ('verified','corroborated')`)
-    .all<{ mint: string; symbol: string }>();
-  return { count: results.length, assets: results.map((r) => [r.mint, r.symbol] as [string, string]) };
 }

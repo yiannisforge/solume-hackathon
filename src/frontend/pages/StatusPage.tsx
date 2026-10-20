@@ -31,11 +31,11 @@ export function StatusPage() {
             <div className="stat-grid">
               <div className="stat">
                 <span className="stat-value">{d.counts.verified.toLocaleString()}</span>
-                <span className="stat-label">Verified assets</span>
+                <span className="stat-label">Verified (issuer)</span>
               </div>
               <div className="stat">
                 <span className="stat-value">{d.counts.corroborated.toLocaleString()}</span>
-                <span className="stat-label">Corroborated</span>
+                <span className="stat-label">Verified (independent)</span>
               </div>
               <div className="stat">
                 <span className="stat-value">{d.counts.assetsWithMarkets.toLocaleString()}</span>
@@ -50,8 +50,10 @@ export function StatusPage() {
                 <span className="stat-label">Open candidates</span>
               </div>
               <div className="stat">
-                <span className={`stat-value ${d.marketData.stale ? 'warn' : ''}`}>{timeAgo(d.marketData.lastSuccess)}</span>
-                <span className="stat-label">Market data ({d.marketTier})</span>
+                <span className="stat-value">
+                  {d.live.liveAssets}/{d.live.trackedAssets}
+                </span>
+                <span className="stat-label">Assets with live headline (≤ {d.live.maxAgeSeconds}s)</span>
               </div>
             </div>
             <h3>Sources &amp; providers</h3>
@@ -75,8 +77,9 @@ export function StatusPage() {
               </table>
             </div>
             <p className="muted small">
-              Market data is considered stale after {d.marketData.staleAfterMinutes} minutes without a successful refresh. Stale values are kept and labelled, never
-              presented as current.
+              Current market values are shown only when refreshed within the last {d.live.maxAgeSeconds} seconds; anything older is unavailable (—). The live
+              service refreshes what is on screen (visible Markets page, expanded assets) every 15–25 seconds; the scheduled jobs above keep ranking, discovery
+              and structure up to date in the background.
             </p>
           </>
         ) : (

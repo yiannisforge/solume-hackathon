@@ -7,6 +7,8 @@ export const TIMEFRAMES = ['5m', '1h', '6h', '24h'] as const;
 export type Timeframe = (typeof TIMEFRAMES)[number];
 export const DEFAULT_TIMEFRAME: Timeframe = '1h';
 
+export const TIMEFRAME_LABEL_SHORT: Record<Timeframe, string> = { '5m': '5M', '1h': '1H', '6h': '6H', '24h': '24H' };
+
 export const TIMEFRAME_MS: Record<Timeframe, number> = {
   '5m': 5 * 60_000,
   '1h': 60 * 60_000,
@@ -57,3 +59,21 @@ export type AssetSortField = (typeof SORT_FIELDS)[number];
 export type SortDirection = 'asc' | 'desc';
 
 export type SourceHealth = 'healthy' | 'degraded' | 'failing' | 'disabled' | 'unknown';
+
+/**
+ * The live rule: a current market value (price, change, volume, fees, volume
+ * shares) is shown only if it was refreshed within the last 60 seconds.
+ * Anything older is unavailable (—), never "stale" or "delayed".
+ */
+export const LIVE_MAX_AGE_MS = 60_000;
+
+export function isLive(at: number | null | undefined, now: number): boolean {
+  return at !== null && at !== undefined && now - at <= LIVE_MAX_AGE_MS;
+}
+
+/** Customer-facing names: "corroborated" stays the backend status. */
+export const STATUS_DISPLAY: Record<AssetStatus, string> = {
+  verified: 'Verified',
+  corroborated: 'Verified (independent)',
+  rejected: 'Rejected',
+};

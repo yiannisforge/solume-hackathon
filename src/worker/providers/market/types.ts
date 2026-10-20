@@ -3,6 +3,8 @@
  * normalized shapes; nothing vendor-specific crosses this boundary.
  */
 import type { Timeframe } from '../../../shared/domain';
+import type { FeeValue } from '../../../shared/pools';
+import type { PoolEnrichment } from '../dex/types';
 
 export interface TokenRef {
   mint: string;
@@ -26,6 +28,11 @@ export interface PoolMarketData {
   liquidityUsd: number | null;
   fdvUsd: number | null;
   transactions: Partial<Record<Timeframe, TxCounts>> | null;
+  /**
+   * Trading fees the DEX reports per window (estimated = derived by the source
+   * from the DEX's own reported figures, never volume × a dynamic rate).
+   */
+  fees?: Partial<Record<Timeframe, FeeValue>> | null;
 }
 
 export interface NormalizedPool {
@@ -40,32 +47,6 @@ export interface NormalizedPool {
   poolCreatedAt: number | null;
   market: PoolMarketData | null;
   source: string;
-}
-
-export interface TokenPresence {
-  mint: string;
-  symbol: string | null;
-  name: string | null;
-  hasPools: boolean;
-  topPools: NormalizedPool[];
-}
-
-export interface PoolPage {
-  pools: NormalizedPool[];
-  hasMore: boolean;
-}
-
-export interface MarketDataProvider {
-  readonly id: string;
-  readonly label: string;
-  /** Max addresses accepted by batch methods. */
-  readonly maxBatchSize: number;
-  /** Most recently created pools on the network (one page per call). */
-  getNewPools(page: number): Promise<NormalizedPool[]>;
-  /** All pools trading a mint, one page per call. */
-  getPoolsForToken(mint: string, page: number): Promise<PoolPage>;
-  /** Current market data for up to `maxBatchSize` pools. Unknown pools are omitted. */
-  getPoolMarketData(addresses: string[]): Promise<NormalizedPool[]>;
-  /** Cheap batch check of which mints have any pool (with their top pool). */
-  getTokenPresence(mints: string[]): Promise<TokenPresence[]>;
+  /** Pool type / fee configuration, when the DEX-native source reports it. */
+  enrichment?: PoolEnrichment | null;
 }

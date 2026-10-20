@@ -1,15 +1,15 @@
 /**
- * How often each pool's market state is refreshed. Busy pools are refreshed
- * every tick; quiet pools less often, so the provider budget goes where the
- * numbers actually move.
+ * How often the background job persists each pool's market state to D1. These
+ * values drive discovery, liveness ("is this pool alive?") and summaries only;
+ * displayed values come from the live service (≤ 60 s), so this can be slow.
  */
 import type { PoolMarketData } from '../providers/market/types';
 
 export const REFRESH_INTERVALS = {
-  hot: 60_000, // ≥ $1k/24h or created in the last 48h
-  warm: 5 * 60_000, // any volume in 24h
-  cold: 20 * 60_000, // no volume
-  missing: 30 * 60_000, // provider did not return the pool
+  hot: 5 * 60_000, // ≥ $1k/24h or created in the last 48h
+  warm: 15 * 60_000, // any volume in 24h
+  cold: 60 * 60_000, // no volume
+  missing: 60 * 60_000, // provider did not return the pool
 } as const;
 
 export function refreshTier(market: Pick<PoolMarketData, 'volume'> | null, poolCreatedAt: number | null, now: number): keyof typeof REFRESH_INTERVALS {

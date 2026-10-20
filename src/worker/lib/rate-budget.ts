@@ -43,7 +43,7 @@ export interface RateBudgetOptions {
   minSpacingMs?: number;
   /**
    * Optional daily allowance for this lane, paced evenly across the UTC day
-   * (for quota-capped keys such as CoinGecko Demo's monthly credits).
+   * (for quota-capped keys).
    */
   dailyLimit?: number;
   log?: Logger;

@@ -1,5 +1,5 @@
 import { useState, type ReactNode } from 'react';
-import type { AssetStatus, CandidateStatus } from '../../shared/domain';
+import { STATUS_DISPLAY, type AssetStatus, type CandidateStatus } from '../../shared/domain';
 import type { ExternalLink } from '../../shared/api-types';
 import { safeHref, shortAddress } from '../lib/format';
 
@@ -34,17 +34,15 @@ export function Address({ value, label }: { value: string; label?: string }) {
 }
 
 const STATUS_LABEL: Record<AssetStatus | CandidateStatus, string> = {
-  verified: 'Verified',
-  corroborated: 'Corroborated',
-  rejected: 'Rejected',
+  ...STATUS_DISPLAY,
   candidate: 'Candidate',
   review: 'In review',
   promoted: 'Promoted',
 };
 
 const STATUS_HELP: Partial<Record<AssetStatus | CandidateStatus, string>> = {
-  verified: 'Exact mint confirmed by the issuer’s own API or dataset',
-  corroborated: 'Exact mint listed by independent tokenized-asset registries',
+  verified: 'Exact mint confirmed by the issuer or another first-party source',
+  corroborated: 'Exact mint confirmed by sufficient trusted independent evidence (no issuer source)',
   candidate: 'Seen in market activity; identity not yet proven',
 };
 

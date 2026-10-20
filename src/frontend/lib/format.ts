@@ -59,3 +59,19 @@ export function shortAddress(a: string, head = 4, tail = 4): string {
 export function safeHref(url: string | null | undefined): string | undefined {
   return url && /^https:\/\/[^\s]+$/.test(url) ? url : undefined;
 }
+
+/**
+ * Precise age for freshness labels: "43s ago", "1m 37s ago" (seconds kept below
+ * 5 min, where Live / Delayed / Stale are decided), then "12m ago", "2h ago".
+ */
+export function ageLabel(ts: number | null | undefined, now = Date.now()): string {
+  if (ts === null || ts === undefined) return '—';
+  const s = Math.max(0, Math.floor((now - ts) / 1000));
+  if (s < 60) return `${s}s ago`;
+  const m = Math.floor(s / 60);
+  if (m < 5) return `${m}m ${String(s % 60).padStart(2, '0')}s ago`;
+  if (m < 60) return `${m}m ago`;
+  const h = Math.floor(m / 60);
+  if (h < 48) return `${h}h ago`;
+  return `${Math.floor(h / 24)}d ago`;
+}

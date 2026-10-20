@@ -1,17 +1,18 @@
 import { useEffect, useMemo, useState } from 'react';
-import type { AssetListItem, AssetListResponse, FiltersResponse } from '../../shared/api-types';
+import type { AssetListResponse, FiltersResponse } from '../../shared/api-types';
 import { ASSET_TYPE_LABELS, DEFAULT_TIMEFRAME, SORT_FIELDS, TIMEFRAMES, type AssetSortField, type SortDirection, type Timeframe } from '../../shared/domain';
 import { AssetTable } from '../components/AssetTable';
 import { EmptyState, ErrorBanner } from '../components/common';
 import { TIMEFRAME_SHORT, TimeframeSelect } from '../components/TimeframeSelect';
 import { useApi } from '../hooks/useApi';
 import { useQueryState } from '../hooks/useRouter';
-import { dexBreakdown, mergePools, newPoolsFor, useBrowserPools, useNewPoolsVersion, useNewPoolWatcher } from '../lib/browser-pools';
-import { formatUsdCompact, timeAgo } from '../lib/format';
+import { formatUsdCompact } from '../lib/format';
+import { reportLive } from '../lib/live';
 
-const PAGE = 100;
-/** Top-ranked assets whose live pool data the browser loads (≈1 GeckoTerminal call each per minute). */
-const LIVE_POOL_PREFETCH = 10;
+/** The visible page is what the live service keeps refreshed (≤ 60 s). */
+const PAGE = 50;
+/** Poll often enough that values shown are always well inside the 60 s window. */
+const POLL_MS = 10_000;
 
 function pick<T extends string>(value: string | null, allowed: readonly T[], fallback: T): T {
   return value && (allowed as readonly string[]).includes(value) ? (value as T) : fallback;
@@ -64,36 +65,28 @@ export function MarketsPage() {
     }),
     [timeframe, sort, direction, type, issuer, dex, status, fee, newOnly, debounced, includeAll, page],
   );
-  const assets = useApi<AssetListResponse>('/api/assets', params, 30_000);
+  const assets = useApi<AssetListResponse>('/api/assets', params, POLL_MS);
   const filters = useApi<FiltersResponse>('/api/filters', {}, 120_000);
   const data = assets.data;
 
-  // Live pool data from the browser for the top-ranked assets on screen (and
-  // any asset searched for explicitly).
-  const liveMints = useMemo(
-    () => (data?.items ?? []).filter((a) => a.poolCount > 0 || debounced !== '').slice(0, LIVE_POOL_PREFETCH).map((a) => a.mint),
-    [data, debounced],
-  );
-  const live = useBrowserPools(liveMints, 1);
-
-  // New eligible pools created while Solume is open (GeckoTerminal feed, 1 call/min).
-  const universeRes = useApi<{ assets: [string, string][] }>('/api/universe', {}, 600_000);
-  const universe = useMemo(() => (universeRes.data ? new Map(universeRes.data.assets) : null), [universeRes.data]);
-  useNewPoolWatcher(universe);
-  const newVersion = useNewPoolsVersion();
-
-  const dexesFor = (a: AssetListItem) => {
-    const browser = [...(live.get(a.mint)?.pools ?? []), ...newPoolsFor(a.mint)];
-    if (browser.length === 0) return a.dexes;
-    // Live pools for this timeframe, plus any server-known DEX the live page did not include.
-    const merged = dexBreakdown(mergePools([], browser), timeframe);
-    const ids = new Set(merged.map((d) => d.dexId));
-    return [...merged, ...a.dexes.filter((d) => !ids.has(d.dexId))].sort((x, y) => y.volume - x.volume);
-  };
-  const hasLiveNewPool = (a: AssetListItem) => {
-    void newVersion;
-    return newPoolsFor(a.mint).length > 0;
-  };
+  // The table's contribution to the header indicator: oldest live value shown,
+  // or "refreshing" when a row's headline or volume split is being refreshed.
+  useEffect(() => {
+    if (!data) return reportLive('markets', { oldestAt: null, refreshing: true });
+    let oldest: number | null = null;
+    let refreshing = false;
+    const take = (at: number | null) => {
+      if (at !== null) oldest = oldest === null ? at : Math.min(oldest, at);
+    };
+    for (const a of data.items) {
+      if (a.headlineStatus === 'refreshing') refreshing = true;
+      take(a.headlineAt);
+      if (a.split?.refreshing) refreshing = true;
+      if (a.split?.status === 'ok') take(a.split.asOf);
+    }
+    reportLive('markets', { oldestAt: oldest, refreshing });
+  }, [data]);
+  useEffect(() => () => reportLive('markets', null), []);
 
   const onSort = (field: AssetSortField) => {
     if (field === sort) setQs({ dir: direction === 'desc' ? 'asc' : 'desc' });
@@ -113,12 +106,8 @@ export function MarketsPage() {
                 <strong>{data.total}</strong> asset{data.total === 1 ? '' : 's'} trading
               </span>
               <span className="sep">·</span>
-              <span title="Sum of Jupiter token-level volume for the selected timeframe over the assets listed">
+              <span title={`Sum of live (≤ 60 s) Jupiter token-level volume for the selected timeframe over ${data.liveCount} assets with live data`}>
                 <strong className="tabular">{formatUsdCompact(data.totalVolume)}</strong> {tf} token volume
-              </span>
-              <span className="sep">·</span>
-              <span className={data.marketDataStale ? 'warn' : 'muted'} title="Last successful Jupiter refresh">
-                updated {timeAgo(data.marketDataAsOf)}
               </span>
               {assets.refreshing ? <span className="spinner" aria-label="Refreshing" /> : null}
             </>
@@ -158,9 +147,9 @@ export function MarketsPage() {
           <option value="bearing">Fee-bearing</option>
         </select>
         <select value={status} onChange={(e) => setQs({ status: e.target.value || null })} aria-label="Verification status">
-          <option value="">Verified + corroborated</option>
-          <option value="verified">Verified only</option>
-          <option value="corroborated">Corroborated only</option>
+          <option value="">All verified</option>
+          <option value="verified">Verified (issuer)</option>
+          <option value="corroborated">Verified (independent)</option>
         </select>
         <label className="toggle">
           <input type="checkbox" checked={newOnly} onChange={(e) => setQs({ new: e.target.checked ? '1' : null })} />
@@ -172,11 +161,6 @@ export function MarketsPage() {
         </label>
       </div>
 
-      {data?.marketDataStale && data.items.length > 0 ? (
-        <div className="banner banner-warn" role="status">
-          Market data is delayed — last successful refresh {timeAgo(data.marketDataAsOf)}. Showing the most recent known values.
-        </div>
-      ) : null}
       {assets.error ? <ErrorBanner message={assets.error} onRetry={assets.reload} /> : null}
 
       <AssetTable
@@ -188,8 +172,6 @@ export function MarketsPage() {
         loading={assets.loading}
         expanded={qs.get('open')}
         onToggle={(mint) => setQs({ open: mint })}
-        dexesFor={dexesFor}
-        hasLiveNewPool={hasLiveNewPool}
       />
 
       {data && data.items.length === 0 ? (
@@ -219,8 +201,8 @@ export function MarketsPage() {
       ) : null}
 
       <p className="muted small footnote">
-        Volume is Jupiter&apos;s token-level figure across all venues. Markets lists only pools pairing the exact verified mint with canonical USDC or SOL (Pump.fun
-        excluded); expand a row to see them.
+        Live = refreshed within the last 60 seconds; anything older shows —. Volume is Jupiter&apos;s token-level figure across all venues. Meteora share and Top
+        DEX use only live eligible pool volume (the exact verified mint against canonical USDC or SOL; Pump.fun excluded). Expand a row for its pools.
       </p>
     </div>
   );

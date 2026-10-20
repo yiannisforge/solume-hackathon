@@ -2,7 +2,8 @@ import type { MouseEvent, ReactNode } from 'react';
 import type { StatusResponse } from '../shared/api-types';
 import { useApi } from './hooks/useApi';
 import { navigate, usePathname } from './hooks/useRouter';
-import { timeAgo } from './lib/format';
+import { useNow } from './hooks/useNow';
+import { liveLabel, useLiveParts } from './lib/live';
 import { AboutPage } from './pages/AboutPage';
 import { CandidatesPage } from './pages/CandidatesPage';
 import { MarketsPage } from './pages/MarketsPage';
@@ -29,28 +30,36 @@ function NavLink({ to, children, active }: { to: string; children: ReactNode; ac
   );
 }
 
+/**
+ * Header indicator. On Markets it reflects the oldest current value used by the
+ * visible view (table + expanded asset): "Live · 23s" while every one is ≤ 60 s
+ * old, otherwise "Refreshing…". Elsewhere it reflects the live headline data
+ * of the assets with markets (from /api/status).
+ */
 function StatusPill() {
-  const { data, error } = useApi<StatusResponse>('/api/status', {}, 60_000);
-  const stale = error !== null || !data || data.marketData.stale;
-  const label = error
-    ? 'API unavailable'
-    : !data
-      ? 'Connecting…'
-      : data.marketData.stale
-        ? `Delayed · ${timeAgo(data.marketData.lastSuccess)}`
-        : `Live · ${timeAgo(data.marketData.lastSuccess)}`;
+  const parts = useLiveParts();
+  const onMarkets = parts.length > 0;
+  const { data, error } = useApi<StatusResponse>(onMarkets ? null : '/api/status', {}, 30_000);
+  const now = useNow(1_000);
+  const state = onMarkets
+    ? liveLabel(parts, now)
+    : error
+      ? { live: false, label: 'API unavailable' }
+      : !data
+        ? { live: false, label: 'Connecting…' }
+        : liveLabel([{ oldestAt: data.live.headlineAsOf, refreshing: false }], now);
   return (
     <a
       href="/status"
-      className={`status-pill ${stale ? 'is-stale' : 'is-live'}`}
+      className={`status-pill ${state.live ? 'is-live' : 'is-refreshing'}`}
       onClick={(e) => {
         e.preventDefault();
         navigate('/status');
       }}
-      title="Data sources and freshness"
+      title="Live = every current value on screen was refreshed within the last 60 seconds. Click for data sources."
     >
       <span className="dot" />
-      {label}
+      {state.label}
     </a>
   );
 }

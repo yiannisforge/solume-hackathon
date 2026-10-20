@@ -8,15 +8,21 @@
  */
 import { Hono, type Context } from 'hono';
 import type { z } from 'zod';
-import type { ApiErrorBody, AssetDetailResponse } from '../../shared/api-types';
+import type { ApiErrorBody, AssetDetailResponse, StatusResponse } from '../../shared/api-types';
+import { LIVE_MAX_AGE_MS } from '../../shared/domain';
 import { loadConfig } from '../config';
+import type { Env } from '../env';
 import { createJobContext, JOB_NAMES, runJob, type JobName } from '../jobs/runner';
 import { createLogger, errorMessage } from '../lib/log';
+import type { LiveResponse } from '../live/core';
+import { LIVE_OBJECT_NAME } from '../live/durable';
+import type { PoolWithStateRow } from '../db/pools';
 import { createRwaSources } from '../providers/rwa/registry';
 import { tokenLinks } from './links';
 import { accessControl, tokensEqual } from './access';
-import { getAsset, getAssetPools, getEvidence, getFilters, getStatus, getUniverse, listAssets, listCandidates, listNew, mapAssetItem } from './read-model';
-import { assetListQuery, candidateListQuery, mintParam, newListingsQuery, timeframeQuery } from './schemas';
+import { assetItemLive, assetPoolsLive, listAssetsLive, persistLiveStructure, type LiveService } from './live-view';
+import { getAsset, getEvidence, getFilters, getStatusBase, listCandidates, statusView } from './read-model';
+import { assetListQuery, candidateListQuery, mintParam, timeframeQuery } from './schemas';
 import { ApiError, type AppEnv } from './types';
 
 const SECURITY_HEADERS: Record<string, string> = {
@@ -39,15 +45,35 @@ function parse<T extends z.ZodType>(schema: T, input: unknown): z.infer<T> {
 
 const query = (c: Context<AppEnv>) => c.req.query();
 
-export function createApp() {
+export interface AppOptions {
+  /** Live market service; defaults to the LiveMarket Durable Object. Tests inject the core directly. */
+  live?: (env: Env) => LiveService;
+}
+
+const durableLive = (env: Env): LiveService => env.LIVE.get(env.LIVE.idFromName(LIVE_OBJECT_NAME));
+
+export function createApp(opts: AppOptions = {}) {
   const app = new Hono<AppEnv>();
+  const liveFor = opts.live ?? durableLive;
+
+  /** Store pools/enrichment the live sources reported (structure only), after the response when possible. */
+  const persister = (c: Context<AppEnv>) => (live: LiveResponse, rows: Map<string, PoolWithStateRow[]>) => {
+    const ctx = createJobContext(c.env);
+    const work = persistLiveStructure(ctx, live, rows).catch((err: unknown) => ctx.log.warn('live.persist_failed', { error: errorMessage(err) }));
+    try {
+      c.executionCtx.waitUntil(work);
+    } catch {
+      // No execution context (tests): the work still runs to completion.
+    }
+  };
 
   app.use('/api/*', async (c, next) => {
     c.set('config', loadConfig(c.env));
     await next();
     for (const [k, v] of Object.entries(SECURITY_HEADERS)) c.header(k, v);
     if (c.req.method === 'GET' && c.res.status === 200 && !c.res.headers.has('cache-control')) {
-      c.header('cache-control', 'public, max-age=15');
+      // Live values must not be served from a cache.
+      c.header('cache-control', 'no-store');
     }
   });
   app.use('/api/*', accessControl);
@@ -56,21 +82,20 @@ export function createApp() {
 
   app.get('/api/assets', async (c) => {
     const q = parse(assetListQuery, query(c));
-    return c.json(await listAssets(c.env.DB, q, c.get('config'), Date.now()));
+    return c.json(await listAssetsLive(c.env.DB, liveFor(c.env), q, c.get('config'), Date.now(), persister(c)));
   });
 
   app.get('/api/assets/:mint', async (c) => {
     const mint = parse(mintParam, c.req.param('mint'));
     const tf = parse(timeframeQuery, c.req.query('timeframe'));
     const config = c.get('config');
-    const row = await getAsset(c.env.DB, mint);
+    const row = await getAsset(c.env.DB, mint, Date.now());
     if (!row) throw new ApiError(404, 'not_found', 'Asset not found');
     const labels = new Map(createRwaSources(config).map((s) => [s.id, s.label]));
     labels.set('heuristic:pool-screen', 'Market-activity heuristics');
-    const now = Date.now();
     const body: AssetDetailResponse = {
       asset: {
-        ...mapAssetItem(row, tf, config, now),
+        ...(await assetItemLive(liveFor(c.env), row, tf, config)),
         isin: row.isin,
         verificationSource: row.verification_source,
         verifiedAt: row.verified_at,
@@ -85,9 +110,9 @@ export function createApp() {
   app.get('/api/assets/:mint/pools', async (c) => {
     const mint = parse(mintParam, c.req.param('mint'));
     const tf = parse(timeframeQuery, c.req.query('timeframe'));
-    const exists = await c.env.DB.prepare(`SELECT 1 AS x FROM assets WHERE mint = ?1`).bind(mint).first();
-    if (!exists) throw new ApiError(404, 'not_found', 'Asset not found');
-    return c.json(await getAssetPools(c.env.DB, mint, tf, c.get('config'), Date.now()));
+    const asset = await c.env.DB.prepare(`SELECT symbol FROM assets WHERE mint = ?1`).bind(mint).first<{ symbol: string }>();
+    if (!asset) throw new ApiError(404, 'not_found', 'Asset not found');
+    return c.json(await assetPoolsLive(c.env.DB, liveFor(c.env), mint, asset.symbol, tf, persister(c)));
   });
 
   app.get('/api/candidates', async (c) => {
@@ -95,21 +120,27 @@ export function createApp() {
     return c.json(await listCandidates(c.env.DB, q));
   });
 
-  app.get('/api/new', async (c) => {
-    const q = parse(newListingsQuery, query(c));
-    return c.json(await listNew(c.env.DB, q.timeframe, c.get('config'), Date.now()));
-  });
-
   app.get('/api/filters', async (c) => c.json(await getFilters(c.env.DB)));
 
-  app.get('/api/universe', async (c) => {
-    c.header('cache-control', 'public, max-age=600');
-    return c.json(await getUniverse(c.env.DB));
-  });
-
   app.get('/api/status', async (c) => {
-    c.header('cache-control', 'public, max-age=10');
-    return c.json(await getStatus(c.env.DB, c.get('config'), Date.now()));
+    const base = await getStatusBase(c.env.DB);
+    // Headline liveness of the assets with markets (the live service refreshes them if needed).
+    const live = await liveFor(c.env).request({ tf: '24h', tokens: base.trackedMints, assets: [], mode: 'visible' });
+    const ats = Object.values(live.tokens).filter((t) => t.stats !== null).map((t) => t.at);
+    const body: StatusResponse = {
+      generatedAt: live.now,
+      environment: c.get('config').environment,
+      counts: base.counts,
+      live: {
+        headlineAsOf: ats.length > 0 ? Math.min(...ats) : null,
+        liveAssets: ats.length,
+        trackedAssets: base.trackedMints.length,
+        maxAgeSeconds: LIVE_MAX_AGE_MS / 1000,
+      },
+      sources: base.states.filter((s) => s.kind !== 'job').map(statusView),
+      jobs: base.states.filter((s) => s.kind === 'job').map(statusView),
+    };
+    return c.json(body);
   });
 
   // Maintenance: run a job on demand. Disabled unless ADMIN_TOKEN is set.

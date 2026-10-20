@@ -1,6 +1,7 @@
 /** Free DEX-native pool sources, consulted for discovery and refresh in this order. */
-import { meteoraPoolSource } from './meteora-pools';
+import { meteoraDammPoolSource, meteoraPoolSource } from './meteora-pools';
+import { orcaPoolSource } from './orca-pools';
 import { raydiumPoolSource } from './raydium-pools';
 import type { PoolSource } from './types';
 
-export const freePoolSources: PoolSource[] = [meteoraPoolSource, raydiumPoolSource];
+export const freePoolSources: PoolSource[] = [meteoraPoolSource, meteoraDammPoolSource, raydiumPoolSource, orcaPoolSource];

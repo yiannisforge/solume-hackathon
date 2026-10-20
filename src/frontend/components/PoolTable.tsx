@@ -1,16 +1,81 @@
-import type { PoolView } from '../../shared/api-types';
-import type { Timeframe } from '../../shared/domain';
-import { formatDate, formatUsdCompact, timeAgo } from '../lib/format';
-import { Address, Badge, Links } from './common';
-import { TIMEFRAME_SHORT } from './TimeframeSelect';
+import type { ExternalLink, PoolView } from '../../shared/api-types';
+import { TIMEFRAME_LABEL_SHORT, type Timeframe } from '../../shared/domain';
+import type { FeeValue } from '../../shared/pools';
+import { formatDate, formatUsdCompact, safeHref, timeAgo } from '../lib/format';
+import { liveOnly } from '../lib/live';
+import { Address, Badge } from './common';
 
-interface Props {
-  pools: PoolView[];
-  timeframe: Timeframe;
+export function FeeCell({ fee, tf, pool }: { fee: FeeValue | null; tf: string; pool: PoolView }) {
+  if (!fee) {
+    const why = !pool.measured
+      ? 'No free data source for this DEX'
+      : pool.liveAt === null
+        ? 'Not refreshed within 60 s'
+        : pool.feeModel?.kind === 'dynamic'
+          ? `This pool's fee is ${pool.enrichment?.variableFee ?? 'dynamic'}; the DEX publishes no ${tf} fee figure and Solume does not estimate it`
+          : `The DEX publishes no ${tf} fee figure for this pool`;
+    return (
+      <span className="muted" title={why}>
+        —
+      </span>
+    );
+  }
+  if (fee.estimated) {
+    return (
+      <span className="fee-est" title={`Estimated ${tf} trading fees: live volume × the pool's fixed fee rate (not a DEX-reported figure)`}>
+        ≈{formatUsdCompact(fee.usd)}
+      </span>
+    );
+  }
+  return <span title={`${tf} trading fees reported by the DEX`}>{formatUsdCompact(fee.usd)}</span>;
 }
 
-/** Eligible SOL/USDC pools; one VOLUME column for the selected timeframe. */
-export function PoolTable({ pools, timeframe }: Props) {
+/** Native DEX link first (highlighted), then GMGN · DEX Screener · Solscan. */
+export function PoolLinks({ links }: { links: ExternalLink[] }) {
+  return (
+    <span className="links">
+      {links.map((l) => {
+        const href = safeHref(l.url);
+        return href ? (
+          <a
+            key={l.url}
+            className={l.native ? 'native-link' : undefined}
+            href={href}
+            target="_blank"
+            rel="noopener noreferrer"
+            title={l.native ? `Open this pool on ${l.label}` : l.label === 'GMGN' ? 'Token chart on GMGN' : undefined}
+            onClick={(e) => e.stopPropagation()}
+          >
+            {l.native ? `${l.label} ↗` : l.label}
+          </a>
+        ) : null;
+      })}
+    </span>
+  );
+}
+
+export function UpdatedCell({ pool, now }: { pool: PoolView; now: number }) {
+  if (pool.liveAt === null) {
+    return (
+      <span className="muted" title={pool.measured ? 'Not refreshed within 60 s' : 'No free data source for this DEX'}>
+        —
+      </span>
+    );
+  }
+  return (
+    <span className="tabular" title={`Values fetched ${formatDate(pool.liveAt)}`}>
+      {Math.max(0, Math.floor((now - pool.liveAt) / 1000))}s
+    </span>
+  );
+}
+
+export function NewPoolBadge({ pool }: { pool: PoolView }) {
+  return pool.isNew ? <Badge title={`First eligible pool for this asset on ${pool.familyName} (last 24 h)`}>NEW POOL</Badge> : null;
+}
+
+/** Eligible SOL/USDC pools; VOLUME and FEES follow the selected timeframe; only live (≤ 60 s) values. */
+export function PoolTable({ pools, timeframe, now }: { pools: PoolView[]; timeframe: Timeframe; now: number }) {
+  const tf = TIMEFRAME_LABEL_SHORT[timeframe];
   return (
     <div className="table-scroll">
       <table className="pool-table">
@@ -18,51 +83,51 @@ export function PoolTable({ pools, timeframe }: Props) {
           <tr>
             <th>DEX</th>
             <th>Pair</th>
-            <th className="num" title={`Pool volume over the last ${TIMEFRAME_SHORT[timeframe]}`}>
+            <th className="num" title={`Pool volume over the last ${tf}`}>
               Volume
             </th>
+            <th className="num" title={`Trading fees over the last ${tf}: DEX-reported, ≈ estimated (fixed fee only), — not available`}>
+              Fees
+            </th>
             <th className="num">Liquidity</th>
-            <th>Created</th>
-            <th>First seen</th>
+            <th title="When the pool was created on-chain">Created</th>
+            <th title="Age of this pool's current values (always ≤ 60 s)">Updated</th>
             <th>DEX info</th>
             <th>Pool</th>
             <th>Links</th>
           </tr>
         </thead>
         <tbody>
-          {pools.map((p) => (
-            <tr key={`${p.network}:${p.address}`} className={p.stale ? 'stale' : ''}>
-              <td>
-                <span className="dex-name">{p.dexName}</span>
-                {p.isNew ? <Badge title="Discovered by Solume in the last day">NEW POOL</Badge> : null}
-              </td>
-              <td className="nowrap">{p.pair}</td>
-              <td className="num strong" title={p.capturedAt ? `As of ${formatDate(p.capturedAt)}` : undefined}>
-                {p.volumes[timeframe] === null ? <span className="muted" title="This source does not report this timeframe">—</span> : formatUsdCompact(p.volumes[timeframe])}
-              </td>
-              <td className="num">{formatUsdCompact(p.liquidityUsd)}</td>
-              <td className="nowrap muted" title={formatDate(p.poolCreatedAt)}>
-                {timeAgo(p.poolCreatedAt)}
-              </td>
-              <td className="nowrap muted" title={formatDate(p.firstSeen)}>
-                {timeAgo(p.firstSeen)}
-              </td>
-              <td className="nowrap">
-                {p.enrichment?.summary ? <span className="dex-info">{p.enrichment.summary}</span> : <span className="muted">—</span>}
-                {p.stale ? (
-                  <span className="stale-tag" title={`Market data from ${formatDate(p.capturedAt)}`}>
-                    stale
-                  </span>
-                ) : null}
-              </td>
-              <td>
-                <Address value={p.address} label="pool address" />
-              </td>
-              <td>
-                <Links links={p.links} />
-              </td>
-            </tr>
-          ))}
+          {pools.map((raw) => {
+            const p = liveOnly(raw, now);
+            return (
+              <tr key={`${p.network}:${p.address}`}>
+                <td>
+                  <span className="dex-name">{p.dexName}</span>
+                  <NewPoolBadge pool={p} />
+                </td>
+                <td className="nowrap">{p.pair}</td>
+                <td className="num strong">{p.volumes[timeframe] === null ? <span className="muted">—</span> : formatUsdCompact(p.volumes[timeframe])}</td>
+                <td className="num">
+                  <FeeCell fee={p.fees[timeframe]} tf={tf} pool={p} />
+                </td>
+                <td className="num">{formatUsdCompact(p.liquidityUsd)}</td>
+                <td className="nowrap muted" title={formatDate(p.poolCreatedAt)}>
+                  {timeAgo(p.poolCreatedAt, now)}
+                </td>
+                <td className="nowrap">
+                  <UpdatedCell pool={p} now={now} />
+                </td>
+                <td className="nowrap">{p.enrichment?.summary ? <span className="dex-info">{p.enrichment.summary}</span> : <span className="muted">—</span>}</td>
+                <td>
+                  <Address value={p.address} label="pool address" />
+                </td>
+                <td>
+                  <PoolLinks links={p.links} />
+                </td>
+              </tr>
+            );
+          })}
         </tbody>
       </table>
     </div>

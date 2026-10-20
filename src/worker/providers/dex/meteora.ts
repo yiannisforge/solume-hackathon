@@ -3,7 +3,7 @@
  * Docs: https://docs.meteora.ag/developer-guides/dlmm/api-reference/overview
  * GET https://dlmm.datapi.meteora.ag/pools/{address}   (30 req/s, keyless)
  *
- * GeckoTerminal labels Meteora DLMM pools with the dex id "meteora" (DAMM and
+ * Solume labels Meteora DLMM pools with the dex id "meteora" (DAMM and
  * DBC pools use "meteora-damm-v2", "meteora-dbc", ...). A 404 from the DLMM API
  * means the pool is not a DLMM pool, so no bin step is recorded for it.
  */
@@ -48,12 +48,15 @@ export function parseMeteoraDlmmPool(json: unknown, pool: EnrichablePool): PoolE
     poolType: 'DLMM',
     binStep: p.pool_config.bin_step,
     feeInfo: {
+      feeRatePct: num(p.pool_config.base_fee_pct),
+      feeModel: 'dynamic',
+      variableFee: 'dynamic',
       baseFeePct: num(p.pool_config.base_fee_pct),
       maxFeePct: num(p.pool_config.max_fee_pct),
       protocolFeePct: num(p.pool_config.protocol_fee_pct),
-      dynamicFeePct: num(p.dynamic_fee_pct),
     },
     metadata: {
+      dynamicFeePct: num(p.dynamic_fee_pct),
       name: p.name ?? null,
       tvlUsd: num(p.tvl),
       createdAt: num(p.created_at),

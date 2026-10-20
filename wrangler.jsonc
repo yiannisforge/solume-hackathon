@@ -23,13 +23,21 @@
     }
   ],
 
-  // All times UTC. Jobs share a D1-backed per-minute call budget for the market
-  // data provider, so overlapping schedules cannot exceed provider rate limits.
+  // Live market data (≤ 60 s) for what is on screen: one Durable Object keeps
+  // current values in memory and refreshes the visible Markets page and expanded
+  // assets every 15–25 s while someone is viewing (no D1 writes per refresh).
+  "durable_objects": {
+    "bindings": [{ "name": "LIVE", "class_name": "LiveMarket" }]
+  },
+  "migrations": [{ "tag": "v1-live-market", "new_sqlite_classes": ["LiveMarket"] }],
+
+  // All times UTC. Background collection (ranking, discovery, structure) only;
+  // nothing a cron writes is shown as a current market value.
   "triggers": {
     "crons": [
-      "* * * * *",          // market tick: new-pool discovery + market refresh
-      "*/15 * * * *",       // tokenized-asset source sync + DEX enrichment
-      "5,20,35,50 * * * *", // known-asset pool reconciliation
+      "* * * * *",          // market tick: Jupiter ranking refresh + background pool state
+      "*/15 * * * *",       // tokenized-asset source sync + DEX enrichment + transfer fees
+      "5,20,35,50 * * * *", // pool discovery (Meteora DLMM / DAMM v2, Raydium, Orca)
       "40 * * * *"          // housekeeping
     ]
   },
@@ -37,12 +45,7 @@
   "vars": {
     "ENVIRONMENT": "production",
     "LOG_LEVEL": "info",
-    // "public" (keyless GeckoTerminal), "demo" or "pro" (CoinGecko onchain; needs COINGECKO_API_KEY secret)
-    "MARKET_API_TIER": "demo",
-    // Optional override. Defaults: public 9/min, demo 25/min, pro 400/min.
-    "MARKET_CALLS_PER_MINUTE": "",
-    "NEW_BADGE_HOURS": "24",
-    "STALE_AFTER_MINUTES": "15"
+    "NEW_BADGE_HOURS": "24"
   },
 
   "observability": {

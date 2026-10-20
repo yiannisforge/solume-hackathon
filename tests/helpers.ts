@@ -1,14 +1,18 @@
 /**
- * Test doubles: an in-memory market provider, a scripted fetch, and a
- * JobContext wired to the test D1 database.
+ * Test doubles: scripted DEX APIs (real response shapes), a scripted Jupiter
+ * provider, the live service and API app wired to them, and a JobContext on
+ * the test D1 database.
  */
 import { env } from 'cloudflare:workers';
+import { createApp } from '../src/worker/api/app';
 import { loadConfig } from '../src/worker/config';
+import type { Env } from '../src/worker/env';
+import { LiveMarketCore } from '../src/worker/live/core';
 import type { JobContext } from '../src/worker/jobs/context';
 import { createHttpClient, type FetchFn } from '../src/worker/lib/http';
 import { silentLogger } from '../src/worker/lib/log';
 import type { DexEnrichmentProvider } from '../src/worker/providers/dex/types';
-import type { MarketDataProvider, NormalizedPool, PoolMarketData, TokenPresence } from '../src/worker/providers/market/types';
+import type { NormalizedPool, PoolMarketData } from '../src/worker/providers/market/types';
 import type { DiscoveredRwaAsset, RwaSourceAdapter } from '../src/worker/providers/rwa/types';
 import type { TokenMarketProvider, TokenMarketStats } from '../src/worker/providers/market/jupiter-tokens';
 import type { PoolSource } from '../src/worker/providers/pools/types';
@@ -85,50 +89,6 @@ export function pool(
   };
 }
 
-/** Scriptable in-memory market provider. */
-export class FakeMarketProvider implements MarketDataProvider {
-  readonly id = 'market:geckoterminal';
-  readonly label = 'Fake market provider';
-  readonly maxBatchSize = 30;
-  newPools: NormalizedPool[] = [];
-  poolsByToken = new Map<string, NormalizedPool[]>();
-  marketByPool = new Map<string, NormalizedPool>();
-  failWith: Error | null = null;
-  /** When set, only the next N calls fail with failWith. */
-  failTimes: number | null = null;
-  calls: string[] = [];
-
-  private check(name: string) {
-    this.calls.push(name);
-    if (!this.failWith) return;
-    if (this.failTimes === null) throw this.failWith;
-    if (this.failTimes > 0) {
-      this.failTimes--;
-      throw this.failWith;
-    }
-  }
-  async getNewPools() {
-    this.check('getNewPools');
-    return this.newPools;
-  }
-  async getPoolsForToken(mint: string, page: number) {
-    this.check('getPoolsForToken');
-    const all = this.poolsByToken.get(mint) ?? [];
-    return { pools: all.slice((page - 1) * 20, page * 20), hasMore: all.length > page * 20 };
-  }
-  async getPoolMarketData(addresses: string[]) {
-    this.check('getPoolMarketData');
-    return addresses.map((a) => this.marketByPool.get(a)).filter((p): p is NormalizedPool => p !== undefined);
-  }
-  async getTokenPresence(mints: string[]): Promise<TokenPresence[]> {
-    this.check('getTokenPresence');
-    return mints.map((mint) => {
-      const pools = this.poolsByToken.get(mint) ?? [];
-      return { mint, symbol: null, name: null, hasPools: pools.length > 0, topPools: pools.slice(0, 1) };
-    });
-  }
-}
-
 /** Scriptable Jupiter-like token provider (records batch sizes). */
 export class FakeTokenProvider implements TokenMarketProvider {
   readonly id = 'market:jupiter';
@@ -201,7 +161,6 @@ export function fetchFrom(routes: Record<string, () => Response | Promise<Respon
 }
 
 export interface TestContextOptions {
-  provider?: FakeMarketProvider;
   tokens?: FakeTokenProvider;
   poolSources?: PoolSource[];
   sources?: RwaSourceAdapter[];
@@ -212,8 +171,7 @@ export interface TestContextOptions {
 }
 
 export function testContext(opts: TestContextOptions = {}): JobContext {
-  const provider = opts.provider ?? new FakeMarketProvider();
-  const config = loadConfig({ DB: env.DB, ENVIRONMENT: 'test', ...opts.vars });
+  const config = loadConfig({ DB: env.DB, ENVIRONMENT: 'test', ...opts.vars } as unknown as Env);
   return {
     db: env.DB,
     config,
@@ -222,7 +180,6 @@ export function testContext(opts: TestContextOptions = {}): JobContext {
     now: opts.now ?? Date.now,
     rwaSources: opts.sources ?? [],
     enrichers: opts.enrichers ?? [],
-    market: () => provider,
     tokenMarket: () => opts.tokens ?? new FakeTokenProvider(),
     poolSources: opts.poolSources ?? [],
   };
@@ -233,4 +190,188 @@ export async function count(table: string, where = '1=1', ...binds: unknown[]): 
     .bind(...binds)
     .first<{ n: number }>();
   return row?.n ?? 0;
+}
+
+// ---- Live service + API ------------------------------------------------------------
+
+export function liveCore(opts: { tokens?: FakeTokenProvider; fetchFn?: FetchFn; now?: () => number } = {}): LiveMarketCore {
+  return new LiveMarketCore({
+    http: createHttpClient(silentLogger, opts.fetchFn ?? fetchFrom({}), async () => undefined),
+    log: silentLogger,
+    now: opts.now ?? Date.now,
+    jupiter: opts.tokens ?? new FakeTokenProvider(),
+  });
+}
+
+/** The API app with an injected live service (the core, not the Durable Object). */
+export function testApp(core: LiveMarketCore) {
+  const app = createApp({ live: () => core });
+  return async <T>(path: string, expectStatus = 200): Promise<T> => {
+    const res = await app.request(path, {}, env);
+    if (res.status !== expectStatus) throw new Error(`${path} -> ${res.status}: ${await res.text()}`);
+    return (await res.json()) as T;
+  };
+}
+
+// ---- Scripted DEX APIs (shapes copied from the real responses) ----------------------
+
+type MeteoraWindows = Partial<Record<'30m' | '1h' | '2h' | '4h' | '12h' | '24h', number>>;
+
+export function meteoraPoolJson(o: {
+  address: string;
+  x: string;
+  xSymbol: string;
+  y: string;
+  ySymbol: string;
+  volume: MeteoraWindows;
+  fees?: MeteoraWindows;
+  tvl?: number;
+  binStep?: number;
+  baseFeePct?: number;
+  createdAt?: number;
+  xPrice?: number;
+  yPrice?: number;
+  damm?: { dynamic: boolean };
+}) {
+  const w = (v: MeteoraWindows) => ({ '30m': 0, '1h': 0, '2h': 0, '4h': 0, '12h': 0, '24h': 0, ...v });
+  return {
+    address: o.address,
+    name: `${o.xSymbol}-${o.ySymbol}`,
+    token_x: { address: o.x, symbol: o.xSymbol, name: o.xSymbol, price: o.xPrice ?? 100 },
+    token_y: { address: o.y, symbol: o.ySymbol, name: o.ySymbol, price: o.yPrice ?? 1 },
+    created_at: o.createdAt ?? Date.now() - 30 * 86_400_000,
+    tvl: o.tvl ?? 50_000,
+    volume: w(o.volume),
+    fees: w(o.fees ?? Object.fromEntries(Object.entries(o.volume).map(([k, v]) => [k, ((v ?? 0) * (o.baseFeePct ?? 0.1)) / 100]))),
+    pool_config: o.damm
+      ? { base_fee_pct: o.baseFeePct ?? 0.25, protocol_fee_pct: 20, dynamic_fee_initialized: o.damm.dynamic, has_fee_scheduler: false, is_fee_scheduler_active: false, concentrated_liquidity: false }
+      : { bin_step: o.binStep ?? 10, base_fee_pct: o.baseFeePct ?? 0.1, max_fee_pct: 0, protocol_fee_pct: 10 },
+    dynamic_fee_pct: 0,
+    is_blacklisted: false,
+  };
+}
+
+export function raydiumPoolJson(o: { id: string; mintA: string; symA: string; mintB: string; symB: string; feeRate: number; dynamic?: boolean; tvl?: number; dayVolume: number; tickSpacing?: number }) {
+  return {
+    type: 'Concentrated',
+    programId: 'CAMMCzo5YL8w4VFF8KVHrK22GGUsp5VTaW7grrKgrWqK',
+    id: o.id,
+    mintA: { address: o.mintA, symbol: o.symA, name: o.symA },
+    mintB: { address: o.mintB, symbol: o.symB, name: o.symB },
+    price: 1,
+    tvl: o.tvl ?? 100_000,
+    feeRate: o.feeRate,
+    openTime: '0',
+    day: { volume: o.dayVolume, volumeFee: o.dayVolume * o.feeRate * (o.dynamic ? 1.1 : 1) },
+    config: { tickSpacing: o.tickSpacing ?? 60, tradeFeeRate: o.feeRate * 1e6 },
+    hasDynamicFee: o.dynamic ?? false,
+    launchMigratePool: false,
+  };
+}
+
+export function orcaPoolJson(o: {
+  address: string;
+  mintA: string;
+  symA: string;
+  mintB: string;
+  symB: string;
+  feeRate: number;
+  adaptive: boolean;
+  tvl?: number;
+  volume24h: number;
+  fees24h: number;
+  tickSpacing?: number;
+}) {
+  return {
+    address: o.address,
+    poolType: 'whirlpool',
+    tickSpacing: o.tickSpacing ?? 64,
+    feeRate: o.feeRate,
+    tokenMintA: o.mintA,
+    tokenMintB: o.mintB,
+    tokenA: { address: o.mintA, symbol: o.symA, name: o.symA },
+    tokenB: { address: o.mintB, symbol: o.symB, name: o.symB },
+    price: '100',
+    tvlUsdc: String(o.tvl ?? 80_000),
+    stats: { '24h': { volume: String(o.volume24h), fees: String(o.fees24h) } },
+    adaptiveFeeEnabled: o.adaptive,
+    hasWarning: false,
+  };
+}
+
+export interface DexApiScript {
+  /** Meteora DLMM list per asset mint. */
+  dlmm?: Record<string, unknown[]>;
+  damm?: Record<string, unknown[]>;
+  raydium?: unknown[];
+  orca?: unknown[];
+  /** 5-minute candles per pool address. */
+  candles?: Record<string, { timestamp: number; volume: number }[]>;
+  /** Make a host fail (HTTP 503) for the next N calls. */
+  fail?: Partial<Record<'dlmm' | 'damm' | 'raydium' | 'orca', number>>;
+}
+
+/** Fetch that serves the DEX APIs from a script and records every URL called. */
+export function dexApis(script: DexApiScript, calls: string[] = []): FetchFn {
+  const fail = (key: keyof NonNullable<DexApiScript['fail']>) => {
+    const n = script.fail?.[key] ?? 0;
+    if (n <= 0) return false;
+    script.fail![key] = n - 1;
+    return true;
+  };
+  const meteora = (url: URL, key: 'dlmm' | 'damm', lists: Record<string, unknown[]> | undefined) => {
+    if (fail(key)) return new Response('unavailable', { status: 503 });
+    const m = url.pathname.match(/^\/pools\/([^/]+)(\/ohlcv)?$/);
+    if (m?.[2]) return Response.json({ data: script.candles?.[m[1]!] ?? [] });
+    if (m) {
+      const p = Object.values(lists ?? {})
+        .flat()
+        .find((x) => (x as { address: string }).address === m[1]);
+      return p ? Response.json(p) : new Response('not found', { status: 404 });
+    }
+    const q = url.searchParams.get('query') ?? '';
+    return Response.json({ total: 0, data: lists?.[q] ?? [] });
+  };
+  return async (input) => {
+    calls.push(input);
+    const url = new URL(input);
+    if (url.host === 'dlmm.datapi.meteora.ag') return meteora(url, 'dlmm', script.dlmm);
+    if (url.host === 'damm-v2.datapi.meteora.ag') return meteora(url, 'damm', script.damm);
+    if (url.host === 'api-v3.raydium.io') {
+      if (fail('raydium')) return new Response('unavailable', { status: 503 });
+      const ids = (url.searchParams.get('ids') ?? '').split(',');
+      return Response.json({ success: true, data: (script.raydium ?? []).filter((p) => ids.includes((p as { id: string }).id)) });
+    }
+    if (url.host === 'api.orca.so') {
+      if (fail('orca')) return new Response('unavailable', { status: 503 });
+      const ids = (url.searchParams.get('addresses') ?? '').split(',');
+      return Response.json({ data: (script.orca ?? []).filter((p) => ids.includes((p as { address: string }).address)), meta: {} });
+    }
+    return new Response('not found', { status: 404 });
+  };
+}
+
+/** An in-memory PoolSource (discovery + refresh) serving fixed pools per asset. */
+export function staticPoolSource(id: string, dexIds: string[], poolsByMint: Map<string, NormalizedPool[]>, opts: { failTimes?: number } = {}): PoolSource & { calls: number } {
+  let failures = opts.failTimes ?? 0;
+  const src = {
+    id,
+    label: id,
+    refreshPerTick: 100,
+    calls: 0,
+    refreshes: (p: { dexId: string }) => dexIds.includes(p.dexId),
+    async discoverEligiblePools(mint: string) {
+      src.calls++;
+      if (failures > 0) {
+        failures--;
+        throw new Error(`${id} unavailable`);
+      }
+      return poolsByMint.get(mint) ?? [];
+    },
+    async refreshPools(pools: { address: string }[]) {
+      const all = [...poolsByMint.values()].flat();
+      return pools.map((p) => all.find((x) => x.address === p.address)).filter((x): x is NormalizedPool => x !== undefined);
+    },
+  };
+  return src;
 }

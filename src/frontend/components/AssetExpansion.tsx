@@ -1,12 +1,12 @@
-import { useMemo } from 'react';
-import type { AssetDetailResponse, AssetPoolsResponse } from '../../shared/api-types';
-import type { Timeframe } from '../../shared/domain';
+import { useEffect, useMemo, useState } from 'react';
+import type { AssetDetailResponse, AssetPoolsResponse, PoolView, VolumeSplitView } from '../../shared/api-types';
+import { TIMEFRAME_LABEL_SHORT, type Timeframe } from '../../shared/domain';
 import { useApi } from '../hooks/useApi';
-import { mergePools, newPoolsFor, sortByVolume, useBrowserPools, useNewPoolsVersion } from '../lib/browser-pools';
+import { useNow } from '../hooks/useNow';
 import { formatDate, formatUsdCompact, timeAgo } from '../lib/format';
+import { isLiveAt, liveOnly, reportLive } from '../lib/live';
 import { Address, ErrorBanner, Links, StatusBadge } from './common';
-import { PoolTable } from './PoolTable';
-import { TIMEFRAME_SHORT } from './TimeframeSelect';
+import { FeeCell, NewPoolBadge, PoolLinks, PoolTable, UpdatedCell } from './PoolTable';
 import { TransferFeeDetails } from './TransferFee';
 
 const STRENGTH_LABEL: Record<string, string> = {
@@ -16,44 +16,147 @@ const STRENGTH_LABEL: Record<string, string> = {
   manual: 'Manual review',
 };
 
-/** Expanded row: eligible SOL/USDC pools (server + live browser data), identity, transfer fee. */
-export function AssetExpansion({ mint, timeframe }: { mint: string; timeframe: Timeframe }) {
-  const server = useApi<AssetPoolsResponse>(`/api/assets/${mint}/pools`, { timeframe }, 30_000);
-  const detail = useApi<AssetDetailResponse>(`/api/assets/${mint}`, { timeframe });
-  // Expanded rows get top priority in the browser's GeckoTerminal queue.
-  const live = useBrowserPools(useMemo(() => [mint], [mint]), 10);
-  const newVersion = useNewPoolsVersion();
-  const entry = live.get(mint);
+/** Expanded pools refresh every 10 s (the live service refreshes them every ~15 s while open). */
+const POLL_MS = 10_000;
 
-  const pools = useMemo(() => {
-    void newVersion;
-    const merged = mergePools(server.data?.pools ?? [], [...(entry?.pools ?? []), ...newPoolsFor(mint)]);
-    return sortByVolume(merged, timeframe);
-  }, [server.data, entry, mint, timeframe, newVersion]);
-  const total = pools.reduce((s, p) => s + (p.volumes[timeframe] ?? 0), 0);
+const pct = (share: number) => `${Math.round(share * 100)}%`;
+
+function SplitLine({ split, tf, now }: { split: VolumeSplitView; tf: string; now: number }) {
+  const ok = split.status === 'ok' && isLiveAt(split.asOf, now);
+  return (
+    <div className="split-line">
+      <span className="split-label">Where {tf} eligible volume trades</span>
+      {ok ? (
+        <span className="split-parts">
+          {split.shares.map((s, i) => (
+            <span key={s.family} className={s.family === 'meteora' ? 'split-part is-meteora' : 'split-part'}>
+              {i > 0 ? <span className="sep">·</span> : null}
+              {s.name} <strong className="tabular">{pct(s.share)}</strong>
+            </span>
+          ))}
+          <span className="muted"> of {formatUsdCompact(split.total)}</span>
+        </span>
+      ) : (
+        <span className="muted" title={split.reason ?? undefined}>
+          {split.status === 'none' ? 'No eligible pool volume in this timeframe' : `Volume split unavailable${split.reason ? ` — ${split.reason}` : ''}`}
+        </span>
+      )}
+      {split.unmeasured.length > 0 ? (
+        <span className="muted small" title="These DEXes have eligible pools but no free data source; their volume is not counted">
+          {' '}
+          · not measured: {split.unmeasured.join(', ')}
+        </span>
+      ) : null}
+    </div>
+  );
+}
+
+function MeteoraCard({ pool, label, timeframe, now }: { pool: PoolView; label: string; timeframe: Timeframe; now: number }) {
+  const p = liveOnly(pool, now);
+  const tf = TIMEFRAME_LABEL_SHORT[timeframe];
+  return (
+    <div className="meteora-card">
+      <div className="card-head">
+        <span className="card-label">{label}</span>
+        <NewPoolBadge pool={p} />
+      </div>
+      <div className="card-pair">{p.pair}</div>
+      <dl className="card-stats">
+        <dt>{tf} volume</dt>
+        <dd className="strong tabular">{p.volumes[timeframe] === null ? '—' : formatUsdCompact(p.volumes[timeframe])}</dd>
+        <dt>{tf} fees</dt>
+        <dd className="tabular">
+          <FeeCell fee={p.fees[timeframe]} tf={tf} pool={p} />
+        </dd>
+        <dt>Liquidity</dt>
+        <dd className="tabular">{formatUsdCompact(p.liquidityUsd)}</dd>
+        <dt>Updated</dt>
+        <dd>
+          <UpdatedCell pool={p} now={now} />
+        </dd>
+      </dl>
+      <div className="card-info">{p.enrichment?.summary ?? <span className="muted">—</span>}</div>
+      <div className="card-foot">
+        <Address value={p.address} label="pool address" />
+        <PoolLinks links={p.links} />
+      </div>
+    </div>
+  );
+}
+
+/** Expanded row: Meteora first (best USDC and SOL pool), other DEXes after, then identity and transfer fee. */
+export function AssetExpansion({ mint, timeframe }: { mint: string; timeframe: Timeframe }) {
+  const server = useApi<AssetPoolsResponse>(`/api/assets/${mint}/pools`, { timeframe }, POLL_MS);
+  const detail = useApi<AssetDetailResponse>(`/api/assets/${mint}`, { timeframe });
+  const [showOthers, setShowOthers] = useState(false);
+  const now = useNow(1_000);
+  const data = server.data && server.data.timeframe === timeframe ? server.data : null;
+  const tf = TIMEFRAME_LABEL_SHORT[timeframe];
+
+  const byAddress = useMemo(() => new Map((data?.pools ?? []).map((p) => [p.address, p])), [data]);
+  const usdc = data?.meteora.usdc ? byAddress.get(data.meteora.usdc) : undefined;
+  const sol = data?.meteora.sol ? byAddress.get(data.meteora.sol) : undefined;
+  const others = (data?.meteora.others ?? []).map((a) => byAddress.get(a)).filter((p): p is PoolView => p !== undefined);
+  const otherDexes = (data?.pools ?? []).filter((p) => p.family !== 'meteora');
+
+  // This expansion's contribution to the header indicator.
+  useEffect(() => {
+    const key = `pools:${mint}`;
+    if (!data) {
+      reportLive(key, { oldestAt: null, refreshing: true });
+    } else {
+      const measured = data.pools.filter((p) => p.measured);
+      const ats = measured.map((p) => p.liveAt).filter((a): a is number => a !== null);
+      reportLive(key, { oldestAt: ats.length > 0 ? Math.min(...ats) : null, refreshing: measured.some((p) => p.liveAt === null) });
+    }
+  }, [data, mint]);
+  useEffect(() => () => reportLive(`pools:${mint}`, null), [mint]);
 
   return (
     <div className="expansion">
-      <section>
-        <div className="section-head">
-          <h3>SOL / USDC pools</h3>
-          <span className="muted">
-            {pools.length} pool{pools.length === 1 ? '' : 's'} · {TIMEFRAME_SHORT[timeframe]} pool volume <strong className="tabular">{formatUsdCompact(total)}</strong>
-            {entry?.pending ? <span className="spinner inline" aria-label="Loading live pool data" /> : null}
-          </span>
-        </div>
-        {server.error && !server.data ? <ErrorBanner message={server.error} onRetry={server.reload} /> : null}
-        {server.loading && pools.length === 0 ? <div className="skeleton block" /> : null}
-        {!server.loading && pools.length === 0 && !entry?.pending ? (
-          <p className="muted">No eligible SOL/USDC pool found for this mint (Pump.fun and other quote tokens are excluded).</p>
-        ) : null}
-        {pools.length > 0 ? <PoolTable pools={pools} timeframe={timeframe} /> : null}
+      {server.error && !data ? <ErrorBanner message={server.error} onRetry={server.reload} /> : null}
+      {!data && !server.error ? <div className="skeleton block" /> : null}
+      {data ? <SplitLine split={data.split} tf={tf} now={now} /> : null}
+
+      {data && (usdc || sol) ? (
+        <section className="meteora-section">
+          <div className="section-head">
+            <h3>Meteora</h3>
+            <span className="muted">top pool per quote by {tf} volume</span>
+          </div>
+          <div className="meteora-cards">
+            {usdc ? <MeteoraCard pool={usdc} label="Top USDC pool" timeframe={timeframe} now={now} /> : null}
+            {sol ? <MeteoraCard pool={sol} label="Top SOL pool" timeframe={timeframe} now={now} /> : null}
+          </div>
+          {others.length > 0 ? (
+            <>
+              <button type="button" className="link-button" aria-expanded={showOthers} onClick={() => setShowOthers((v) => !v)}>
+                {showOthers ? 'Hide other Meteora pools' : `View other Meteora pools (${others.length})`}
+              </button>
+              {showOthers ? <PoolTable pools={others} timeframe={timeframe} now={now} /> : null}
+            </>
+          ) : null}
+        </section>
+      ) : null}
+
+      {data && otherDexes.length > 0 ? (
+        <section>
+          <div className="section-head">
+            <h3>Other DEXes</h3>
+            <span className="muted">by {tf} volume</span>
+          </div>
+          <PoolTable pools={otherDexes} timeframe={timeframe} now={now} />
+        </section>
+      ) : null}
+
+      {data && data.pools.length === 0 ? <p className="muted">No eligible SOL/USDC pool found for this mint (Pump.fun and other quote tokens are excluded).</p> : null}
+      {data ? (
         <p className="muted small">
-          Pool volumes are per market and need not add up to the headline VOLUME, which is Jupiter&apos;s token-level figure across all venues.
-          {entry?.at ? <> Live pool data from GeckoTerminal via your browser, {timeAgo(entry.at)}.</> : null}
-          {entry?.error ? <> Live pool data unavailable ({entry.error}); showing Solume&apos;s stored data.</> : null}
+          Live = refreshed within the last 60 s; older values are not shown (—). Pool volumes are per market and need not add up to the headline VOLUME (Jupiter,
+          all venues). FEES are the DEX&apos;s reported trading fees for the timeframe; ≈ marks a fixed-fee estimate; dynamic/adaptive fees are never estimated.
+          Raydium and Orca publish 24 h figures only.
         </p>
-      </section>
+      ) : null}
 
       {detail.data ? (
         <section className="identity">
@@ -78,9 +181,7 @@ export function AssetExpansion({ mint, timeframe }: { mint: string; timeframe: T
               {detail.data.asset.name}
               {detail.data.asset.isin ? <span className="muted"> · ISIN {detail.data.asset.isin}</span> : null}
             </dd>
-            <dt>First seen</dt>
-            <dd>{formatDate(detail.data.asset.firstSeen)}</dd>
-            <dt>Explorers</dt>
+            <dt>Links</dt>
             <dd>
               <Links links={detail.data.asset.links} />
             </dd>

@@ -4,8 +4,16 @@
  *   GET /pools/info/mint?mint1=<asset>&mint2=<USDC|WSOL>   exact-pair pool list
  *   GET /pools/info/ids?ids=<a,b,...>                      batch refresh
  *
- * Raydium reports 24h ("day") volume and TVL but no 5m/1h/6h windows; those stay
- * null server-side (the browser fills them from GeckoTerminal on demand).
+ * Raydium reports 24h ("day") volume, TVL and 24h fees but no 5m/1h/6h windows;
+ * those stay null (shown as —; no free source publishes them).
+ *
+ * Fee configuration: `feeRate` is the pool's configured trade fee (fraction),
+ * `hasDynamicFee` marks pools whose rate varies, `config.tickSpacing` is the
+ * CLMM tick spacing. `day.volumeFee` is Raydium's reported 24h trading fees.
+ * For dynamic-fee pools it reflects the fees actually charged (measured: the
+ * fee/volume ratio sits above the base rate and varies per pool), so it is
+ * shown as reported; only fixed-fee pools get short-window estimates.
+ * LaunchLab-migrated CPMM pools (possible creator fees) get no fee figure.
  */
 import { z } from 'zod';
 import { USDC_MINT, WSOL_MINT, eligibleQuote } from '../../../shared/eligibility';
@@ -17,11 +25,11 @@ const BASE = 'https://api-v3.raydium.io';
 export const RAYDIUM_POOLS_ID = 'pools:raydium';
 const IDS_BATCH = 50;
 
-/** Raydium program ids → DEX identity (ids match GeckoTerminal's where it has them). */
-const PROGRAMS: Record<string, { id: string; name: string }> = {
-  CAMMCzo5YL8w4VFF8KVHrK22GGUsp5VTaW7grrKgrWqK: { id: 'raydium-clmm', name: 'Raydium (CLMM)' },
-  CPMMoo8L3F4NbTegBCKVNunggL7H1ZpdTHKxQB5qKP1C: { id: 'raydium-cpmm', name: 'Raydium (CPMM)' },
-  '675kPX9MHTjS2zt1qfr1NYHuzeLXfQM9H24wFSUt1Mp8': { id: 'raydium', name: 'Raydium' },
+/** Raydium program ids → DEX identity (ids stable since V1). */
+const PROGRAMS: Record<string, { id: string; name: string; poolType: string }> = {
+  CAMMCzo5YL8w4VFF8KVHrK22GGUsp5VTaW7grrKgrWqK: { id: 'raydium-clmm', name: 'Raydium (CLMM)', poolType: 'CLMM' },
+  CPMMoo8L3F4NbTegBCKVNunggL7H1ZpdTHKxQB5qKP1C: { id: 'raydium-cpmm', name: 'Raydium (CPMM)', poolType: 'CPMM' },
+  '675kPX9MHTjS2zt1qfr1NYHuzeLXfQM9H24wFSUt1Mp8': { id: 'raydium', name: 'Raydium', poolType: 'AMM v4' },
 };
 const RAYDIUM_DEX_IDS = new Set(Object.values(PROGRAMS).map((p) => p.id));
 
@@ -36,7 +44,10 @@ const poolSchema = z.object({
   tvl: z.number().nullish(),
   feeRate: z.number().nullish(),
   openTime: z.union([z.string(), z.number()]).nullish(),
-  day: z.object({ volume: z.number().nullish() }).nullish(),
+  day: z.object({ volume: z.number().nullish(), volumeFee: z.number().nullish() }).nullish(),
+  hasDynamicFee: z.boolean().nullish(),
+  launchMigratePool: z.boolean().nullish(),
+  config: z.object({ tickSpacing: z.number().nullish(), tradeFeeRate: z.number().nullish() }).nullish(),
 });
 
 export function normalizeRaydiumPool(raw: unknown, capturedAt: number): NormalizedPool | null {
@@ -48,6 +59,11 @@ export function normalizeRaydiumPool(raw: unknown, capturedAt: number): Normaliz
   const open = num(p.openTime);
   // `price` is mintA priced in mintB; only convertible to USD when mintB is USDC.
   const basePriceUsd = p.mintB.address === USDC_MINT ? num(p.price) : null;
+  const feeRatePct = num(p.feeRate) !== null ? Number((num(p.feeRate)! * 100).toPrecision(10)) : null;
+  // LaunchLab-migrated CPMM pools can carry creator fees on top of the trade fee.
+  const fixed = p.hasDynamicFee === false && feeRatePct !== null && !p.launchMigratePool;
+  const tickSpacing = dex.poolType === 'CLMM' ? num(p.config?.tickSpacing) : null;
+  const fees24h = num(p.day?.volumeFee);
   return {
     network: 'solana',
     address: p.id,
@@ -66,14 +82,29 @@ export function normalizeRaydiumPool(raw: unknown, capturedAt: number): Normaliz
       liquidityUsd: num(p.tvl),
       fdvUsd: null,
       transactions: null,
+      fees: !p.launchMigratePool && feeRatePct !== null && fees24h !== null ? { '24h': { usd: fees24h, estimated: false } } : null,
     },
     source: RAYDIUM_POOLS_ID,
+    enrichment: {
+      source: RAYDIUM_POOLS_ID,
+      status: 'ok',
+      poolType: dex.poolType,
+      binStep: null,
+      feeInfo: {
+        feeRatePct,
+        feeModel: fixed ? 'fixed' : p.hasDynamicFee ? 'dynamic' : null,
+        variableFee: p.hasDynamicFee ? 'dynamic' : null,
+        tickSpacing,
+      },
+      metadata: { programId: p.programId, type: p.type ?? null },
+    },
   };
 }
 
 export const raydiumPoolSource: PoolSource = {
   id: RAYDIUM_POOLS_ID,
   label: 'Raydium public API (pools)',
+  refreshPerTick: 100, // 2 batch calls of 50 (Raydium reports 24h figures only)
 
   refreshes: (pool) => RAYDIUM_DEX_IDS.has(pool.dexId),
 
