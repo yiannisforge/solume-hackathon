@@ -30,6 +30,7 @@ import { parseLogs } from './events';
 import { QuotePrices } from './prices';
 import { SlotClock } from './slot-clock';
 import { BUCKET_MS, RETAIN_MS, RollingVolumes, type MinuteRecord, type WindowValue } from './rolling';
+import { HeliusUnavailable, type HeliusPriority } from './helius';
 import { TX_OPTIONS, type RpcClient } from './rpc';
 import { quoteTurnover, type TrackedPool } from './turnover';
 
@@ -100,6 +101,13 @@ export const COLLECTOR_LIMITS = {
   rpcBurst: 15,
   /** While a backlog of gaps exists, this share of the budget goes to backfill (the rest to audits). */
   backfillShare: 0.6,
+  /** Helius lane (optional, its own budget): pools audited this often or faster are expanded-asset pools. */
+  expandedAuditMs: 30_000,
+  /** Time per tick the lane may take before the free-provider pass. */
+  heliusPassMs: 5_000,
+  heliusConcurrency: 6,
+  /** Calls one gap-backfill step may make on the lane. */
+  heliusGapCalls: 12,
   /** A SOL-quoted swap waits this long for a SOL price sample before it becomes a coverage hole. */
   pricingWaitMs: 5 * 60_000,
   dedupeMs: 20 * 60_000,
@@ -259,6 +267,7 @@ export class OnchainCollector {
     subscribeTimeouts: 0,
     audits: 0,
     rpcBudgetUsed: 0,
+    heliusTasks: 0,
     auditFailures: 0,
     auditIncomplete: 0,
     socketAudits: 0,
@@ -782,6 +791,7 @@ export class OnchainCollector {
     const now = this.deps.now();
     this.rpcTokens = Math.min(COLLECTOR_LIMITS.rpcBurst, this.rpcTokens + ((now - (this.lastRefill || now)) / 1000) * COLLECTOR_LIMITS.rpcPerSecond);
     this.lastRefill = now;
+    await this.heliusPass(deadline);
     const start = Math.floor(this.rpcTokens);
     let budget = start;
     try {
@@ -790,6 +800,103 @@ export class OnchainCollector {
       this.rpcTokens -= start - budget;
       this.stats.rpcBudgetUsed += start - budget;
     }
+  }
+
+  /** Free provider, or the Helius lane when a priority is given (that call then never falls back silently). */
+  private rpcCall<T>(method: string, params: unknown[], lane?: HeliusPriority): Promise<T> {
+    return lane && this.deps.rpc.callLane ? this.deps.rpc.callLane<T>(method, params, lane) : this.deps.rpc.call<T>(method, params);
+  }
+
+  /**
+   * Helius lane (its own budget, optional): high-value work first, concurrently
+   * within the lane's limits — expanded-asset audits, gap backfill, missing-swap
+   * repairs and truncated-log lookups, then first audits after a (re)start.
+   * Anything the lane cannot take stays queued for the free-provider pass.
+   */
+  private async heliusPass(deadline: number): Promise<void> {
+    const rpc = this.deps.rpc;
+    if (!rpc.callLane || !rpc.laneCapacity || !rpc.laneAllows) return;
+    const now = this.deps.now();
+    type Task = { lane: HeliusPriority; run: () => Promise<unknown> };
+    const tasks: Task[] = [];
+    const due = [...this.pools.values()]
+      .filter((e) => e.subId !== null && e.auditFloor !== null && now >= e.nextAuditAt)
+      .sort((a, b) => a.nextAuditAt - b.nextAuditAt);
+    for (const e of due)
+      if (e.auditMs <= COLLECTOR_LIMITS.expandedAuditMs)
+        tasks.push({ lane: 'expanded', run: () => this.auditPool(e, COLLECTOR_LIMITS.auditPages, 'expanded') });
+    const gaps = [...this.gaps].sort((a, b) => (this.priority.get(a.pool) ?? 1e9) - (this.priority.get(b.pool) ?? 1e9));
+    for (const g of gaps) tasks.push({ lane: 'gap', run: () => this.gapTask(g) });
+    for (const r of [...this.repairs]) tasks.push({ lane: 'repair', run: () => this.repairTask(r) });
+    for (const fb of [...this.fallbacks]) tasks.push({ lane: 'repair', run: () => this.fallbackTask(fb) });
+    for (const e of due)
+      if (e.auditMs > COLLECTOR_LIMITS.expandedAuditMs && e.lastAuditOkAt === null)
+        tasks.push({ lane: 'recovery', run: () => this.auditPool(e, COLLECTOR_LIMITS.auditPages, 'recovery') });
+    if (tasks.length === 0) return;
+    const passDeadline = Math.min(deadline, now + COLLECTOR_LIMITS.heliusPassMs);
+    let next = 0;
+    let idleWaits = 0;
+    const worker = async () => {
+      while (next < tasks.length && this.deps.now() < passDeadline) {
+        const t = tasks[next]!;
+        if (!rpc.laneAllows!(t.lane)) {
+          next++; // guard / no healthy key for this priority: the free pass handles it
+          continue;
+        }
+        if (rpc.laneCapacity!(t.lane) < 1) {
+          // Tokens refill at the shared rate (one per ~125 ms); stop if nothing frees up.
+          if (++idleWaits > 3 * COLLECTOR_LIMITS.heliusConcurrency) break;
+          await new Promise((r) => setTimeout(r, 150));
+          continue;
+        }
+        idleWaits = 0;
+        next++;
+        this.stats.heliusTasks++;
+        try {
+          await t.run();
+        } catch {
+          // left queued; retried next tick (lane or free provider)
+        }
+      }
+    };
+    await Promise.all(Array.from({ length: COLLECTOR_LIMITS.heliusConcurrency }, worker));
+  }
+
+  private async gapTask(gap: Gap) {
+    if (!this.gaps.includes(gap) || !this.pools.has(gap.pool)) return;
+    try {
+      const r = await this.backfillStep(gap, COLLECTOR_LIMITS.heliusGapCalls, 'gap');
+      const i = this.gaps.indexOf(gap);
+      if (r.state === 'busy') {
+        if (i >= 0) this.gaps.splice(i, 1);
+        this.noteUnrecovered(gap, `busy:${gap.todo?.length ?? '>5000 signatures'}`);
+      } else if (r.state === 'done' && i >= 0) this.gaps.splice(i, 1);
+    } catch (err) {
+      if (!(err instanceof HeliusUnavailable) && !isRateLimited(err)) gap.attempts++;
+    }
+  }
+
+  private async repairTask(r: { pool: string; signature: string; blockTime: number }) {
+    if (!this.repairs.includes(r)) return;
+    const tx = await this.rpcCall<{ slot?: number; blockTime: number | null; meta: { err: unknown; logMessages?: string[] | null } | null } | null>(
+      'getTransaction',
+      [r.signature, TX_OPTIONS],
+      'repair',
+    );
+    if (!tx) return; // not available yet: stays queued
+    const i = this.repairs.indexOf(r);
+    if (i >= 0) this.repairs.splice(i, 1);
+    if (!tx.meta || tx.meta.err || !tx.meta.logMessages) return;
+    const bt = (tx.blockTime ?? r.blockTime) * 1000;
+    const t = this.clock.references > 0 && tx.slot ? Math.min(bt + 999, Math.max(bt, this.clock.timeOf(tx.slot, bt + 999))) : bt + 500;
+    if (this.ingestLogs(r.pool, r.signature, tx.meta.logMessages, t, true)) this.stats.auditRepaired++;
+  }
+
+  private async fallbackTask(fb: { pool: string; signature: string; t: number; attempts: number }) {
+    if (!this.fallbacks.includes(fb)) return;
+    await this.vaultFallback(fb.pool, fb.signature, fb.t, 'repair');
+    const i = this.fallbacks.indexOf(fb);
+    if (i >= 0) this.fallbacks.splice(i, 1);
   }
 
   private async workWith(budget: number, deadline: number, now: number): Promise<number> {
@@ -959,7 +1066,7 @@ export class OnchainCollector {
   }
 
   /** Verify one pool from its last verified point to now − settle; returns RPC calls used. */
-  private async auditPool(entry: PoolEntry, maxPages: number): Promise<number> {
+  private async auditPool(entry: PoolEntry, maxPages: number, lane?: HeliusPriority): Promise<number> {
     const now = this.deps.now();
     let from = Math.max(entry.auditFloor!, entry.auditedTo ?? 0);
     const horizon = now - COLLECTOR_LIMITS.auditHorizonMs;
@@ -976,10 +1083,11 @@ export class OnchainCollector {
     let reached = false;
     try {
       for (let page = 0; page < maxPages; page++) {
-        const res = await this.deps.rpc.call<{ signature: string; err: unknown; blockTime: number | null }[]>('getSignaturesForAddress', [
-          entry.address,
-          { limit: 1000, ...(before ? { before } : {}), commitment: 'confirmed' },
-        ]);
+        const res = await this.rpcCall<{ signature: string; err: unknown; blockTime: number | null }[]>(
+          'getSignaturesForAddress',
+          [entry.address, { limit: 1000, ...(before ? { before } : {}), commitment: 'confirmed' }],
+          lane,
+        );
         calls++;
         sigs.push(...res);
         const oldest = res[res.length - 1];
@@ -990,6 +1098,8 @@ export class OnchainCollector {
         before = oldest.signature;
       }
     } catch (err) {
+      // The lane could not serve it: leave the audit due for the free-provider pass (not a failure).
+      if (lane && err instanceof HeliusUnavailable) return Math.max(calls, 1);
       this.stats.auditFailures++;
       entry.nextAuditAt = now + COLLECTOR_LIMITS.auditRetryMs;
       this.deps.log.warn('onchain.audit_failed', { pool: entry.address, error: errorMessage(err).slice(0, 120) });
@@ -1045,7 +1155,7 @@ export class OnchainCollector {
    * processed one (or since the gap start), then fetch them oldest first over
    * as many ticks as needed. The gap counts as covered only once all are in.
    */
-  private async backfillStep(gap: Gap, budget: number): Promise<{ calls: number; state: 'done' | 'busy' | 'partial' }> {
+  private async backfillStep(gap: Gap, budget: number, lane?: HeliusPriority): Promise<{ calls: number; state: 'done' | 'busy' | 'partial' }> {
     let calls = 0;
     if (gap.todo === null) {
       const last = this.lastSig.get(gap.pool)?.signature;
@@ -1058,15 +1168,19 @@ export class OnchainCollector {
       let before: string | undefined;
       let reachedStart = false;
       for (let page = 0; page < COLLECTOR_LIMITS.backfillPages; page++) {
-        const res = await this.deps.rpc.call<{ signature: string; err: unknown; blockTime: number | null }[]>('getSignaturesForAddress', [
-          gap.pool,
-          // Newest first, without `until` (cut client-side below): an unknown `until` must not fail or widen the list.
-          {
-            limit: 1000,
-            ...(before ? { before } : {}),
-            commitment: 'confirmed',
-          },
-        ]);
+        const res = await this.rpcCall<{ signature: string; err: unknown; blockTime: number | null }[]>(
+          'getSignaturesForAddress',
+          [
+            gap.pool,
+            // Newest first, without `until` (cut client-side below): an unknown `until` must not fail or widen the list.
+            {
+              limit: 1000,
+              ...(before ? { before } : {}),
+              commitment: 'confirmed',
+            },
+          ],
+          lane,
+        );
         calls++;
         sigs.push(...res);
         const oldest = res[res.length - 1];
@@ -1101,7 +1215,7 @@ export class OnchainCollector {
       // A few fetches at a time (oldest first); results are applied in order.
       const batch = gap.todo.slice(0, Math.min(COLLECTOR_LIMITS.backfillConcurrency, budget - calls)).filter((x) => !seen?.has(x.signature));
       if (batch.length === 0) break;
-      const txs = await Promise.all(batch.map((x) => this.deps.rpc.call<Tx>('getTransaction', [x.signature, TX_OPTIONS])));
+      const txs = await Promise.all(batch.map((x) => this.rpcCall<Tx>('getTransaction', [x.signature, TX_OPTIONS], lane)));
       calls += batch.length;
       for (let i = 0; i < batch.length; i++) {
         const tx = txs[i];
@@ -1127,7 +1241,7 @@ export class OnchainCollector {
    * opposite directions identifies a swap (deposits/withdrawals move both the
    * same way). The fee is estimated from the pool's realised fee rate (flagged).
    */
-  private async vaultFallback(pool: string, signature: string, tMs: number) {
+  private async vaultFallback(pool: string, signature: string, tMs: number, lane?: HeliusPriority) {
     const entry = this.pools.get(pool);
     if (!entry) return;
     if (entry.kind === 'raydium-cpmm') {
@@ -1140,13 +1254,13 @@ export class OnchainCollector {
       mint: string;
       uiTokenAmount: { amount: string };
     };
-    const tx = await this.deps.rpc.call<{
+    const tx = await this.rpcCall<{
       meta: {
         err: unknown;
         preTokenBalances?: Bal[];
         postTokenBalances?: Bal[];
       } | null;
-    } | null>('getTransaction', [signature, TX_OPTIONS]);
+    } | null>('getTransaction', [signature, TX_OPTIONS], lane);
     if (!tx?.meta) throw new Error('transaction not available yet');
     if (tx.meta.err) return;
     const sum = (arr: Bal[] | undefined, mint: string) =>

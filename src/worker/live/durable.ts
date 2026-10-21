@@ -21,7 +21,8 @@ import { createHttpClient } from '../lib/http';
 import { createLogger, errorMessage, type Logger } from '../lib/log';
 import { OnchainCollector, type SocketLike } from '../onchain/collector';
 import { loadCandidates, resolvePools, selectPools, type PoolCandidate } from '../onchain/registry';
-import { createRpcClient, rpcEndpoints, type RpcClient } from '../onchain/rpc';
+import { createHeliusPool, heliusConfig, type HeliusPool, type UsageRecord } from '../onchain/helius';
+import { createRpcClient, rpcEndpoints, withHeliusLane, type RpcClient } from '../onchain/rpc';
 import type { TrackedPool } from '../onchain/turnover';
 import { createJupiterMarketProvider } from '../providers/market/jupiter-tokens';
 import { createSpacingGate, LiveMarketCore, type LiveRequest, type LiveResponse } from './core';
@@ -52,6 +53,9 @@ export class LiveMarket extends DurableObject<Env> {
   private readonly log: Logger;
   private readonly collector: OnchainCollector | null = null;
   private readonly rpc: RpcClient | null = null;
+  /** Optional Helius Free lane (one key, one budget; the key only from a secret). */
+  private readonly helius: HeliusPool | null = null;
+  private lastUsageSave = 0;
   private candidates: { onchain: PoolCandidate[]; marketsRank: string[] } | null = null;
   /** Mint → interest kind and when it lapses (sticky for INTEREST_GRACE_MS). */
   private readonly sticky = new Map<string, { kind: 'expanded' | 'visible'; until: number }>();
@@ -73,7 +77,9 @@ export class LiveMarket extends DurableObject<Env> {
     const now = Date.now;
     if (this.config.onchainWindows !== 'off') {
       const endpoints = rpcEndpoints(env);
-      this.rpc = createRpcClient(http, endpoints, this.log, now);
+      const hc = heliusConfig(env as unknown as Record<string, unknown>);
+      this.helius = hc.key !== null && hc.mode !== 'off' ? createHeliusPool(hc, this.log, now) : null;
+      this.rpc = withHeliusLane(createRpcClient(http, endpoints, this.log, now), this.helius);
       this.collector = new OnchainCollector({
         now,
         log: this.log,
@@ -83,7 +89,12 @@ export class LiveMarket extends DurableObject<Env> {
         storage: ctx.storage,
       });
       const collector = this.collector;
-      void ctx.blockConcurrencyWhile(() => collector.restore());
+      const helius = this.helius;
+      void ctx.blockConcurrencyWhile(async () => {
+        await collector.restore();
+        // Credit usage survives restarts, so the guard cannot be reset by a deploy.
+        if (helius) helius.restoreUsage(await ctx.storage.get<UsageRecord>('helius:usage'));
+      });
     }
     const collector = this.collector;
     this.core = new LiveMarketCore({
@@ -112,6 +123,13 @@ export class LiveMarket extends DurableObject<Env> {
     return { ...this.core.stats(), onchain: this.collector ? this.config.onchainWindows : 'off' };
   }
 
+  /** Admin restart (validation of restart recovery): flush the checkpoint, then reset the object. */
+  async restart(): Promise<void> {
+    await this.collector?.flush();
+    if (this.helius) await this.ctx.storage.put('helius:usage', this.helius.usage());
+    this.ctx.abort('admin restart');
+  }
+
   /** Cron ping (every minute): keeps the collector running across deploys and evictions. */
   async ensureCollector(): Promise<string> {
     await this.ensureLoop();
@@ -132,6 +150,9 @@ export class LiveMarket extends DurableObject<Env> {
       interest: Object.fromEntries([...this.sticky].map(([m, v]) => [m, { kind: v.kind, lapsesInSec: Math.round((v.until - now) / 1000) }])),
       ...this.collector.diagnostics(addresses, series),
       day: Object.fromEntries(addresses.map((a) => [a, this.collector!.window24h(a, now)])),
+      // Aggregates only (never key material).
+      helius: this.helius ? this.helius.stats() : { mode: heliusConfig(this.env as unknown as Record<string, unknown>).mode, configured: false },
+      freeProvider: this.rpc?.health().map((h) => ({ name: h.name, ok: h.ok, failed: h.failed })),
       ...(series > 0 ? { swaps: Object.fromEntries(addresses.map((a) => [a, this.collector!.watchLog(a)])) } : {}),
     };
   }
@@ -175,6 +196,13 @@ export class LiveMarket extends DurableObject<Env> {
       if (sol?.stats?.priceUsd) collector.addSolPrice(sol.at, sol.stats.priceUsd);
     }
     await collector.tick();
+    if (this.helius) {
+      await this.helius.probe();
+      if (now - this.lastUsageSave >= 60_000) {
+        this.lastUsageSave = now;
+        await this.ctx.storage.put('helius:usage', this.helius.usage());
+      }
+    }
   }
 
   /**

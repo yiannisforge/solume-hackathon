@@ -19,6 +19,7 @@ Solume operates within a recurring budget of **no more than $10/month**, targeti
 | Raydium v3 public API | free |
 | Orca public API | free |
 | Solana Tracker public RPC / PublicNode (Token-2022 fee checks; Raydium/Orca swap stream) | free |
+| Helius Free (optional HTTP lane; ≤ 1M credits/month, guarded) | free |
 | Paid market-data APIs, GeckoTerminal, DEX Screener API | **none** |
 
 No dependency requires a paid plan. Anything a free source cannot provide is shown as —.
@@ -155,6 +156,7 @@ Raydium and Orca publish only 24-hour pool figures, so Solume measures 5m / 1h /
 - **Fail closed:** a pool's 5m/1h/6h value is shown only when its socket and subscription are healthy (≤ 45 s, so the ≤ 60 s rule holds), the window was observed in full, its last successful audit is recent (≤ 2 × its interval + 30 s), and no repair, truncated-log lookup or SOL pricing is pending (a gap still being backfilled is a coverage hole, so windows spanning it are *warming up*). Otherwise the cell is — (*unverified*) or *warming up* — never a possibly wrong figure.
 - **Which pools (≈ 115–150, measured coverage):** baseline = the global top 75 pools by 24h volume ∪, for each of the top-50 Markets assets, its pools until ≥ 95 % of that asset's Raydium/Orca volume — 114 pools holding 95.3 % of all eligible Raydium/Orca volume, with every top-50 asset at ≥ 95 % of its own (a plain global top-100 would hold 95.7 % of volume but leave 20 of those assets under-covered). On top: **every** pool of an expanded asset (even above the 140-pool cap), and the 95 % set of each asset visible on the Markets page; interest is sticky for 10 minutes (no subscription churn while scrolling), and a newly added pool gets its last 65 minutes backfilled so 1h is available at once. Token order is read from each pool account, never assumed.
 - **Measured accuracy (production, Oct 2026):** per-signature reconciliation of five pools (TTWO, TSLAx, NVDAx, SPCX; Raydium CLMM and Orca; USDC and SOL) over ~50 minutes: **all 2,755 on-chain swaps counted, 0 missed, 0 amount mismatches**; 5m windows vs an independent chain recount: −0.022 % aggregate over 11 pools; 1h vs DEX Screener: median ±0.15 % (worst −2.7 %); 6h vs DEX Screener: median ±0.5 % (worst +1.8 %). Details in [BUILD_REPORT.md](BUILD_REPORT.md) Part M.
+- **Optional Helius Free lane (HTTP only, one key, one budget):** with `HELIUS_LANE=on` and the secret `HELIUS_API_KEY_1`, high-value RPC work goes to Helius first — expanded-asset audits, gap backfill, missing-swap repairs and truncated-log lookups, and the first audit of every pool after a restart — up to 6 concurrent requests. Helius Free allows 10 requests/s and 1M credits/month per project, so the lane stays inside that: ≤ 8 requests/s and daily / monthly credit guards (defaults 30,000 / 900,000; `HELIUS_DAILY_CREDITS`, `HELIUS_MONTHLY_CREDITS`; at ≥ 80 % only expanded-asset, gap and repair work, at 100 % none). A 429 / timeout / 5xx backs the key off (exponential + jitter), leaves that work to the free provider meanwhile and drops the rate to 2 requests/s for 30 s. Credit usage is persisted, so a restart cannot reset the guard. The WebSocket stream and routine audits stay on the free provider (Helius charges 2 credits per 0.1 MB of WebSocket data: the measured ~54 KB/s stream alone would be ≈ 2.8M credits/month), which also remains the fallback whenever the lane is unavailable or guarded. `HELIUS_LANE=probe` only validates the key (one `getHealth` every 5 min). The key never appears in logs, errors, diagnostics or the frontend; diagnostics show counters only.
 - **Mode:** `ONCHAIN_WINDOWS` = `off` | `shadow` (collect + diagnostics only) | `on` (shown). 24h stays the DEX's own figure. Diagnostics: `GET /api/live/onchain?pools=<a,b>`.
 
 ## Pool eligibility (enforced at the data layer)
@@ -241,6 +243,9 @@ Nothing a cron writes is shown as a current market value.
 | `SOLANA_RPC_URL` | var / secret | optional | Your own free-tier RPC endpoint (fee inspection; tried first by the on-chain layer) |
 | `SOLANA_WS_URL` | var / secret | optional | WebSocket endpoint paired with `SOLANA_RPC_URL` (default: derived from it) |
 | `ONCHAIN_WINDOWS` | var | optional | `off` \| `shadow` \| `on` — the Raydium/Orca 5m/1h/6h layer |
+| `HELIUS_API_KEY_1` | secret | optional | Helius Free key for the HTTP lane |
+| `HELIUS_LANE` | var | optional | `off` \| `probe` (validate the key only, default) \| `on` |
+| `HELIUS_DAILY_CREDITS` / `HELIUS_MONTHLY_CREDITS` | var | optional | Credit guards for the lane (defaults 30000 / 900000) |
 | `TOKENS_XYZ_API_KEY` | secret | optional | Enables the tokens.xyz registry source |
 | `NEW_BADGE_HOURS` | var | optional | NEW ASSET window (NEW POOL is fixed at 24 h) |
 
@@ -259,6 +264,7 @@ Nothing a cron writes is shown as a current market value.
 | `GET /api/assets/:mint` | Asset, transfer fee, identity evidence |
 | `GET /api/assets/:mint/pools?timeframe=` | Expanded asset: refreshes its pools now (Meteora first); pools, Meteora selection, split |
 | `GET /api/filters` · `/api/status` · `/api/candidates` | Filters (eligible DEXes), health + live headline coverage, candidate audit |
+| `POST /api/admin/live/restart` | Restart the LiveMarket object (restart-recovery validation; `Authorization: Bearer <ADMIN_TOKEN>`; 404 when no token is configured) |
 | `GET /api/live/onchain?pools=<≤25 addresses>` | On-chain layer diagnostics: stream/connection and RPC health, per-pool windows and coverage (read-only) |
 
 Responses are `cache-control: no-store`. Inputs are zod-validated and size-capped; SQL is parameterised; there is no URL proxy. CSP `connect-src 'self'`.

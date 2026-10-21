@@ -13,7 +13,8 @@ import { QuotePrices } from '../src/worker/onchain/prices';
 import { SELECTION, selectPools, trackedFromAccount, type PoolCandidate } from '../src/worker/onchain/registry';
 import { BUCKET_MS, RollingVolumes } from '../src/worker/onchain/rolling';
 import { SlotClock } from '../src/worker/onchain/slot-clock';
-import type { RpcClient } from '../src/worker/onchain/rpc';
+import { createHeliusPool } from '../src/worker/onchain/helius';
+import { withHeliusLane, type RpcClient } from '../src/worker/onchain/rpc';
 import { quoteTurnover, type TrackedPool } from '../src/worker/onchain/turnover';
 import accounts from './fixtures/onchain-pool-accounts.json';
 import expected from './fixtures/onchain-expected.json';
@@ -458,6 +459,9 @@ class FakeRpc implements RpcClient {
       this.rateLimited--;
       throw new Error('rpc:solanatracker-public rate limited (retry after 30s)');
     }
+    return this.answer<T>(method, params);
+  }
+  answer<T>(method: string, params: unknown[]): T {
     if (method === 'getSignaturesForAddress') {
       const [pool, opts] = params as [string, { until?: string; before?: string; limit?: number }];
       let list = [...(this.sigs.get(pool) ?? [])].sort((a, b) => b.blockTime - a.blockTime);
@@ -467,6 +471,7 @@ class FakeRpc implements RpcClient {
       return list.slice(0, opts.limit ?? 1000) as T;
     }
     if (method === 'getTransaction') return (this.txs.get(params[0] as string) ?? null) as T;
+    if (method === 'getBlockTime' || method === 'getHealth') return null as T;
     throw new Error(`unexpected ${method}`);
   }
   health() {
@@ -481,13 +486,28 @@ const notification = (sub: number, signature: string, logs: string[], err: unkno
   params: { subscription: sub, result: { context: { slot: 1 }, value: { signature, err, logs } } },
 });
 
-function harness(storage = new MemStorage(), rpc = new FakeRpc()) {
+/** Collector whose RPC has the Helius lane, served by a fake Helius fetch over the same chain data. */
+function laneHarness(opts: { heliusDown?: boolean; storage?: MemStorage } = {}) {
+  const data = new FakeRpc();
+  const heliusCalls: string[] = [];
+  let clock = 1_800_000_000_000;
+  const pool = createHeliusPool({ key: 'k1', mode: 'on', dailyCredits: 1e6, monthlyCredits: 1e7 }, silentLogger, () => clock, (async (_url: RequestInfo | URL, init?: RequestInit) => {
+    const body = JSON.parse(String(init?.body)) as { method: string; params: unknown[] };
+    heliusCalls.push(body.method);
+    if (opts.heliusDown) return new Response('{}', { status: 503 });
+    return new Response(JSON.stringify({ jsonrpc: '2.0', id: 1, result: data.answer(body.method, body.params) }), { status: 200 });
+  }) as typeof fetch);
+  const h = harness(opts.storage ?? new MemStorage(), data, withHeliusLane(data, pool), (t) => (clock = t));
+  return { ...h, data, heliusCalls, pool };
+}
+
+function harness(storage = new MemStorage(), rpc = new FakeRpc(), client: RpcClient = rpc, onTime: (t: number) => void = () => undefined) {
   let t = 1_800_000_000_000;
   const sockets: FakeSocket[] = [];
   const c = new OnchainCollector({
     now: () => t,
     log: silentLogger,
-    rpc,
+    rpc: client,
     storage,
     wsUrls: ['wss://example.invalid'],
     connect: async () => {
@@ -501,10 +521,102 @@ function harness(storage = new MemStorage(), rpc = new FakeRpc()) {
     rpc,
     storage,
     sockets,
-    advance: (ms: number) => (t += ms),
+    advance: (ms: number) => {
+      t += ms;
+      onTime(t);
+      return t;
+    },
     now: () => t,
   };
 }
+
+describe('on-chain collector with the Helius lane', () => {
+  const pools = (n: number, base = 1): TrackedPool[] => Array.from({ length: n }, (_, i) => ({ ...tracked(POOLS.ttwoUsdc), address: base58Encode(new Uint8Array(32).fill(i + base)) }));
+
+  it('restart recovery: first audits of every pool run on the lane, far faster than the 1 call/s free budget', async () => {
+    const run = async (withLane: boolean) => {
+      const h = withLane ? laneHarness() : { ...harness(), heliusCalls: [] as string[] };
+      const ps = pools(60);
+      h.c.setPools(ps, new Map(), new Map(ps.map((p) => [p.address, 300_000])));
+      let ticks = 0;
+      for (; ticks < 30; ticks++) {
+        h.advance(10_000);
+        h.sockets.forEach((x) => (x.confirmAll(), x.pong()));
+        await h.c.tick();
+        if (ps.every((p) => h.c.verification(p.address) === null)) break;
+      }
+      return { ticks, heliusCalls: h.heliusCalls.length };
+    };
+    const free = await run(false);
+    const lane = await run(true);
+    expect(lane.heliusCalls).toBeGreaterThan(0);
+    expect(lane.ticks).toBeLessThan(free.ticks);
+    expect(lane.ticks).toBeLessThanOrEqual(6); // ~1 minute of 10 s ticks for 60 pools
+  });
+
+  it('expanded-asset audits and repairs use the lane; routine audits stay on the free provider', async () => {
+    const h = laneHarness();
+    const [expanded, routine] = [pools(1, 1)[0]!, pools(1, 50)[0]!];
+    h.c.setPools([expanded, routine], new Map(), new Map([[expanded.address, 30_000], [routine.address, 300_000]]));
+    for (let i = 0; i < 10; i++) {
+      h.advance(10_000);
+      h.sockets.forEach((x) => (x.confirmAll(), x.pong()));
+      await h.c.tick();
+    }
+    const freeAuditsBefore = h.data.calls.filter((c) => c === 'getSignaturesForAddress').length;
+    // Several expanded audits (30 s) went through the lane; the routine pool's first audit too (recovery).
+    expect(h.heliusCalls.filter((c) => c === 'getSignaturesForAddress').length).toBeGreaterThanOrEqual(2);
+    // After its first audit, the routine pool's next audit is due in 300 s: on the free provider.
+    for (let i = 0; i < 32; i++) {
+      h.advance(10_000);
+      h.sockets.forEach((x) => x.pong());
+      await h.c.tick();
+    }
+    expect(h.data.calls.filter((c) => c === 'getSignaturesForAddress').length).toBeGreaterThan(freeAuditsBefore);
+  });
+
+  it('Helius down: the lane takes nothing and the free provider does the work (still fail-closed and verified)', async () => {
+    const h = laneHarness({ heliusDown: true });
+    const ps = pools(5);
+    h.c.setPools(ps, new Map(), new Map(ps.map((p) => [p.address, 60_000])));
+    for (let i = 0; i < 10; i++) {
+      h.advance(10_000);
+      h.sockets.forEach((x) => (x.confirmAll(), x.pong()));
+      await h.c.tick();
+    }
+    expect(h.data.calls.filter((c) => c === 'getSignaturesForAddress').length).toBeGreaterThan(0);
+    expect(ps.every((p) => h.c.verification(p.address) === null)).toBe(true);
+    const st = h.pool.stats() as { failuresLastHour: number; ok: number };
+    expect(st.failuresLastHour).toBeGreaterThan(0); // tried, failed, backed off (exponential); never served
+    expect(st.ok).toBe(0);
+  });
+
+  it('a socket failure closes coverage; windows are not served until reconnect + backfill + audit (lane speeds the repair)', async () => {
+    const h = laneHarness();
+    const p = tracked(POOLS.ttwoUsdc);
+    h.c.setPools([p], new Map(), new Map([[p.address, 60_000]]));
+    for (let i = 0; i < 36; i++) {
+      h.advance(10_000);
+      h.sockets.forEach((x) => (x.confirmAll(), x.pong()));
+      await h.c.tick();
+    }
+    expect(h.c.windows(p.address)!.status['5m']).toBe('complete');
+    h.sockets[0]!.fire('close');
+    expect(h.c.windows(p.address)).toBeNull(); // nothing served while not observing
+    h.advance(20_000); // a 20 s outage: the hole falls inside the 5m window
+    await h.c.tick(); // reconnect
+    h.sockets[h.sockets.length - 1]!.confirmAll();
+    expect(h.c.windows(p.address)?.status['5m'] ?? 'none').not.toBe('complete'); // hole until backfilled
+    for (let i = 0; i < 3; i++) {
+      h.advance(10_000);
+      h.sockets.forEach((x) => x.pong());
+      await h.c.tick();
+    }
+    expect(h.c.stats.backfilledGaps).toBe(1);
+    expect(h.heliusCalls.length).toBeGreaterThan(0);
+    expect(h.c.windows(p.address)!.status['5m']).toBe('complete');
+  });
+});
 
 describe('on-chain collector', () => {
   it('coverage persisted before the completeness fixes is not trusted after a restart', async () => {

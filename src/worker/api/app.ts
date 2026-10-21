@@ -159,12 +159,26 @@ export function createApp(opts: AppOptions = {}) {
   });
 
   // Maintenance: run a job on demand. Disabled unless ADMIN_TOKEN is set.
-  app.post('/api/admin/jobs/:job', async (c) => {
+  const requireAdmin = (c: Context<AppEnv>) => {
     const config = c.get('config');
     if (!config.adminToken) throw new ApiError(404, 'not_found', 'Not found');
     const auth = c.req.header('authorization') ?? '';
     const token = auth.startsWith('Bearer ') ? auth.slice(7) : '';
     if (!token || !tokensEqual(token, config.adminToken)) throw new ApiError(401, 'unauthorized', 'Unauthorized');
+  };
+
+  // Maintenance: restart the LiveMarket object (restart-recovery validation; picks up a new deploy at once).
+  app.post('/api/admin/live/restart', async (c) => {
+    requireAdmin(c);
+    await c.env.LIVE.get(c.env.LIVE.idFromName(LIVE_OBJECT_NAME))
+      .restart()
+      .catch(() => undefined); // the object resets while answering
+    c.header('cache-control', 'no-store');
+    return c.json({ restarted: true, at: Date.now() });
+  });
+
+  app.post('/api/admin/jobs/:job', async (c) => {
+    requireAdmin(c);
     const job = c.req.param('job');
     if (!(JOB_NAMES as readonly string[]).includes(job)) throw new ApiError(400, 'invalid_request', 'Unknown job');
     const ctx = createJobContext(c.env);

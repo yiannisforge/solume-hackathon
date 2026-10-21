@@ -10,6 +10,7 @@
  * with the SOLANA_RPC_URL / SOLANA_WS_URL secrets — never a paid dependency.
  */
 import type { HttpClient } from '../lib/http';
+import type { HeliusPool, HeliusPriority } from './helius';
 import type { Logger } from '../lib/log';
 import { errorMessage } from '../lib/log';
 
@@ -29,8 +30,27 @@ export function rpcEndpoints(env: { SOLANA_RPC_URL?: string; SOLANA_WS_URL?: str
 }
 
 export interface RpcClient {
+  /** Free provider (the collector budgets these calls itself). */
   call<T>(method: string, params: unknown[]): Promise<T>;
   health(): { name: string; ok: number; failed: number; lastError: string | null; cooldownUntil: number }[];
+  /** Helius lane only (its own budget); throws HeliusUnavailable instead of falling back silently. */
+  callLane?<T>(method: string, params: unknown[], priority: HeliusPriority): Promise<T>;
+  /** Requests the lane accepts now for this priority (0 = none). */
+  laneCapacity?(priority: HeliusPriority): number;
+  /** Whether this priority may use the lane at all right now (mode, key health, credit guard). */
+  laneAllows?(priority: HeliusPriority): boolean;
+}
+
+/** The free client plus the optional Helius lane for high-value work. */
+export function withHeliusLane(free: RpcClient, helius: HeliusPool | null): RpcClient {
+  if (!helius || !helius.configured || helius.mode !== 'on') return free;
+  return {
+    call: (method, params) => free.call(method, params),
+    health: () => free.health(),
+    callLane: (method, params, priority) => helius.call(method, params, priority),
+    laneCapacity: (priority) => helius.capacity(priority),
+    laneAllows: (priority) => helius.capacity(priority) > 0 || helius.allows(priority),
+  };
 }
 
 class RpcError extends Error {}
@@ -60,7 +80,7 @@ export function createRpcClient(http: HttpClient, endpoints: RpcEndpoint[], log:
           s.failed++;
           s.lastError = errorMessage(err).slice(0, 160);
           // Honour a server-stated wait ("retry after Ns"), else back off 30 s.
-          const wait = /retry after (d+)s*s/i.exec(s.lastError);
+          const wait = /retry after (\d+)\s*s/i.exec(s.lastError);
           s.cooldownUntil = now() + Math.min(120, wait ? Number(wait[1]) : 30) * 1000;
           lastErr = err;
           log.warn('rpc.failed', { endpoint: s.e.name, method, error: s.lastError });

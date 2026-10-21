@@ -18,9 +18,16 @@ export interface Env {
   SOLANA_WS_URL?: string;
   /** On-chain 5m/1h/6h layer for Raydium/Orca: off | shadow (collect + diagnostics only) | on (authoritative). */
   ONCHAIN_WINDOWS?: string;
+  /** Helius Free HTTP lane: off | probe (validate the key only) | on. One key, one budget. */
+  HELIUS_LANE?: string;
+  /** Credit guards for the lane (defaults 30000 / 900000; Free = 1M credits/month per project). */
+  HELIUS_DAILY_CREDITS?: string;
+  HELIUS_MONTHLY_CREDITS?: string;
 
   // Optional secrets (wrangler secret put ...)
   TOKENS_XYZ_API_KEY?: string;
   JUPITER_API_KEY?: string;
   ADMIN_TOKEN?: string;
+  /** Helius Free API key (a secret; never logged or exposed). */
+  HELIUS_API_KEY_1?: string;
 }
