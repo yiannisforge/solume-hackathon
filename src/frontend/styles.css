@@ -144,17 +144,30 @@ main {
   gap: 12px;
   min-width: 0;
 }
+/* Brand lockup: mark (26 px) + geometric SOLUME wordmark (13 px cap height), both SVG (public/brand/). */
 .wordmark {
-  font-weight: 800;
-  letter-spacing: 0.2em;
-  font-size: 15px;
-  background: linear-gradient(90deg, #c4a6ff 0%, #ffffff 45%, #7ff5c6 100%);
-  -webkit-background-clip: text;
-  background-clip: text;
-  color: transparent;
+  display: flex;
+  align-items: center;
+  gap: 9px;
+  flex: none;
 }
 .wordmark:hover {
   text-decoration: none;
+}
+.wordmark img {
+  display: block;
+}
+.brand-mark {
+  width: 18px;
+  height: 26px;
+}
+.brand-word {
+  width: 115px;
+  height: 13px;
+}
+.wordmark:focus-visible {
+  outline: 1px solid var(--accent);
+  outline-offset: 4px;
 }
 .tagline {
   color: var(--faint);

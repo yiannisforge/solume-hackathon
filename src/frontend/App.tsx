@@ -87,12 +87,15 @@ export function App() {
           <a
             href="/"
             className="wordmark"
+            aria-label="Solume — Markets"
             onClick={(e) => {
               e.preventDefault();
               navigate('/');
             }}
           >
-            SOLUME
+            {/* Brand lockup: the mark (same artwork as the favicon) and the SOLUME wordmark. */}
+            <img className="brand-mark" src="/brand/solume-mark.svg" alt="" width={18} height={26} />
+            <img className="brand-word" src="/brand/solume-wordmark.svg" alt="Solume" width={115} height={13} />
           </a>
           <span className="tagline">Tokenized markets on Solana</span>
         </div>
