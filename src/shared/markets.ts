@@ -15,7 +15,22 @@ export interface SplitPoolInput {
   volume: number | null;
   /** Live 24 h volume, used to judge whether a pool missing the timeframe matters. */
   volume24h: number | null;
+  /** The timeframe is measured on-chain for this pool but observation has not yet spanned it. */
+  warming?: boolean;
+  /** The timeframe is measured on-chain for this pool (it is in the observed set). */
+  onchain?: boolean;
+  /** Observed in full, but not currently verified against the chain (audit overdue / repair pending). */
+  unverified?: boolean;
 }
+
+/** Families whose short windows come from the on-chain layer. */
+const ONCHAIN_FAMILIES = new Set(['raydium', 'orca']);
+/**
+ * With on-chain short windows, the split is authoritative only when pools with
+ * a verified value represent at least this share of the asset's known
+ * Raydium/Orca 24 h volume (unless the remainder is immaterial overall).
+ */
+export const ONCHAIN_MIN_COVERAGE = 0.95;
 
 export interface DexShare {
   family: string;
@@ -69,17 +84,52 @@ export function computeVolumeSplit(pools: readonly SplitPoolInput[], tf: Timefra
   if (stale.length > 0) return { ...base, status: 'unavailable', reason: 'Pool data refreshing', refreshing: true };
 
   const total24h = measured.reduce((s, p) => s + (p.volume24h ?? 0), 0);
+
+  // Raydium / Orca short windows measured on-chain: require coverage of their known volume.
+  const ro = measured.filter((p) => ONCHAIN_FAMILIES.has(p.family));
+  const strict = tf !== '24h' && ro.some((p) => p.onchain);
+  if (strict) {
+    const known = ro.reduce((s, p) => s + (p.volume24h ?? 0), 0);
+    const uncovered = ro.filter((p) => p.volume === null && (p.volume24h ?? 0) > 0);
+    const uncoveredVol = uncovered.reduce((s, p) => s + (p.volume24h ?? 0), 0);
+    if (known > 0 && uncoveredVol > (1 - ONCHAIN_MIN_COVERAGE) * known && uncoveredVol > IMMATERIAL_SHARE_24H * total24h) {
+      const names = (ps: readonly SplitPoolInput[]) => [...new Set(ps.map((p) => dexFamilyName(p.family)))].sort().join(', ');
+      const label = TIMEFRAME_LABEL_SHORT[tf];
+      // Untracked pools alone below the bar → coverage; otherwise say what is pending.
+      const untrackedVol = uncovered.filter((p) => !p.warming && !p.unverified).reduce((s2, p) => s2 + (p.volume24h ?? 0), 0);
+      const reason =
+        untrackedVol > (1 - ONCHAIN_MIN_COVERAGE) * known && untrackedVol > IMMATERIAL_SHARE_24H * total24h
+          ? `Raydium/Orca ${label} coverage ${Math.floor((1 - untrackedVol / known) * 100)}% (needs ${ONCHAIN_MIN_COVERAGE * 100}%)`
+          : uncovered.some((p) => p.warming)
+            ? `${names(uncovered.filter((p) => p.warming))} ${label} volume warming up`
+            : `${names(uncovered.filter((p) => p.unverified))} ${label} volume being verified`;
+      return { ...base, status: 'unavailable', reason };
+    }
+  }
+
   const counted: { family: string; volume: number }[] = [];
   const notReported = new Set<string>();
+  const warming = new Set<string>();
   for (const p of measured) {
     if (p.volume !== null) counted.push({ family: p.family, volume: p.volume });
+    else if (strict && ONCHAIN_FAMILIES.has(p.family))
+      continue; // within the uncovered ≤ 5 % checked above
     else if (p.volume24h === 0) counted.push({ family: p.family, volume: 0 });
     else if (p.volume24h !== null && total24h > 0 && p.volume24h <= IMMATERIAL_SHARE_24H * total24h) continue;
+    else if (p.warming) warming.add(dexFamilyName(p.family));
     else notReported.add(dexFamilyName(p.family));
+  }
+  if (warming.size > 0 && notReported.size === 0) {
+    // Short window measured on-chain, but not yet observed for its whole length: never extrapolated.
+    return { ...base, status: 'unavailable', reason: `${[...warming].sort().join(', ')} ${TIMEFRAME_LABEL_SHORT[tf]} volume warming up` };
   }
   if (notReported.size > 0) {
     const names = [...notReported].sort().join(', ');
-    return { ...base, status: 'unavailable', reason: `${names} ${notReported.size === 1 ? 'does' : 'do'} not publish ${TIMEFRAME_LABEL_SHORT[tf]} pool volume` };
+    return {
+      ...base,
+      status: 'unavailable',
+      reason: `${names} ${notReported.size === 1 ? 'does' : 'do'} not publish ${TIMEFRAME_LABEL_SHORT[tf]} pool volume`,
+    };
   }
 
   const total = counted.reduce((s, c) => s + c.volume, 0);

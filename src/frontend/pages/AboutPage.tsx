@@ -47,8 +47,9 @@ export function AboutPage() {
         </p>
         <p>
           <strong>Meteora share</strong> and <strong>Top DEX</strong> use only live eligible pool volume for the timeframe (never Jupiter’s broader headline).
-          Raydium and Orca publish 24-hour pool figures only, so for 5 minutes, 1 hour and 6 hours the split is shown only when those pools are immaterial;
-          otherwise it reads “Volume split unavailable”. DEXes with no free data source (e.g. ZeroFi, Manifest) are listed as not measured.
+          Raydium and Orca publish 24-hour pool figures only; Solume measures their 5-minute, 1-hour and 6-hour volume and fees itself from on-chain swap
+          events. A window is shown only once it has been fully observed (until then the split reads “warming up”). Shares are of measured volume: DEXes with no
+          free data source (e.g. ZeroFi, Manifest) are not counted and are listed as not measured, so this is not complete market share.
         </p>
         <p>
           Expanding an asset shows <strong>Meteora</strong> first: the highest-volume USDC pool and the highest-volume SOL pool for the timeframe, with

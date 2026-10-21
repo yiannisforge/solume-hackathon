@@ -3,6 +3,7 @@ import { createElement } from 'react';
 import { renderToStaticMarkup } from 'react-dom/server';
 import { beforeEach, describe, expect, it } from 'vitest';
 import type { AssetListResponse, AssetPoolsResponse, PoolView } from '../src/shared/api-types';
+import type { Timeframe } from '../src/shared/domain';
 import { displayPair } from '../src/shared/eligibility';
 import { dexInfoSummary, nativePoolLink, poolFees, poolLinks } from '../src/shared/pools';
 import { PoolTable } from '../src/frontend/components/PoolTable';
@@ -273,6 +274,9 @@ const basePool: PoolView = {
   liveAt: Date.now() - 43_000,
   volumes: { '5m': 100, '1h': 1_000, '6h': 5_000, '24h': 20_000 },
   fees: { '5m': { usd: 0.25, estimated: true }, '1h': null, '6h': null, '24h': { usd: 50, estimated: false } },
+  onchain: [],
+  warming: [],
+  unverified: [],
   feeModel: { kind: 'fixed', ratePct: 0.25 },
   priceUsd: 530,
   liquidityUsd: 40_000,
@@ -304,6 +308,12 @@ describe('pool table and labels', () => {
     expect(old).not.toContain('$50');
     expect(old).toContain('CLMM · Tick 60 · 0.25%');
     expect(old).toContain('Not refreshed within 60 s');
+    // On-chain short windows: exact fees labelled as such; a warming window says so instead of —.
+    const oc = { ...basePool, liveAt: now - 5_000, onchain: ['5m', '1h', '6h'] as Timeframe[], warming: ['6h'] as Timeframe[], volumes: { ...basePool.volumes, '6h': null }, fees: { ...basePool.fees, '1h': { usd: 2.5, estimated: false }, '6h': null } };
+    expect(renderToStaticMarkup(createElement(PoolTable, { pools: [oc], timeframe: '1h', now }))).toContain("trading fees from the pool&#x27;s on-chain swap events");
+    const warm = renderToStaticMarkup(createElement(PoolTable, { pools: [oc], timeframe: '6h', now }));
+    expect(warm).toContain('warming up');
+    expect(warm).toContain('has not been fully observed yet');
   });
 
   it('Corroborated is shown as "Verified (independent)"', () => {

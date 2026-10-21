@@ -77,7 +77,8 @@ function enrichmentFor(r: PoolWithStateRow, live: LivePool | undefined): { view:
   const le = live?.enrichment ?? null;
   const stored = r.enrichment_status === 'ok';
   if (!le && !stored) return { view: null, model: null };
-  const present = (o: Record<string, unknown> | null | undefined) => Object.fromEntries(Object.entries(o ?? {}).filter(([, v]) => v !== null && v !== undefined));
+  const present = (o: Record<string, unknown> | null | undefined) =>
+    Object.fromEntries(Object.entries(o ?? {}).filter(([, v]) => v !== null && v !== undefined));
   const poolType = le?.poolType ?? (stored ? r.pool_type : null);
   const binStep = le?.binStep ?? (stored ? r.bin_step : null);
   const fee: StoredFeeInfo = { ...(stored ? safeJsonParse<StoredFeeInfo>(r.fee_info, {}) : {}), ...present(le?.feeInfo) };
@@ -123,6 +124,9 @@ function poolView(r: PoolWithStateRow, mint: string, symbol: string, liveRaw: Li
     liveAt: live?.at ?? null,
     volumes,
     fees: live ? poolFees(live.fees, volumes, model) : { '5m': null, '1h': null, '6h': null, '24h': null },
+    onchain: live ? TIMEFRAMES.filter((t) => live.windowStatus?.[t] !== undefined) : [],
+    warming: live ? TIMEFRAMES.filter((t) => live.windowStatus?.[t] === 'warming') : [],
+    unverified: live ? TIMEFRAMES.filter((t) => live.windowStatus?.[t] === 'unverified') : [],
     feeModel: model,
     priceUsd: live ? (assetIsLiveBase ? live.basePriceUsd : live.quotePriceUsd) : null,
     liquidityUsd: live?.liquidityUsd ?? null,
@@ -141,7 +145,16 @@ function splitFor(rows: PoolWithStateRow[], live: Record<string, LivePool>, tf: 
     if (!isDisplayable(r, l, tf)) continue;
     const measured = liveSourceFor(r.dex_id) !== null;
     const fresh = l !== undefined && isLive(l.at, now) && !l.missingWindows.includes(tf);
-    inputs.push({ family: dexFamily(r.dex_id), measured, live: fresh, volume: fresh ? l.volume[tf] : null, volume24h: fresh ? l.volume['24h'] : null });
+    inputs.push({
+      family: dexFamily(r.dex_id),
+      measured,
+      live: fresh,
+      volume: fresh ? l.volume[tf] : null,
+      volume24h: fresh ? l.volume['24h'] : null,
+      warming: fresh && l.windowStatus?.[tf] === 'warming',
+      onchain: fresh && l.windowStatus?.[tf] !== undefined,
+      unverified: fresh && l.windowStatus?.[tf] === 'unverified',
+    });
     if (measured && fresh) asOf = asOf === null ? l.at : Math.min(asOf, l.at);
   }
   return { ...computeVolumeSplit(inputs, tf), asOf };
@@ -273,7 +286,12 @@ export async function listAssetsLive(
   const rowsByAsset = await eligiblePoolsByAsset(db, withPools);
   const live =
     withPools.length > 0
-      ? await liveService.request({ tf, tokens: page.map((r) => r.mint), assets: withPools.map((m) => liveRequestAsset(m, rowsByAsset.get(m)!)), mode: 'visible' })
+      ? await liveService.request({
+          tf,
+          tokens: page.map((r) => r.mint),
+          assets: withPools.map((m) => liveRequestAsset(m, rowsByAsset.get(m)!)),
+          mode: 'visible',
+        })
       : headline;
   persist(live, rowsByAsset);
   const tokens = { ...headline.tokens, ...live.tokens };

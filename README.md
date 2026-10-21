@@ -13,11 +13,12 @@ Solume operates within a recurring budget of **no more than $10/month**, targeti
 | Item | Cost |
 |---|---|
 | Cloudflare Workers Paid (Worker + Static Assets + D1 + Cron Triggers + one Durable Object) | ~$5/month |
+| On-chain short-window layer (always-on Durable Object + WebSocket messages, measured) | ≈ $0–1/month (see [Usage within the plan](#usage-within-the-plan)) |
 | Jupiter Tokens API (keyless, or free key) | free |
 | Meteora DLMM and DAMM v2 Data APIs | free |
 | Raydium v3 public API | free |
 | Orca public API | free |
-| Solana Tracker public RPC / PublicNode (Token-2022 fee checks) | free |
+| Solana Tracker public RPC / PublicNode (Token-2022 fee checks; Raydium/Orca swap stream) | free |
 | Paid market-data APIs, GeckoTerminal, DEX Screener API | **none** |
 
 No dependency requires a paid plan. Anything a free source cannot provide is shown as —.
@@ -131,12 +132,30 @@ Heuristic evidence can never produce VERIFIED or CORROBORATED ([`verification.ts
 | **Headline** price, change, volume | Jupiter Tokens API v2 `/tokens/v2/search?query=<≤100 mints>` | 5m · 1h · 6h · 24h | — |
 | **Meteora DLMM** pools | `dlmm.datapi.meteora.ag/pools?query=<mint>` (all pools of an asset in one call), `/pools/{id}/ohlcv?timeframe=5m` | 1h · 24h native; 5m (last complete 5-min candle) and 6h from candles | reported 1h · 24h (dynamic fee included); 5m/6h — (dynamic, never estimated) |
 | **Meteora DAMM v2** pools | `damm-v2.datapi.meteora.ag` (same shape) | as DLMM | reported 1h · 24h; ≈ 5m/6h for fixed-fee pools |
-| **Raydium** CLMM / CPMM / AMM v4 | `api-v3.raydium.io/pools/info/ids` (batches of 50), `/pools/info/mint` (discovery) | **24h only** | reported 24h (`day.volumeFee`, measured to include dynamic fees) |
-| **Orca** Whirlpools / Splash | `api.orca.so/v2/solana/pools?addresses=` (batches of 40), `?tokensBothOf=` (discovery) | **24h only** (null = no trades → 0) | reported 24h (adaptive surcharge included) |
+| **Raydium** CLMM / CPMM / AMM v4 | `api-v3.raydium.io/pools/info/ids` (batches of 50), `/pools/info/mint` (discovery) | 24h native; **5m · 1h · 6h on-chain** (below) | reported 24h (`day.volumeFee`); 5m/1h/6h exact from swap events |
+| **Orca** Whirlpools / Splash | `api.orca.so/v2/solana/pools?addresses=` (batches of 40), `?tokensBothOf=` (discovery) | 24h native (null = no trades → 0); **5m · 1h · 6h on-chain** (below) | reported 24h (adaptive surcharge included); 5m/1h/6h exact from swap events |
+| **Raydium / Orca swap stream** | `logsSubscribe` per pool on `wss://rpc.solanatracker.io/public` (free, keyless); `getSignaturesForAddress` / `getTransaction` / `getBlockTime` for gaps and timing | 5m · 1h · 6h | LP + protocol (+ fund) fees per swap |
 | ZeroFi, Manifest, Byreal, PancakeSwap, FluxBeam | no reliable free API | — | — (listed as "not measured") |
 | Token-2022 transfer fees | `getMultipleAccounts` + `getEpochInfo` via Solana Tracker public RPC (PublicNode fallback) | — | — |
 
 Measured from Cloudflare's edge (Oct 2026): Jupiter, Meteora DLMM/DAMM v2, Raydium and Orca all work; GeckoTerminal, CoinGecko keyless and DEX Screener are throttled on Cloudflare's shared egress IPs and are not used. `api.mainnet-beta.solana.com` blocks Workers; Solana Tracker's public RPC works.
+
+## On-chain short windows (Raydium, Orca)
+
+Raydium and Orca publish only 24-hour pool figures, so Solume measures 5m / 1h / 6h itself from the chain, inside the existing LiveMarket Durable Object (`src/worker/onchain/`):
+
+- **Mechanism — swap events, not counters.** Raydium CLMM's `swap_in/out_amount` counters are no longer maintained by the deployed program (the fields are now padding and read 0 or frozen on live pools), CPMM has no counters, and Orca Whirlpools have none. Every swap instead emits an event in its transaction logs — Raydium CLMM / CPMM `SwapEvent`, Orca `Traded` — with the exact amounts and fees. A `logsSubscribe({mentions:[pool]})` stream per pool delivers every successful transaction's logs; events are attributed to the emitting program via the invoke stack and filtered to that pool.
+- **Counting:** quote side only (the exact USDC or WSOL leg), once per swap, both directions; SOL converted with the SOL/USD price at the swap's own time (Jupiter sample ≤ 2 min away, interpolated; never one final price). Failed transactions, duplicates, other pools' events and absurd values are discarded.
+- **Fees:** Raydium `trade_fee` (LP + protocol + fund, dynamic part included) and Orca `lp_fee + protocol_fee`, exactly as charged; a fee charged in the RWA token is converted at that swap's own rate. Never estimated from a nominal rate.
+- **Time base:** each swap is stamped with its block time (slot clock fitted from one `getBlockTime` per minute) into 10-second buckets. Windows end on a bucket boundary 5–15 s behind now, so swaps still in flight (p99 delay 4 s) are never missing at the edge.
+- **Warm-up, never fabricated:** a window is shown only when observation spans all of it (coverage intervals per pool). Until then the pool cell reads *warming up* and the volume split says *"Raydium 1H volume warming up"*. A fresh start has 5m after 5 minutes, 1h after an hour, 6h after six hours; nothing is extrapolated.
+- **Survives restarts and deploys:** buckets are checkpointed to the object's own storage (one record per minute plus a small state record, every ~15 s; never D1). After a restart, buckets and coverage are restored and the downtime is backfilled from the pool's signatures (`getSignaturesForAddress` + `getTransaction`, rate-limit aware). A gap that cannot be recovered stays uncovered and the windows spanning it stay *warming up*.
+- **Reliability:** two sockets × ≤ 75 pools; heartbeats every 10 s; a socket silent for 30 s with an unanswered heartbeat is reconnected with backoff and its gap backfilled; a subscribe reply that never arrives is retried after 15 s.
+- **Verification (the free stream can silently drop notifications under load):** every tracked pool is audited on its own cadence — expanded assets every 30 s, the 20 busiest pools every 60 s, the next busiest (top 60) every 120 s, the rest every 300 s — slower tiers stretched (≤ 10 min) when the total would exceed 0.7 audits/s. An audit lists *all* of the pool's signatures since its last verified point and checks every successful one was received; a missed one is fetched and counted, and every pool on that socket becomes due for audit at once. All collector RPC shares a ~1 call/s budget (the free provider's tolerance).
+- **Fail closed:** a pool's 5m/1h/6h value is shown only when its socket and subscription are healthy (≤ 45 s, so the ≤ 60 s rule holds), the window was observed in full, its last successful audit is recent (≤ 2 × its interval + 30 s), and no repair, truncated-log lookup or SOL pricing is pending (a gap still being backfilled is a coverage hole, so windows spanning it are *warming up*). Otherwise the cell is — (*unverified*) or *warming up* — never a possibly wrong figure.
+- **Which pools (≈ 115–150, measured coverage):** baseline = the global top 75 pools by 24h volume ∪, for each of the top-50 Markets assets, its pools until ≥ 95 % of that asset's Raydium/Orca volume — 114 pools holding 95.3 % of all eligible Raydium/Orca volume, with every top-50 asset at ≥ 95 % of its own (a plain global top-100 would hold 95.7 % of volume but leave 20 of those assets under-covered). On top: **every** pool of an expanded asset (even above the 140-pool cap), and the 95 % set of each asset visible on the Markets page; interest is sticky for 10 minutes (no subscription churn while scrolling), and a newly added pool gets its last 65 minutes backfilled so 1h is available at once. Token order is read from each pool account, never assumed.
+- **Measured accuracy (production, Oct 2026):** per-signature reconciliation of five pools (TTWO, TSLAx, NVDAx, SPCX; Raydium CLMM and Orca; USDC and SOL) over ~50 minutes: **all 2,755 on-chain swaps counted, 0 missed, 0 amount mismatches**; 5m windows vs an independent chain recount: −0.022 % aggregate over 11 pools; 1h vs DEX Screener: median ±0.15 % (worst −2.7 %); 6h vs DEX Screener: median ±0.5 % (worst +1.8 %). Details in [BUILD_REPORT.md](BUILD_REPORT.md) Part M.
+- **Mode:** `ONCHAIN_WINDOWS` = `off` | `shadow` (collect + diagnostics only) | `on` (shown). 24h stays the DEX's own figure. Diagnostics: `GET /api/live/onchain?pools=<a,b>`.
 
 ## Pool eligibility (enforced at the data layer)
 
@@ -153,9 +172,9 @@ For the selected timeframe, `freshEligiblePoolVolume` = Σ volume of eligible po
 The split is shown only when it is trustworthy:
 - every measured pool that matters has a live value for the timeframe — a pool with no 24h volume counts as 0; a pool whose DEX does not publish the timeframe is ignored only if it is immaterial (≤ 2 % of the asset's live 24h pool volume);
 - otherwise **"Volume split unavailable"** with the reason (e.g. *Raydium does not publish 1H pool volume*, or *Pool data refreshing*);
-- DEXes with eligible pools but no free source (ZeroFi, Manifest, …) are disclosed as **not measured**.
+- DEXes with eligible pools but no free source (ZeroFi, Manifest, …) are not in the denominator and are disclosed: **"Measured 1H volume: Meteora 61% · Raydium 30% · Orca 9% · Other eligible DEXes not measured: ZeroFi"**. It is a share of *measured* volume and is never called complete market share.
 
-Because Raydium and Orca publish 24-hour figures only, the split at 5m / 1h / 6h is available only for assets whose Raydium/Orca pools are immaterial (measured: 1–4 of the top 50 at 5M–6H; all 50 at 24H).
+Raydium and Orca 5m / 1h / 6h come from the on-chain layer (above). The split at those timeframes is authoritative only when pools with a verified value hold **≥ 95 % of the asset's known Raydium/Orca 24h volume** (an uncovered remainder ≤ 2 % of the asset's total eligible volume cannot distort it and is ignored); otherwise it reads *"Volume split unavailable"* with the reason — *Raydium 1H volume warming up*, *Orca 5M volume being verified*, or *Raydium/Orca 1H coverage 87% (needs 95%)*. A share is never computed from one tracked pool while other meaningful pools are missing.
 
 ## Pool fees
 
@@ -165,8 +184,8 @@ Structural fee configuration (DLMM base fee and bin step, Raydium fee rate and t
 |---|---|---|---|
 | Meteora DLMM | 1h, 24h | never (dynamic fee) | 5m, 6h |
 | Meteora DAMM v2 | 1h, 24h | 5m, 6h when the fee is fixed (volume × fixed rate) | dynamic / scheduled pools at 5m, 6h |
-| Raydium | 24h | — (no live short-window volume exists) | 5m, 1h, 6h |
-| Orca | 24h | — | 5m, 1h, 6h |
+| Raydium | 24h; 5m, 1h, 6h exact from swap events (LP + protocol + fund) | only a swap whose logs were truncated (flagged ≈) | windows still warming |
+| Orca | 24h; 5m, 1h, 6h exact from swap events (lp_fee + protocol_fee) | only a swap whose logs were truncated (flagged ≈) | windows still warming |
 | Unmeasured DEXes | — | — | all |
 
 Dynamic or adaptive fees are never estimated from a nominal rate. Fee figures are total trading fees paid by traders. A window with no volume has 0 fees.
@@ -219,13 +238,16 @@ Nothing a cron writes is shown as a current market value.
 | `LIVE` | Durable Object binding | **required** | Live market service (`LiveMarket`) |
 | `ADMIN_TOKEN` | secret | optional | Enables `POST /api/admin/jobs/:job` |
 | `JUPITER_API_KEY` | secret | optional (free) | `api.jup.ag` at 1 req/s per organisation; keyless `lite-api` otherwise |
-| `SOLANA_RPC_URL` | var | optional | Your own free RPC endpoint for fee inspection |
+| `SOLANA_RPC_URL` | var / secret | optional | Your own free-tier RPC endpoint (fee inspection; tried first by the on-chain layer) |
+| `SOLANA_WS_URL` | var / secret | optional | WebSocket endpoint paired with `SOLANA_RPC_URL` (default: derived from it) |
+| `ONCHAIN_WINDOWS` | var | optional | `off` \| `shadow` \| `on` — the Raydium/Orca 5m/1h/6h layer |
 | `TOKENS_XYZ_API_KEY` | secret | optional | Enables the tokens.xyz registry source |
 | `NEW_BADGE_HOURS` | var | optional | NEW ASSET window (NEW POOL is fixed at 24 h) |
 
 ## Usage within the plan
 
-- **Live refreshes write nothing to D1**: current values live in the Durable Object's memory; only the alarm is stored. The object is active only while someone is viewing (interest lapses ~45 s after the last request).
+- **Live refreshes write nothing to D1**: current values live in the Durable Object's memory; only the alarm is stored. Live market refreshes run only while someone is viewing (interest lapses ~45 s after the last request).
+- **On-chain layer (measured in production, Oct 2026):** the object stays active (alarm every ~10 s, two outbound WebSockets, ~115–150 pools): ≈ 330k GB-s/month of duration (included: 400k), ≈ 0.35M invocations, ≈ 0.35M storage rows written (included: 50M); WebSocket messages received fall with the smaller set (they were 24–52/s for 300 pools, mostly from the busiest pools, which are still tracked) → at most ≈ $0.95/month if billed at 20:1; total ≈ $5.3–6/month. No D1 writes; free RPC capped at ~1 call/s (audits, repairs, backfill).
 - **D1 writes** come from background jobs: Jupiter rows only for assets that traded in the last hour; background pool state every 5–60 min by tier (no longer every minute); structure only when it changes. Per-minute tables have no secondary indexes.
 - **Upstream calls while one person views Markets**: Jupiter ~4–6 calls/min (batched 100), Meteora ~2 calls per visible Meteora asset every ~25 s, Raydium/Orca a few batched calls every ~25 s — all within free limits.
 
@@ -237,6 +259,7 @@ Nothing a cron writes is shown as a current market value.
 | `GET /api/assets/:mint` | Asset, transfer fee, identity evidence |
 | `GET /api/assets/:mint/pools?timeframe=` | Expanded asset: refreshes its pools now (Meteora first); pools, Meteora selection, split |
 | `GET /api/filters` · `/api/status` · `/api/candidates` | Filters (eligible DEXes), health + live headline coverage, candidate audit |
+| `GET /api/live/onchain?pools=<≤25 addresses>` | On-chain layer diagnostics: stream/connection and RPC health, per-pool windows and coverage (read-only) |
 
 Responses are `cache-control: no-store`. Inputs are zod-validated and size-capped; SQL is parameterised; there is no URL proxy. CSP `connect-src 'self'`.
 
@@ -246,7 +269,11 @@ Responses are `cache-control: no-store`. Inputs are zod-validated and size-cappe
 
 ## Known limitations
 
-- **Raydium and Orca publish 24-hour pool figures only.** Their 5m/1h/6h pool volume and fees are —, and the Meteora share at those timeframes is unavailable for most assets (they trade materially on Raydium/Orca). At 24H the split is available for all visible assets.
+- **Raydium / Orca short windows depend on one free WebSocket provider** (Solana Tracker public; `api.mainnet-beta` blocks Workers, PublicNode rate-limits subscriptions). If it is down the windows go — (never stale); a second free-tier endpoint can be added with `SOLANA_RPC_URL` / `SOLANA_WS_URL`.
+- **Warm-up after a fresh start or a long outage:** 1h needs an hour and 6h six hours of observation. Restarts and deploys are bridged by persistence + backfill (measured: 300 gaps cleared in ~5–11 min, 0 unrecovered), but a gap with > 600 missed transactions (or > 65 min) cannot be backfilled on a free RPC, so windows spanning it stay "warming up" until it ages out.
+- **Liquidity operations are never counted as volume**: only swap events count. (A truncated-log transaction — 1–3 % of busy-pool transactions — is valued from the pool's vault balances; an LP rebalance with truncated logs could in principle be mistaken for a swap there; its fee is flagged ≈.)
+- **About 115–150 Raydium/Orca pools are observed** (see *Which pools*). For an asset outside the top 50 that nobody is looking at, its short-window split may read *coverage below 95 %* until it is viewed; the 24h split is unaffected. Raydium AMM v4 has no eligible pools; Raydium CPMM is supported but every eligible CPMM pool is currently immaterial.
+- **24h stays native**: Raydium's API 24h reads 5–18 % below DEX Screener for CLMM pools; Orca's matches within 0.5 %.
 - **ZeroFi, Manifest, Byreal, PancakeSwap and FluxBeam have no reliable free API.** Their eligible pools are listed (structure, links) with — values and disclosed as "not measured"; they are not counted in the split. ZeroFi is material for some assets (prop AMM, no LP liquidity).
 - **New pools on DEXes without a free source are no longer discovered** (that came from GeckoTerminal). Pools stored earlier remain listed.
 - **5m on Meteora** is the last *complete* 5-minute candle.

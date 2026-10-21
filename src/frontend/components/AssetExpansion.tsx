@@ -25,7 +25,7 @@ function SplitLine({ split, tf, now }: { split: VolumeSplitView; tf: string; now
   const ok = split.status === 'ok' && isLiveAt(split.asOf, now);
   return (
     <div className="split-line">
-      <span className="split-label">Where {tf} eligible volume trades</span>
+      <span className="split-label">Measured {tf} volume:</span>
       {ok ? (
         <span className="split-parts">
           {split.shares.map((s, i) => (
@@ -42,9 +42,9 @@ function SplitLine({ split, tf, now }: { split: VolumeSplitView; tf: string; now
         </span>
       )}
       {split.unmeasured.length > 0 ? (
-        <span className="muted small" title="These DEXes have eligible pools but no free data source; their volume is not counted">
+        <span className="muted small" title="These DEXes have eligible pools but no free data source; their volume is not counted, so the shares are of measured volume only, not complete market share">
           {' '}
-          · not measured: {split.unmeasured.join(', ')}
+          · Other eligible DEXes not measured: {split.unmeasured.join(', ')}
         </span>
       ) : null}
     </div>
@@ -63,10 +63,10 @@ function MeteoraCard({ pool, label, timeframe, now }: { pool: PoolView; label: s
       <div className="card-pair">{p.pair}</div>
       <dl className="card-stats">
         <dt>{tf} volume</dt>
-        <dd className="strong tabular">{p.volumes[timeframe] === null ? '—' : formatUsdCompact(p.volumes[timeframe])}</dd>
+        <dd className="strong tabular">{p.volumes[timeframe] !== null ? formatUsdCompact(p.volumes[timeframe]) : p.warming.includes(timeframe) ? 'warming up' : '—'}</dd>
         <dt>{tf} fees</dt>
         <dd className="tabular">
-          <FeeCell fee={p.fees[timeframe]} tf={tf} pool={p} />
+          <FeeCell fee={p.fees[timeframe]} tf={tf} timeframe={timeframe} pool={p} />
         </dd>
         <dt>Liquidity</dt>
         <dd className="tabular">{formatUsdCompact(p.liquidityUsd)}</dd>
@@ -154,7 +154,7 @@ export function AssetExpansion({ mint, timeframe }: { mint: string; timeframe: T
         <p className="muted small">
           Live = refreshed within the last 60 s; older values are not shown (—). Pool volumes are per market and need not add up to the headline VOLUME (Jupiter,
           all venues). FEES are the DEX&apos;s reported trading fees for the timeframe; ≈ marks a fixed-fee estimate; dynamic/adaptive fees are never estimated.
-          Raydium and Orca publish 24 h figures only.
+          Raydium and Orca 5m/1h/6h volume and fees are measured on-chain from their swap events (24h is the DEX&apos;s own figure); a window shows — until it has been fully observed.
         </p>
       ) : null}
 

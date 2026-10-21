@@ -120,6 +120,21 @@ export function createApp(opts: AppOptions = {}) {
     return c.json(await listCandidates(c.env.DB, q));
   });
 
+  // On-chain short-window layer diagnostics (read-only): stream health and per-pool windows.
+  app.get('/api/live/onchain', async (c) => {
+    const pools = (c.req.query('pools') ?? '')
+      .split(',')
+      .map((s) => s.trim())
+      .filter((s) => /^[1-9A-HJ-NP-Za-km-z]{32,44}$/.test(s))
+      .slice(0, 25);
+    // Validation extras for ≤ 5 pools: per-minute series (series=1 → 70 min, or N ≤ 370 min) and a swap watch.
+    const few = pools.length <= 5;
+    const n = Number(c.req.query('series') ?? 0);
+    const series = few && n > 0 ? Math.min(370, n === 1 ? 70 : Math.floor(n)) : 0;
+    const watch = few && c.req.query('watch') === '1';
+    return c.json(await c.env.LIVE.get(c.env.LIVE.idFromName(LIVE_OBJECT_NAME)).onchain(pools, series, watch));
+  });
+
   app.get('/api/filters', async (c) => c.json(await getFilters(c.env.DB)));
 
   app.get('/api/status', async (c) => {

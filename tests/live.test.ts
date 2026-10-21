@@ -2,6 +2,7 @@ import { env } from 'cloudflare:workers';
 import { beforeEach, describe, expect, it } from 'vitest';
 import type { AssetListResponse, AssetPoolsResponse } from '../src/shared/api-types';
 import { computeVolumeSplit, selectMeteoraPools, type SplitPoolInput } from '../src/shared/markets';
+import type { LiveDeps } from '../src/worker/live/core';
 import { ingestPools } from '../src/worker/services/pool-ingest';
 import { syncRwaSources } from '../src/worker/services/source-sync';
 import { recomputeSummaries } from '../src/worker/services/summaries';
@@ -90,7 +91,7 @@ const ZEROFI = addr('zerofi');
  * TTWO trades on Meteora (two USDC DLMM pools, one SOL DLMM pool, one SOL DAMM v2
  * pool), Raydium, Orca and ZeroFi (no free source). The DEX APIs serve live values.
  */
-async function seed(opts: { script?: Partial<DexApiScript>; now?: () => number } = {}) {
+async function seed(opts: { script?: Partial<DexApiScript>; now?: () => number; windows?: LiveDeps['windows'] } = {}) {
   const ctx = testContext({
     sources: [staticSource('rwa:issuer', 'first_party', [rwaAsset(TTWO, 'TTWO'), rwaAsset(SPCX, 'SPCX'), rwaAsset(QUIET, 'QUIET')])],
   });
@@ -139,7 +140,7 @@ async function seed(opts: { script?: Partial<DexApiScript>; now?: () => number }
     ...opts.script,
   };
   const calls: string[] = [];
-  const core = liveCore({ tokens, fetchFn: dexApis(script, calls), ...(opts.now ? { now: opts.now } : {}) });
+  const core = liveCore({ tokens, fetchFn: dexApis(script, calls), ...(opts.now ? { now: opts.now } : {}), ...(opts.windows ? { windows: opts.windows } : {}) });
   return { ctx, core, api: testApp(core), calls, tokens, script };
 }
 
@@ -199,6 +200,38 @@ describe('live service', () => {
     expect(row.split).toMatchObject({ status: 'ok', top: { family: 'meteora' } });
     expect(row.split!.meteoraShare).toBeCloseTo(0.631, 3);
     expect(row.headlineStatus).toBe('live');
+  });
+
+  it('on-chain windows: Raydium/Orca 5m/1h/6h from observed swaps; warming windows are never extrapolated', async () => {
+    let status: 'complete' | 'warming' = 'warming';
+    const windows: LiveDeps['windows'] = (address, now) => {
+      if (address !== RAY && address !== ORCA) return null;
+      const v = address === RAY ? 3_000 : 1_000;
+      const w = { volume: { '5m': v / 10, '1h': v, '6h': v * 4 }, fees: { '5m': { usd: v / 4000, estimated: false }, '1h': { usd: v / 400, estimated: false }, '6h': { usd: v / 100, estimated: false } } };
+      return status === 'complete'
+        ? { at: now - 2_000, volume: w.volume, fees: w.fees, status: { '5m': 'complete', '1h': 'complete', '6h': 'complete' } }
+        : { at: now - 2_000, volume: { '5m': w.volume['5m'] }, fees: { '5m': w.fees['5m'] }, status: { '5m': 'complete', '1h': 'warming', '6h': 'warming' } };
+    };
+    const { api } = await seed({ windows });
+    // Observed for less than an hour: 1h is warming (—), 5m is already exact.
+    const warm = await api<AssetPoolsResponse>(`/api/assets/${TTWO}/pools?timeframe=1h`);
+    expect(warm.split).toMatchObject({ status: 'unavailable', reason: 'Orca, Raydium 1H volume warming up' });
+    const ray = warm.pools.find((p) => p.address === RAY)!;
+    expect(ray.volumes).toMatchObject({ '5m': 300, '1h': null, '6h': null, '24h': 60_000 });
+    expect(ray.fees['1h']).toBeNull(); // never volume × rate while warming
+    expect(ray.fees['5m']).toEqual({ usd: 0.75, estimated: false });
+
+    status = 'complete';
+    const h1 = await api<AssetPoolsResponse>(`/api/assets/${TTWO}/pools?timeframe=1h`);
+    // Meteora 2k + 6k + 1k + DAMM 100 = 9.1k; Raydium 3k; Orca 1k → 13.1k measured; ZeroFi disclosed, not counted.
+    expect(h1.split).toMatchObject({ status: 'ok', total: 13_100, top: { family: 'meteora' }, unmeasured: ['ZeroFi'] });
+    expect(h1.split.meteoraShare).toBeCloseTo(9_100 / 13_100, 6);
+    expect(h1.split.shares.map((s) => [s.name, s.volume])).toEqual([['Meteora', 9_100], ['Raydium', 3_000], ['Orca', 1_000]]);
+    const r1 = h1.pools.find((p) => p.address === RAY)!;
+    expect(r1.volumes['1h']).toBe(3_000);
+    expect(r1.fees['1h']).toEqual({ usd: 7.5, estimated: false }); // exact fees from the swap events
+    expect(r1.volumes['24h']).toBe(60_000); // 24 h stays the DEX's own figure
+    expect(r1.fees['24h']).toMatchObject({ estimated: false });
   });
 
   it('11. fee values are stable across repeated refreshes; a source omitting fee config never erases it', async () => {

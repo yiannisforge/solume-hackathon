@@ -45,7 +45,10 @@
   "vars": {
     "ENVIRONMENT": "production",
     "LOG_LEVEL": "info",
-    "NEW_BADGE_HOURS": "24"
+    "NEW_BADGE_HOURS": "24",
+    // On-chain 5m/1h/6h volume for Raydium/Orca (free Solana WebSocket, inside LiveMarket):
+    // off | shadow (collected, diagnostics only) | on (shown).
+    "ONCHAIN_WINDOWS": "on"
   },
 
   "observability": {

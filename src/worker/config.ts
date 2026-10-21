@@ -13,6 +13,8 @@ export interface AppConfig {
   solanaRpcEndpoints: { url: string; batchSize: number }[];
   /** Jupiter Tokens API calls per minute (keyless ~0.5 req/s per IP; free key 1 req/s). */
   jupiterCallsPerMinute: number;
+  /** On-chain short-window layer: off | shadow | on (see src/worker/onchain). */
+  onchainWindows: 'off' | 'shadow' | 'on';
 }
 
 const optionalNumber = z
@@ -54,5 +56,6 @@ export function loadConfig(env: Env): AppConfig {
       { url: 'https://solana-rpc.publicnode.com', batchSize: 10 },
     ],
     jupiterCallsPerMinute: nonEmpty(env.JUPITER_API_KEY) ? 50 : 20,
+    onchainWindows: env.ONCHAIN_WINDOWS === 'on' || env.ONCHAIN_WINDOWS === 'shadow' ? env.ONCHAIN_WINDOWS : 'off',
   };
 }

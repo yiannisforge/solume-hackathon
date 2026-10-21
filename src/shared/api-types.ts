@@ -120,6 +120,12 @@ export interface PoolView {
   liveAt: number | null;
   volumes: TimeframeValues<number | null>;
   fees: TimeframeValues<FeeValue | null>;
+  /** Timeframes whose volume and fees are measured on-chain from the pool's swap events (Raydium, Orca 5m/1h/6h). */
+  onchain: Timeframe[];
+  /** On-chain timeframes whose window is not yet fully observed (shown as warming up, never extrapolated). */
+  warming: Timeframe[];
+  /** On-chain timeframes observed in full but not currently verified against the chain (shown as —). */
+  unverified: Timeframe[];
   feeModel: FeeModel | null;
   priceUsd: number | null;
   liquidityUsd: number | null;

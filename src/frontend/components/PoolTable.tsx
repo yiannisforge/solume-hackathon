@@ -5,13 +5,18 @@ import { formatDate, formatUsdCompact, safeHref, timeAgo } from '../lib/format';
 import { liveOnly } from '../lib/live';
 import { Address, Badge } from './common';
 
-export function FeeCell({ fee, tf, pool }: { fee: FeeValue | null; tf: string; pool: PoolView }) {
+export function FeeCell({ fee, tf, timeframe, pool }: { fee: FeeValue | null; tf: string; timeframe: Timeframe; pool: PoolView }) {
+  const onchain = pool.onchain.includes(timeframe);
   if (!fee) {
     const why = !pool.measured
       ? 'No free data source for this DEX'
       : pool.liveAt === null
         ? 'Not refreshed within 60 s'
-        : pool.feeModel?.kind === 'dynamic'
+        : pool.warming.includes(timeframe)
+          ? `Measured on-chain; the ${tf} window has not been fully observed yet (warming up)`
+          : pool.unverified.includes(timeframe)
+            ? `Measured on-chain, but not verified against the chain right now (audit pending); not shown until it is`
+          : pool.feeModel?.kind === 'dynamic'
           ? `This pool's fee is ${pool.enrichment?.variableFee ?? 'dynamic'}; the DEX publishes no ${tf} fee figure and Solume does not estimate it`
           : `The DEX publishes no ${tf} fee figure for this pool`;
     return (
@@ -22,12 +27,19 @@ export function FeeCell({ fee, tf, pool }: { fee: FeeValue | null; tf: string; p
   }
   if (fee.estimated) {
     return (
-      <span className="fee-est" title={`Estimated ${tf} trading fees: live volume × the pool's fixed fee rate (not a DEX-reported figure)`}>
+      <span
+        className="fee-est"
+        title={
+          onchain
+            ? `${tf} trading fees from the pool's swap events; a few swaps' fees (truncated transaction logs) are estimated at the pool's realised fee rate`
+            : `Estimated ${tf} trading fees: live volume × the pool's fixed fee rate (not a DEX-reported figure)`
+        }
+      >
         ≈{formatUsdCompact(fee.usd)}
       </span>
     );
   }
-  return <span title={`${tf} trading fees reported by the DEX`}>{formatUsdCompact(fee.usd)}</span>;
+  return <span title={onchain ? `${tf} trading fees from the pool's on-chain swap events (LP + protocol)` : `${tf} trading fees reported by the DEX`}>{formatUsdCompact(fee.usd)}</span>;
 }
 
 /** Native DEX link first (highlighted), then GMGN · DEX Screener · Solscan. */
@@ -107,9 +119,23 @@ export function PoolTable({ pools, timeframe, now }: { pools: PoolView[]; timefr
                   <NewPoolBadge pool={p} />
                 </td>
                 <td className="nowrap">{p.pair}</td>
-                <td className="num strong">{p.volumes[timeframe] === null ? <span className="muted">—</span> : formatUsdCompact(p.volumes[timeframe])}</td>
+                <td className="num strong">
+                  {p.volumes[timeframe] !== null ? (
+                    formatUsdCompact(p.volumes[timeframe])
+                  ) : p.warming.includes(timeframe) ? (
+                    <span className="muted small" title="Measured on-chain; shown once the whole window has been observed">
+                      warming up
+                    </span>
+                  ) : p.unverified.includes(timeframe) ? (
+                    <span className="muted" title="Measured on-chain, but not verified against the chain right now (audit pending); not shown until it is">
+                      —
+                    </span>
+                  ) : (
+                    <span className="muted">—</span>
+                  )}
+                </td>
                 <td className="num">
-                  <FeeCell fee={p.fees[timeframe]} tf={tf} pool={p} />
+                  <FeeCell fee={p.fees[timeframe]} tf={tf} timeframe={timeframe} pool={p} />
                 </td>
                 <td className="num">{formatUsdCompact(p.liquidityUsd)}</td>
                 <td className="nowrap muted" title={formatDate(p.poolCreatedAt)}>

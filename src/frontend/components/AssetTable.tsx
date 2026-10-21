@@ -35,8 +35,8 @@ function liveSplit(split: VolumeSplitView | null, now: number): VolumeSplitView 
 function splitTitle(split: VolumeSplitView, tf: string): string {
   if (split.status !== 'ok') return `Volume split unavailable: ${split.reason ?? 'no data'}`;
   const parts = split.shares.map((s) => `${s.name} ${pct(s.share)}`).join(' · ');
-  const unmeasured = split.unmeasured.length > 0 ? `\nNot measured (no free source): ${split.unmeasured.join(', ')}` : '';
-  return `Share of live ${tf} eligible SOL/USDC pool volume (${formatUsdCompact(split.total)}): ${parts}${unmeasured}`;
+  const unmeasured = split.unmeasured.length > 0 ? `\nOther eligible DEXes not measured: ${split.unmeasured.join(', ')} (shares are of measured volume, not complete market share)` : '';
+  return `Measured volume: share of live ${tf} eligible SOL/USDC pool volume (${formatUsdCompact(split.total)}): ${parts}${unmeasured}`;
 }
 
 export function MeteoraShareCell({ split, tf }: { split: VolumeSplitView | null; tf: string }) {

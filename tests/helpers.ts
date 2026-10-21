@@ -7,7 +7,7 @@ import { env } from 'cloudflare:workers';
 import { createApp } from '../src/worker/api/app';
 import { loadConfig } from '../src/worker/config';
 import type { Env } from '../src/worker/env';
-import { LiveMarketCore } from '../src/worker/live/core';
+import { LiveMarketCore, type LiveDeps } from '../src/worker/live/core';
 import type { JobContext } from '../src/worker/jobs/context';
 import { createHttpClient, type FetchFn } from '../src/worker/lib/http';
 import { silentLogger } from '../src/worker/lib/log';
@@ -194,12 +194,13 @@ export async function count(table: string, where = '1=1', ...binds: unknown[]): 
 
 // ---- Live service + API ------------------------------------------------------------
 
-export function liveCore(opts: { tokens?: FakeTokenProvider; fetchFn?: FetchFn; now?: () => number } = {}): LiveMarketCore {
+export function liveCore(opts: { tokens?: FakeTokenProvider; fetchFn?: FetchFn; now?: () => number; windows?: LiveDeps['windows'] } = {}): LiveMarketCore {
   return new LiveMarketCore({
     http: createHttpClient(silentLogger, opts.fetchFn ?? fetchFrom({}), async () => undefined),
     log: silentLogger,
     now: opts.now ?? Date.now,
     jupiter: opts.tokens ?? new FakeTokenProvider(),
+    ...(opts.windows ? { windows: opts.windows } : {}),
   });
 }
 

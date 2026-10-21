@@ -131,13 +131,22 @@ for (const symbol of ASSETS) {
     const m = await get(`${meteoraApi[p.dexId]}/pools/${p.address}`);
     check(near(p.volumes['24h'], m.volume['24h'], 0.05) && near(p.fees['24h']?.usd ?? null, m.fees['24h'], 0.05), `Meteora ${p.pair} \`${p.address.slice(0, 8)}…\`: 24H vol ${usd(p.volumes['24h'])} fees ${usd(p.fees['24h']?.usd)} — Meteora API ${usd(m.volume['24h'])} / ${usd(m.fees['24h'])}`);
   }
+  // Raydium / Orca 1h comes from the on-chain layer: a value with exact (event) fees, or explicitly warming — never an estimate.
+  const onchain1h = (p) => {
+    const h = exp['1h'].pools.find((x) => x.address === p.address);
+    if (!h) return { ok: false, text: 'missing at 1H' };
+    if (!h.onchain?.includes('1h')) return { ok: h.volumes['1h'] === null, text: '1H not on-chain (—)' };
+    if (h.warming.includes('1h')) return { ok: h.volumes['1h'] === null && h.fees['1h'] === null, text: '1H on-chain, warming up' };
+    return { ok: h.volumes['1h'] !== null && (h.fees['1h'] === null || h.volumes['1h'] === 0 || h.fees['1h'].usd > 0), text: `1H on-chain ${usd(h.volumes['1h'])} fees ${h.fees['1h'] ? (h.fees['1h'].estimated ? '≈' : '') + usd(h.fees['1h'].usd) : '—'}` };
+  };
   const ray = d.pools.filter((p) => p.family === 'raydium' && p.liveAt).slice(0, 2);
   if (ray.length) {
     const rj = await get(`https://api-v3.raydium.io/pools/info/ids?ids=${ray.map((p) => p.address).join(',')}`);
     for (const p of ray) {
       const r = rj.data.find((x) => x?.id === p.address);
-      check(near(p.volumes['24h'], r.day.volume, 0.05) && near(p.fees['24h']?.usd ?? null, r.day.volumeFee, 0.05) && exp['1h'].pools.find((x) => x.address === p.address)?.volumes['1h'] === null,
-        `Raydium ${p.pair} "${p.enrichment?.summary}": 24H vol ${usd(p.volumes['24h'])} fees ${usd(p.fees['24h']?.usd)} — Raydium API ${usd(r.day.volume)} / ${usd(r.day.volumeFee)}; 1H volume —`);
+      const h1 = onchain1h(p);
+      check(near(p.volumes['24h'], r.day.volume, 0.05) && near(p.fees['24h']?.usd ?? null, r.day.volumeFee, 0.05) && h1.ok,
+        `Raydium ${p.pair} "${p.enrichment?.summary}": 24H vol ${usd(p.volumes['24h'])} fees ${usd(p.fees['24h']?.usd)} — Raydium API ${usd(r.day.volume)} / ${usd(r.day.volumeFee)}; ${h1.text}`);
     }
   }
   const orc = d.pools.filter((p) => p.family === 'orca' && p.liveAt).slice(0, 2);
@@ -146,8 +155,8 @@ for (const symbol of ASSETS) {
     for (const p of orc) {
       const o = oj.data.find((x) => x.address === p.address);
       const v = o.stats['24h'].volume === null ? 0 : Number(o.stats['24h'].volume);
-      const h1 = exp['1h'].pools.find((x) => x.address === p.address);
-      check(near(p.volumes['24h'], v, 0.05) && (!o.adaptiveFeeEnabled || h1?.fees['1h'] === null), `Orca ${p.pair} "${p.enrichment?.summary}": 24H vol ${usd(p.volumes['24h'])} — Orca API ${usd(v)}; adaptive → no 1H fee estimate`);
+      const h1 = onchain1h(p);
+      check(near(p.volumes['24h'], v, 0.05) && h1.ok, `Orca ${p.pair} "${p.enrichment?.summary}": 24H vol ${usd(p.volumes['24h'])} — Orca API ${usd(v)}; ${h1.text}`);
     }
   }
   const jup = (await get(`https://lite-api.jup.ag/tokens/v2/search?query=${asset.mint}`))[0];

@@ -21,6 +21,7 @@ import type { HttpClient } from '../lib/http';
 import type { Logger } from '../lib/log';
 import { errorMessage } from '../lib/log';
 import type { RequestGate } from '../lib/rate-budget';
+import type { OnchainWindowView, WindowStatus } from '../onchain/collector';
 import { chunk, mapWithConcurrency } from '../lib/util';
 import type { PoolEnrichment } from '../providers/dex/types';
 import type { TokenMarketProvider, TokenMarketStats } from '../providers/market/jupiter-tokens';
@@ -82,6 +83,13 @@ export interface LivePool {
   basePriceUsd: number | null;
   quotePriceUsd: number | null;
   enrichment: PoolEnrichment | null;
+  /**
+   * Short windows (5m/1h/6h) measured on-chain for this pool: 'complete' = the
+   * value is an exact sum over a fully observed, verified window; 'warming' =
+   * observation has not yet spanned the window; 'unverified' = observed but not
+   * currently verified against the chain (value null in both cases, never extrapolated).
+   */
+  windowStatus?: Partial<Record<Timeframe, WindowStatus>>;
 }
 
 export interface LiveToken {
@@ -103,6 +111,8 @@ export interface LiveDeps {
   log: Logger;
   now: () => number;
   jupiter: TokenMarketProvider;
+  /** On-chain short-window values for a pool (Raydium / Orca), when that layer is authoritative. */
+  windows?: (address: string, now: number) => OnchainWindowView | null;
 }
 
 interface Source {
@@ -239,6 +249,13 @@ export class LiveMarketCore {
     }
     await Promise.allSettled(jobs);
     return 5_000;
+  }
+
+  /** Assets currently looked at, split by kind (on-chain observation priority). */
+  interest(): { expanded: string[]; visible: string[] } {
+    const now = this.deps.now();
+    const live = [...this.assetInterest.entries()].filter(([, a]) => a.until > now);
+    return { expanded: live.filter(([, a]) => a.expanded).map(([m]) => m), visible: live.filter(([, a]) => !a.expanded).map(([m]) => m) };
   }
 
   hasInterest(): boolean {
@@ -446,7 +463,7 @@ export class LiveMarketCore {
     for (const a of req.assets) {
       for (const p of a.pools) {
         const s = this.pools.get(p.address);
-        if (s && now - s.at <= LIVE_MAX_AGE_MS) pools[p.address] = s;
+        if (s && now - s.at <= LIVE_MAX_AGE_MS) pools[p.address] = this.withWindows(s, now);
       }
     }
     const wanted = new Set(req.assets.map((a) => a.mint));
@@ -458,6 +475,30 @@ export class LiveMarketCore {
       if (s && now - s.at <= LIVE_MAX_AGE_MS) pools[p.address] = s;
     }
     return { now, tokens, pools, discovered };
+  }
+
+  /**
+   * Overlay on-chain 5m/1h/6h volume and fees on a native snapshot (whose 24 h
+   * values stay the DEX's own). Both are ≤ 60 s old: the snapshot by its at,
+   * the windows because they are only served while the stream is healthy.
+   */
+  private withWindows(s: LivePool, now: number): LivePool {
+    if (!this.deps.windows || s.missing) return s;
+    const w = this.deps.windows(s.address, now);
+    if (!w) return s;
+    const volume = { ...s.volume };
+    // Short-window fees come only from the observed swaps (exact LP + protocol + fund fees).
+    const fees: Partial<Record<Timeframe, FeeValue>> = Object.fromEntries(Object.entries(s.fees ?? {}).filter(([tf]) => !(tf in w.status)));
+    const windowStatus: Partial<Record<Timeframe, WindowStatus>> = {};
+    for (const tf of ['5m', '1h', '6h'] as const) {
+      const st = w.status[tf];
+      if (!st) continue;
+      windowStatus[tf] = st;
+      volume[tf] = st === 'complete' ? (w.volume[tf] ?? null) : null;
+      const fee = w.fees[tf];
+      if (st === 'complete' && fee) fees[tf] = fee;
+    }
+    return { ...s, volume, fees, windowStatus };
   }
 
   /** Counters for /api/status. */
