@@ -194,13 +194,14 @@ export async function count(table: string, where = '1=1', ...binds: unknown[]): 
 
 // ---- Live service + API ------------------------------------------------------------
 
-export function liveCore(opts: { tokens?: FakeTokenProvider; fetchFn?: FetchFn; now?: () => number; windows?: LiveDeps['windows'] } = {}): LiveMarketCore {
+export function liveCore(opts: { tokens?: FakeTokenProvider; fetchFn?: FetchFn; now?: () => number; windows?: LiveDeps['windows']; awaitBackground?: boolean } = {}): LiveMarketCore {
   return new LiveMarketCore({
     http: createHttpClient(silentLogger, opts.fetchFn ?? fetchFrom({}), async () => undefined),
     log: silentLogger,
     now: opts.now ?? Date.now,
     jupiter: opts.tokens ?? new FakeTokenProvider(),
     ...(opts.windows ? { windows: opts.windows } : {}),
+    ...(opts.awaitBackground ? { awaitBackground: true } : {}),
   });
 }
 
@@ -264,7 +265,8 @@ export function raydiumPoolJson(o: { id: string; mintA: string; symA: string; mi
     feeRate: o.feeRate,
     openTime: '0',
     day: { volume: o.dayVolume, volumeFee: o.dayVolume * o.feeRate * (o.dynamic ? 1.1 : 1) },
-    config: { tickSpacing: o.tickSpacing ?? 60, tradeFeeRate: o.feeRate * 1e6 },
+    // Real Raydium CLMM configs: protocol 12 % and fund 4 % of the trade fee (rates per 1e6).
+    config: { tickSpacing: o.tickSpacing ?? 60, tradeFeeRate: o.feeRate * 1e6, protocolFeeRate: 120_000, fundFeeRate: 40_000 },
     hasDynamicFee: o.dynamic ?? false,
     launchMigratePool: false,
   };
@@ -296,6 +298,7 @@ export function orcaPoolJson(o: {
     tvlUsdc: String(o.tvl ?? 80_000),
     stats: { '24h': { volume: String(o.volume24h), fees: String(o.fees24h) } },
     adaptiveFeeEnabled: o.adaptive,
+    protocolFeeRate: 1300,
     hasWarning: false,
   };
 }

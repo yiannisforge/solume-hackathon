@@ -36,6 +36,7 @@ const poolSchema = z.object({
   tvl: z.number().nullish(),
   volume: z.record(z.string(), z.number().nullish()).nullish(),
   fees: z.record(z.string(), z.number().nullish()).nullish(),
+  protocol_fees: z.record(z.string(), z.number().nullish()).nullish(),
   pool_config: z
     .object({
       bin_step: z.number().nullish(),
@@ -86,6 +87,19 @@ export function meteoraFees(p: MeteoraPool, volume: Record<Timeframe, number | n
   return Object.keys(out).length > 0 ? out : null;
 }
 
+/**
+ * Share of trading fees kept by LPs, as observed on this pool: the Data API reports `fees` (LP) and
+ * `protocol_fees` separately (verified: fee_tvl_ratio = fees / tvl; protocol / (fees + protocol) ≈ 10 %).
+ * The configured protocol_fee_pct does not reliably match the observed split, so it is not used.
+ */
+function observedLpShare(p: MeteoraPool): number | null {
+  const lp = num(p.fees?.['24h']);
+  const protocol = num(p.protocol_fees?.['24h']);
+  if (lp === null || protocol === null || lp <= 0) return null;
+  const share = lp / (lp + protocol);
+  return share > 0 && share <= 1 ? share : null;
+}
+
 export function meteoraEnrichment(p: MeteoraPool, flavor: Flavor = DLMM): PoolEnrichment | null {
   const c = p.pool_config;
   if (!c) return null;
@@ -99,7 +113,7 @@ export function meteoraEnrichment(p: MeteoraPool, flavor: Flavor = DLMM): PoolEn
       binStep: c.bin_step,
       feeInfo: { feeRatePct: base, feeModel: 'dynamic', variableFee: 'dynamic', baseFeePct: base, maxFeePct: num(c.max_fee_pct), protocolFeePct: num(c.protocol_fee_pct) },
       // Changes with every swap, so it is kept out of fee_info (whose changes trigger a rewrite).
-      metadata: { name: p.name ?? null, dynamicFeePct: num(p.dynamic_fee_pct) },
+      metadata: { name: p.name ?? null, dynamicFeePct: num(p.dynamic_fee_pct), lpFeeShare: observedLpShare(p) },
     };
   }
   // DAMM v2: a dynamic-fee component or an active fee scheduler makes the rate variable.
@@ -116,7 +130,8 @@ export function meteoraEnrichment(p: MeteoraPool, flavor: Flavor = DLMM): PoolEn
       protocolFeePct: num(c.protocol_fee_pct),
       concentrated: c.concentrated_liquidity ?? null,
     },
-    metadata: { name: p.name ?? null },
+    // Kept out of fee_info: it moves with every refresh (fee_info changes trigger a D1 rewrite).
+    metadata: { name: p.name ?? null, lpFeeShare: observedLpShare(p) },
   };
 }
 

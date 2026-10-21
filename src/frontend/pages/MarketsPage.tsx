@@ -170,6 +170,7 @@ export function MarketsPage() {
         direction={direction}
         onSort={onSort}
         loading={assets.loading}
+        lpReady={data?.lpReady ?? true}
         expanded={qs.get('open')}
         onToggle={(mint) => setQs({ open: mint })}
       />

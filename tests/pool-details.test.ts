@@ -278,6 +278,7 @@ const basePool: PoolView = {
   warming: [],
   unverified: [],
   feeModel: { kind: 'fixed', ratePct: 0.25 },
+  lp: null,
   priceUsd: 530,
   liquidityUsd: 40_000,
   poolCreatedAt: Date.now() - 86_400_000,
@@ -292,7 +293,7 @@ describe('pool table and labels', () => {
     const html = (tf: '5m' | '1h' | '24h', p: PoolView = { ...basePool, liveAt: now - 43_000 }) => renderToStaticMarkup(createElement(PoolTable, { pools: [p], timeframe: tf, now }));
     const h24 = html('24h');
     const headers = [...h24.matchAll(/<th[^>]*>([^<]+)<\/th>/g)].map((m) => m[1]);
-    expect(headers).toEqual(['DEX', 'Pair', 'Volume', 'Fees', 'Liquidity', 'Created', 'Updated', 'DEX info', 'Pool', 'Links']);
+    expect(headers).toEqual(['DEX', 'Pair', 'Volume', 'Fees', 'Liquidity', 'LP Score', 'Created', 'Updated', 'DEX info', 'Pool', 'Links']);
     expect(h24).not.toContain('First seen');
     expect(h24).toContain('$50'); // reported
     expect(html('5m')).toContain('≈&lt;$1'); // fixed-fee estimate, labelled

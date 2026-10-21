@@ -37,6 +37,7 @@ const poolSchema = z.object({
   tvlUsdc: numeric,
   stats: z.record(z.string(), z.object({ volume: numeric, fees: numeric }).partial().nullish()).nullish(),
   adaptiveFeeEnabled: z.boolean().nullish(),
+  protocolFeeRate: z.number().nullish(),
   hasWarning: z.boolean().nullish(),
 });
 const listSchema = z.object({ data: z.array(z.unknown()) });
@@ -92,6 +93,8 @@ export function normalizeOrcaPool(raw: unknown, capturedAt: number): NormalizedP
         feeModel: fixed ? 'fixed' : adaptive ? 'dynamic' : null,
         variableFee: adaptive ? 'adaptive' : null,
         tickSpacing: poolType === 'Splash' ? null : num(p.tickSpacing),
+        // Share of the fee kept by LPs: the protocol takes protocolFeeRate / 10 000 of it (Traded.lp_fee / protocol_fee).
+        lpFeeShare: typeof p.protocolFeeRate === 'number' && p.protocolFeeRate >= 0 && p.protocolFeeRate < 10_000 ? 1 - p.protocolFeeRate / 10_000 : null,
       },
       metadata: { hasWarning: p.hasWarning ?? null },
     },

@@ -1,0 +1,142 @@
+/**
+ * LP Opportunity Score: how attractive a pool is to an LP right now, relative to
+ * every other scoreable eligible pool Solume sees for the selected timeframe.
+ *
+ *   lpFeeYield    = LP fees (timeframe) / liquidity       (dominant: 65 %)
+ *   turnoverRatio = volume (timeframe)  / liquidity       (25 %)
+ *   volume        = volume (timeframe), absolute          (10 %, so microscopic
+ *                   pools with one trade cannot dominate on ratios alone)
+ *
+ * Each metric is turned into a 0–100 mid-rank percentile across the whole
+ * scoreable universe (never a page, filter or one asset), then weighted. It is
+ * a relative ranking, not a profitability estimate or probability.
+ */
+
+export type LpFeeSource = 'onchain' | 'native' | 'estimate';
+
+export interface LpInput {
+  address: string;
+  assetMint: string;
+  dexId: string;
+  /** Timeframe volume (USD), live; null = unavailable. */
+  volumeUsd: number | null;
+  /** Timeframe fees attributable to LPs (USD), with their source; null = unavailable. */
+  lpFees: { usd: number; source: LpFeeSource; estimated: boolean } | null;
+  /** Current total pool liquidity / TVL (USD), live. */
+  liquidityUsd: number | null;
+}
+
+export interface LpScore {
+  score: number;
+  /** ≈: the fee input is estimated (fixed-fee volume × rate), not measured. */
+  estimated: boolean;
+  feeSource: LpFeeSource;
+  /** LP fees / liquidity for the timeframe (fraction, not annualised). */
+  feeYield: number;
+  /** Volume / liquidity for the timeframe. */
+  turnover: number;
+  volumeUsd: number;
+  lpFeesUsd: number;
+  liquidityUsd: number;
+  percentiles: { feeYield: number; turnover: number; volume: number };
+  /** Number of scoreable pools ranked for this timeframe. */
+  universe: number;
+  /** Liquidity below THIN_LIQUIDITY_USD: little capital can be deployed (outside the score). */
+  thin: boolean;
+}
+
+export const LP_WEIGHTS = { feeYield: 0.65, turnover: 0.25, volume: 0.1 } as const;
+
+/**
+ * "Thin liquidity" warning, kept outside the score. Derived from Solume's active eligible
+ * pools of live sources (D1, 2026-10-21; 915 with 24h volume, 687 of them ≥ $100): among
+ * scoreable pools the quartiles are $0.9k / $5.7k / $49k, and the 36 % below $2k carry
+ * only 0.63 % of 24h volume (below $5k: 48 % of pools, 0.93 %).
+ */
+export const THIN_LIQUIDITY_USD = 2_000;
+
+/**
+ * Below this, liquidity is dust or has been withdrawn: Solume's existing abandoned-pool
+ * threshold (MIN_DISCOVERY_LIQUIDITY_USD). Fee yield and turnover against it measure the
+ * withdrawal, not efficiency (2026-10-21, D1: 228 of 915 active pools, 0.44 % of 24h volume;
+ * the 51 under $1 still show $0.3M of 24h volume traded before the liquidity left).
+ */
+export const MIN_SCORE_LIQUIDITY_USD = 100;
+
+/** A pool is scoreable only with all three inputs valid and at least MIN_SCORE_LIQUIDITY_USD of liquidity. */
+export function isScoreable(p: LpInput): boolean {
+  return (
+    p.volumeUsd !== null &&
+    Number.isFinite(p.volumeUsd) &&
+    p.volumeUsd >= 0 &&
+    p.lpFees !== null &&
+    Number.isFinite(p.lpFees.usd) &&
+    p.lpFees.usd >= 0 &&
+    p.liquidityUsd !== null &&
+    Number.isFinite(p.liquidityUsd) &&
+    p.liquidityUsd >= MIN_SCORE_LIQUIDITY_USD
+  );
+}
+
+/** Mid-rank percentile (0–100) of each value within the list (ties share the average rank). */
+function percentiles(values: number[]): number[] {
+  const n = values.length;
+  if (n === 1) return [50];
+  const order = values.map((v, i) => [v, i] as const).sort((a, b) => a[0] - b[0]);
+  const out = new Array<number>(n);
+  for (let i = 0; i < n; ) {
+    let j = i;
+    while (j + 1 < n && order[j + 1]![0] === order[i]![0]) j++;
+    const p = (((i + j) / 2) / (n - 1)) * 100;
+    for (let k = i; k <= j; k++) out[order[k]![1]] = p;
+    i = j + 1;
+  }
+  return out;
+}
+
+/**
+ * Score every scoreable pool of the universe (one timeframe). Unscoreable pools get no entry.
+ *
+ * Percentiles rank the pools that traded in the timeframe (volume > 0). A
+ * scoreable pool with no volume has no fees and no turnover, so it is below
+ * every active pool on all three metrics: score 0. Idle pools are not counted
+ * in the ranking — otherwise every active pool would gain percentile points
+ * just for beating them (in quiet 5m windows most pools are idle).
+ */
+export function scoreUniverse(inputs: readonly LpInput[]): Map<string, LpScore> {
+  const scoreable = inputs.filter(isScoreable);
+  const active = scoreable.filter((p) => p.volumeUsd! > 0);
+  const feeYield = active.map((p) => p.lpFees!.usd / p.liquidityUsd!);
+  const turnover = active.map((p) => p.volumeUsd! / p.liquidityUsd!);
+  const volume = active.map((p) => p.volumeUsd!);
+  const [pf, pt, pv] = [percentiles(feeYield), percentiles(turnover), percentiles(volume)];
+  const out = new Map<string, LpScore>();
+  const entry = (p: LpInput, f: number, t: number, v: number, yieldV: number, turnoverV: number): LpScore => ({
+    score: Math.round(LP_WEIGHTS.feeYield * f + LP_WEIGHTS.turnover * t + LP_WEIGHTS.volume * v),
+    estimated: p.lpFees!.estimated,
+    feeSource: p.lpFees!.source,
+    feeYield: yieldV,
+    turnover: turnoverV,
+    volumeUsd: p.volumeUsd!,
+    lpFeesUsd: p.lpFees!.usd,
+    liquidityUsd: p.liquidityUsd!,
+    percentiles: { feeYield: Math.round(f), turnover: Math.round(t), volume: Math.round(v) },
+    universe: active.length,
+    thin: p.liquidityUsd! < THIN_LIQUIDITY_USD,
+  });
+  active.forEach((p, i) => out.set(p.address, entry(p, pf[i]!, pt[i]!, pv[i]!, feeYield[i]!, turnover[i]!)));
+  for (const p of scoreable) if (p.volumeUsd === 0) out.set(p.address, entry(p, 0, 0, 0, p.lpFees!.usd / p.liquidityUsd!, 0));
+  return out;
+}
+
+/** Highest-scoring pool per asset (ties: higher volume). */
+export function bestByAsset(inputs: readonly LpInput[], scores: Map<string, LpScore>): Map<string, { address: string; dexId: string; score: LpScore }> {
+  const best = new Map<string, { address: string; dexId: string; score: LpScore }>();
+  for (const p of inputs) {
+    const s = scores.get(p.address);
+    if (!s) continue;
+    const b = best.get(p.assetMint);
+    if (!b || s.score > b.score.score || (s.score === b.score.score && s.volumeUsd > b.score.volumeUsd)) best.set(p.assetMint, { address: p.address, dexId: p.dexId, score: s });
+  }
+  return best;
+}

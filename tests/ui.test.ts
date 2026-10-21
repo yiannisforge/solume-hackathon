@@ -44,6 +44,7 @@ const asset = (overrides: Partial<AssetListItem> = {}): AssetListItem => ({
   split: split(),
   sparkline: [],
   transferFee: { tokenProgram: 'token-2022', hasTransferFee: false, currentBps: 0, maxFee: null, pendingBps: null, pendingEpoch: null, mutable: false, extensions: [], checkedAt: Date.now() },
+  bestLp: null,
   isNew: false,
   hasNewPool: false,
   ...overrides,

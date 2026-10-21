@@ -95,7 +95,7 @@ export function createApp(opts: AppOptions = {}) {
     labels.set('heuristic:pool-screen', 'Market-activity heuristics');
     const body: AssetDetailResponse = {
       asset: {
-        ...(await assetItemLive(liveFor(c.env), row, tf, config)),
+        ...(await assetItemLive(c.env.DB, liveFor(c.env), row, tf, config)),
         isin: row.isin,
         verificationSource: row.verification_source,
         verifiedAt: row.verified_at,

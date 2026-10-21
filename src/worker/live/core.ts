@@ -7,7 +7,11 @@
  *   1. expanded assets — pools refreshed immediately on request (Meteora
  *      first) and every ~15 s while open;
  *   2. the visible Markets page — headline every ~20 s, pools every ~25 s;
- *   3. nothing else: interest expires ~45 s after the last request.
+ *   3. the LP score universe — while anyone uses Solume (and 10 minutes after),
+ *      every displayable eligible pool of a live source is refreshed every ~40 s
+ *      in the background (3 assets at a time), so LP Opportunity Scores rank against
+ *      all scoreable pools, not just what is on screen;
+ *   4. nothing else: interest expires ~45 s after the last request.
  * Background assets are left to the cron jobs (D1), whose values are never
  * displayed as current.
  *
@@ -16,6 +20,8 @@
  * on screen); Raydium v3 and Orca (batched by pool address).
  */
 import { LIVE_MAX_AGE_MS, type Timeframe } from '../../shared/domain';
+import { USDC_MINT, WSOL_MINT, dexFamily } from '../../shared/eligibility';
+import { bestByAsset, scoreUniverse, type LpInput, type LpScore } from '../../shared/lp-score';
 import type { FeeValue } from '../../shared/pools';
 import type { HttpClient } from '../lib/http';
 import type { Logger } from '../lib/log';
@@ -41,6 +47,13 @@ export const LIVE_TIMING = {
   waitTimeoutMs: 6_000,
   /** A visible page with no live pool values yet waits this long for the first refresh. */
   coldStartWaitMs: 2_500,
+  /** LP score universe: background pool refresh cadence (values stay ≤ 60 s). */
+  universeRefreshAfterMs: 40_000,
+  /** The universe keeps refreshing this long after the last request. */
+  universeTtlMs: 10 * 60_000,
+  universeConcurrency: 3,
+  /** LP scores are served once this share of the universe's pools is live (for the timeframe). */
+  universeReadyShare: 0.9,
 } as const;
 
 export interface LivePoolRef {
@@ -68,6 +81,8 @@ export interface LiveRequest {
 
 export interface LivePool {
   address: string;
+  /** Solume DEX id (e.g. meteora, raydium-clmm, orca). */
+  dexId: string;
   source: string;
   /** When the source call that produced this snapshot started. */
   at: number;
@@ -104,6 +119,12 @@ export interface LiveResponse {
   pools: Record<string, LivePool>;
   /** Eligible pools a source listed that the request did not (to store as structure). */
   discovered: NormalizedPool[];
+  /** LP Opportunity Score of the requested pools, ranked against every scoreable live pool (request.tf). */
+  lp: Record<string, LpScore>;
+  /** Best LP score per asset across the same universe (for the Markets BEST LP column and sort). */
+  bestLp: Record<string, { address: string; dexId: string; score: LpScore }>;
+  /** The universe is live enough to rank (otherwise lp / bestLp are empty: scores warming up). */
+  lpReady: boolean;
 }
 
 export interface LiveDeps {
@@ -113,6 +134,8 @@ export interface LiveDeps {
   jupiter: TokenMarketProvider;
   /** On-chain short-window values for a pool (Raydium / Orca), when that layer is authoritative. */
   windows?: (address: string, now: number) => OnchainWindowView | null;
+  /** Tests: tick() waits for the background universe pass. */
+  awaitBackground?: boolean;
 }
 
 interface Source {
@@ -169,6 +192,8 @@ interface AssetInterest {
   until: number;
   expanded: boolean;
   tfs: Map<Timeframe, number>;
+  /** LP score universe only (nobody is looking at this asset): slower cadence, no collector priority. */
+  background?: boolean;
 }
 
 /** Spacing between calls to one provider (Jupiter keyless ≈ 0.5 req/s per IP). */
@@ -199,6 +224,14 @@ export class LiveMarketCore {
   private readonly inflight = new Map<string, Promise<void>>();
   private readonly tokenInflight = new Map<string, Promise<void>>();
   private discovered = new Map<string, NormalizedPool>();
+  /** LP score universe: every displayable eligible pool of a live source, per asset (from D1). */
+  private universe: LiveAssetRequest[] | null = null;
+  private universeUntil = 0;
+  /** Timeframes the universe must cover: until, and since when (older Meteora snapshots lack that window). */
+  private readonly universeTfs = new Map<Timeframe, { until: number; since: number }>();
+  private universeRunning = false;
+  /** Last background pass: assets refreshed and how long it took (diagnostics). */
+  private universePass = { assets: 0, ms: 0, at: 0 };
 
   constructor(private readonly deps: LiveDeps) {}
 
@@ -206,10 +239,13 @@ export class LiveMarketCore {
   async request(req: LiveRequest): Promise<LiveResponse> {
     const now = this.deps.now();
     const until = now + LIVE_TIMING.interestTtlMs;
+    this.universeUntil = now + LIVE_TIMING.universeTtlMs;
+    const utf = this.universeTfs.get(req.tf);
+    this.universeTfs.set(req.tf, { until: now + LIVE_TIMING.universeTtlMs, since: utf && utf.until > now ? utf.since : now });
     for (const m of req.tokens) this.tokenInterest.set(m, until);
     for (const a of req.assets) {
       const prev = this.assetInterest.get(a.mint);
-      const tfs = prev?.tfs ?? new Map<Timeframe, number>();
+      const tfs = prev && !prev.background ? prev.tfs : new Map<Timeframe, number>();
       tfs.set(req.tf, until);
       this.assetInterest.set(a.mint, { pools: a.pools, until, expanded: req.mode === 'expanded' || ((prev?.expanded ?? false) && (prev?.until ?? 0) > now), tfs });
     }
@@ -237,24 +273,69 @@ export class LiveMarketCore {
     const now = this.deps.now();
     for (const [m, until] of this.tokenInterest) if (until <= now) this.tokenInterest.delete(m);
     for (const [m, a] of this.assetInterest) if (a.until <= now) this.assetInterest.delete(m);
+    for (const [tf, u] of this.universeTfs) if (u.until <= now) this.universeTfs.delete(tf);
+    this.syncUniverse(now);
     if (this.tokenInterest.size === 0 && this.assetInterest.size === 0) return null;
 
     const dueTokens = [...this.tokenInterest.keys()].filter((m) => (this.tokens.get(m)?.at ?? 0) <= now - LIVE_TIMING.tokenRefreshAfterMs);
     const jobs: Promise<unknown>[] = [];
     if (dueTokens.length > 0) jobs.push(this.refreshTokens(dueTokens));
-    // Expanded assets first, then the visible page.
-    const assets = [...this.assetInterest.entries()].sort((a, b) => Number(b[1].expanded) - Number(a[1].expanded));
+    // Expanded assets first, then the visible page; the universe in the background (not awaited).
+    const assets = [...this.assetInterest.entries()].filter(([, a]) => !a.background).sort((a, b) => Number(b[1].expanded) - Number(a[1].expanded));
     for (const [mint, a] of assets) {
       jobs.push(this.refreshAsset(mint, a.expanded ? LIVE_TIMING.expandedPoolRefreshAfterMs : LIVE_TIMING.visiblePoolRefreshAfterMs, false));
     }
+    const universePass = this.refreshUniverse();
     await Promise.allSettled(jobs);
+    if (this.deps.awaitBackground) await universePass;
     return 5_000;
   }
 
-  /** Assets currently looked at, split by kind (on-chain observation priority). */
+  /** The LP score universe (all displayable eligible pools of live sources, per asset), reloaded from D1 by the caller. */
+  setUniverse(assets: LiveAssetRequest[]) {
+    this.universe = assets;
+    this.lpCache.clear();
+  }
+
+  hasUniverse(): boolean {
+    return this.universe !== null;
+  }
+
+  /** Is the universe wanted (someone used Solume within universeTtlMs)? */
+  universeActive(now = this.deps.now()): boolean {
+    return this.universeUntil > now;
+  }
+
+  /** Background interest for universe assets nobody is looking at. */
+  private syncUniverse(now: number) {
+    if (!this.universe || !this.universeActive(now)) return;
+    const tfs = new Map([...this.universeTfs].map(([tf, u]) => [tf, u.until] as const));
+    for (const a of this.universe) {
+      const cur = this.assetInterest.get(a.mint);
+      if (cur && !cur.background) continue;
+      this.assetInterest.set(a.mint, { pools: a.pools, until: this.universeUntil, expanded: false, tfs, background: true });
+    }
+  }
+
+  /** One background pass over the universe assets that are due, a few at a time. */
+  private async refreshUniverse(): Promise<void> {
+    if (this.universeRunning) return;
+    const due = [...this.assetInterest.entries()].filter(([, a]) => a.background).map(([m]) => m);
+    if (due.length === 0) return;
+    this.universeRunning = true;
+    const t0 = this.deps.now();
+    try {
+      await mapWithConcurrency(due, LIVE_TIMING.universeConcurrency, (m) => this.refreshAsset(m, LIVE_TIMING.universeRefreshAfterMs, false));
+    } finally {
+      this.universeRunning = false;
+      this.universePass = { assets: due.length, ms: this.deps.now() - t0, at: t0 };
+    }
+  }
+
+  /** Assets currently looked at, split by kind (on-chain observation priority; the background universe is not interest). */
   interest(): { expanded: string[]; visible: string[] } {
     const now = this.deps.now();
-    const live = [...this.assetInterest.entries()].filter(([, a]) => a.until > now);
+    const live = [...this.assetInterest.entries()].filter(([, a]) => a.until > now && !a.background);
     return { expanded: live.filter(([, a]) => a.expanded).map(([m]) => m), visible: live.filter(([, a]) => !a.expanded).map(([m]) => m) };
   }
 
@@ -345,7 +426,7 @@ export class LiveMarketCore {
     if (tfs.length === 0) return false;
     return refs.some((r) => {
       const p = this.pools.get(r.address);
-      return p !== undefined && !p.missing && tfs.some((tf) => p.volume[tf] === null);
+      return p !== undefined && !p.missing && (!interest.background || candlesScoreable(p.enrichment)) && tfs.some((tf) => p.volume[tf] === null);
     });
   }
 
@@ -356,6 +437,8 @@ export class LiveMarketCore {
       const known = new Set(refs.map((r) => r.address));
       const tfs = new Set([...interest.tfs.entries()].filter(([, until]) => until > at).map(([tf]) => tf));
       const needCandles = listed.filter((p) => {
+        // Background universe: candles only where they can make a score (fixed-fee pools; DLMM fees are dynamic).
+        if (interest.background && !candlesScoreable(p.enrichment)) return false;
         const v = p.market?.volume;
         return (tfs.has('5m') && (v?.['1h'] ?? 0) > 0) || (tfs.has('6h') && (v?.['24h'] ?? 0) > 0);
       });
@@ -409,9 +492,11 @@ export class LiveMarketCore {
   }
 
   private store(p: NormalizedPool, at: number, missingWindows: Timeframe[]) {
+    this.lpCache.clear();
     const m = p.market;
     this.pools.set(p.address, {
       address: p.address,
+      dexId: p.dexId,
       source: p.source,
       at,
       missing: false,
@@ -428,8 +513,10 @@ export class LiveMarketCore {
   }
 
   private storeMissing(r: LivePoolRef, source: string, at: number) {
+    this.lpCache.clear();
     this.pools.set(r.address, {
       address: r.address,
+      dexId: r.dexId,
       source,
       at,
       missing: true,
@@ -474,7 +561,14 @@ export class LiveMarketCore {
       const s = this.pools.get(p.address);
       if (s && now - s.at <= LIVE_MAX_AGE_MS) pools[p.address] = s;
     }
-    return { now, tokens, pools, discovered };
+    // LP scores: ranked against the whole live universe for the timeframe (not this request's subset).
+    const universe = this.lpUniverse(req.tf, now);
+    const lp: Record<string, LpScore> = {};
+    for (const a of Object.keys(pools)) {
+      const sc = universe.scores.get(a);
+      if (sc) lp[a] = sc;
+    }
+    return { now, tokens, pools, discovered, lp, bestLp: universe.best, lpReady: universe.ready };
   }
 
   /**
@@ -501,18 +595,131 @@ export class LiveMarketCore {
     return { ...s, volume, fees, windowStatus };
   }
 
+  private lpCache = new Map<Timeframe, LpUniverse>();
+
+  /**
+   * Every live (≤ 60 s), displayable eligible pool with valid inputs for the
+   * timeframe, scored together — whatever page, filter or asset is on screen.
+   * Served only once the universe is live enough (≥ 90 % of its pools, with the
+   * timeframe's window); otherwise no score at all, never a partial ranking.
+   * Cached for 1 s (and dropped whenever a pool snapshot changes) so concurrent requests see one ranking.
+   */
+  lpUniverse(tf: Timeframe, now = this.deps.now()): LpUniverse {
+    const hit = this.lpCache.get(tf);
+    if (hit && now - hit.at < 1_000) return hit;
+    const coverage = this.universeCoverage(tf, now);
+    const ready = coverage >= LIVE_TIMING.universeReadyShare;
+    const inputs: LpInput[] = [];
+    if (ready) {
+      for (const p of this.pools.values()) {
+        if (p.missing || now - p.at > LIVE_MAX_AGE_MS) continue;
+        // Same rule as the pool list: dust with no volume is not displayed, so not ranked.
+        if ((p.liquidityUsd ?? 0) < 100 && !((p.volume['24h'] ?? 0) > 0) && !((p.volume[tf] ?? 0) > 0)) continue;
+        const input = lpInputFor(this.withWindows(p, now), tf);
+        if (input) inputs.push(input);
+      }
+    }
+    const scores = scoreUniverse(inputs);
+    const best = Object.fromEntries(bestByAsset(inputs, scores));
+    const entry: LpUniverse = { at: now, ready, coverage, scores, best };
+    this.lpCache.set(tf, entry);
+    return entry;
+  }
+
+  /** Share of the universe's pools answered (live, or confirmed gone) within 60 s, with the timeframe's window. */
+  private universeCoverage(tf: Timeframe, now: number): number {
+    if (!this.universe) return 0;
+    const since = this.universeTfs.get(tf)?.since ?? now;
+    let total = 0;
+    let ok = 0;
+    for (const a of this.universe) {
+      for (const r of a.pools) {
+        total++;
+        const p = this.pools.get(r.address);
+        if (!p || now - p.at > LIVE_MAX_AGE_MS) continue;
+        // Meteora 5m / 6h come from candles fetched only while that timeframe is wanted.
+        if ((tf === '5m' || tf === '6h') && dexFamily(p.dexId) === 'meteora' && !p.missing && p.at < since) continue;
+        ok++;
+      }
+    }
+    return total === 0 ? 1 : ok / total;
+  }
+
   /** Counters for /api/status. */
   stats() {
     return {
       tokens: this.tokens.size,
       pools: this.pools.size,
       interestedTokens: this.tokenInterest.size,
-      interestedAssets: this.assetInterest.size,
+      interestedAssets: [...this.assetInterest.values()].filter((a) => !a.background).length,
+      universe: {
+        assets: this.universe?.length ?? null,
+        pools: this.universe?.reduce((n, a) => n + a.pools.length, 0) ?? null,
+        active: this.universeActive(),
+        background: [...this.assetInterest.values()].filter((a) => a.background).length,
+        lastPass: this.universePass,
+        coveragePct: Object.fromEntries([...this.universeTfs.keys()].map((tf) => [tf, Math.round(this.universeCoverage(tf, this.deps.now()) * 1000) / 10])),
+      },
       inflight: this.inflight.size + this.tokenInflight.size,
     };
   }
 }
 
+interface LpUniverse {
+  at: number;
+  ready: boolean;
+  coverage: number;
+  scores: Map<string, LpScore>;
+  best: Record<string, { address: string; dexId: string; score: LpScore }>;
+}
+
+/** Candle windows can make an LP score only for fixed-fee pools (dynamic fees are never estimated). */
+function candlesScoreable(e: PoolEnrichment | null | undefined): boolean {
+  return e?.feeInfo?.feeModel === 'fixed';
+}
+
 function withTimeout<T>(p: Promise<T>, ms: number): Promise<T | undefined> {
   return Promise.race([p, new Promise<undefined>((r) => setTimeout(() => r(undefined), ms))]);
+}
+
+const QUOTES = new Set([USDC_MINT, WSOL_MINT]);
+const numOr = (v: unknown): number | null => (typeof v === 'number' && Number.isFinite(v) ? v : null);
+
+/**
+ * LP Opportunity Score inputs for one live pool and timeframe, using the best
+ * available LP fee figure:
+ *   1. Raydium / Orca 5m·1h·6h measured on-chain (complete, verified window): total
+ *      swap fees × the pool's LP share (Raydium: 1 − (protocol + fund) / 1e6 of the
+ *      trade fee; Orca: 1 − protocolFeeRate / 10 000). A tracked window that is
+ *      not complete gives no fee — never an estimate.
+ *   2. Native DEX figure: Meteora `fees` are already LP-only (protocol fees are
+ *      reported separately); Raydium `day.volumeFee` / Orca `stats.fees` are totals × LP share.
+ *   3. Fixed-fee estimate: volume × fixed rate × LP share (≈). Dynamic / adaptive fees: none.
+ * Liquidity is the pool's total current liquidity (TVL) for every DEX.
+ */
+export function lpInputFor(p: LivePool, tf: Timeframe): LpInput | null {
+  const assetMint = QUOTES.has(p.baseMint) ? p.quoteMint : p.baseMint;
+  const family = dexFamily(p.dexId);
+  const volume = p.volume[tf];
+  const fee = p.fees?.[tf] ?? null;
+  const info = p.enrichment?.feeInfo ?? {};
+  const meta = p.enrichment?.metadata ?? {};
+  let lpFees: LpInput['lpFees'] = null;
+  const estimate = (share: number | null): LpInput['lpFees'] => {
+    const rate = numOr(info.feeRatePct);
+    if (info.feeModel !== 'fixed' || rate === null || volume === null || share === null) return null;
+    return { usd: ((volume * rate) / 100) * share, source: 'estimate', estimated: true };
+  };
+  if (family === 'raydium' || family === 'orca') {
+    const share = numOr(info.lpFeeShare);
+    const status = p.windowStatus?.[tf];
+    if (status !== undefined) {
+      if (status === 'complete' && fee && share !== null) lpFees = { usd: fee.usd * share, source: 'onchain', estimated: fee.estimated };
+    } else if (fee && !fee.estimated) lpFees = share !== null ? { usd: fee.usd * share, source: 'native', estimated: false } : null;
+    else lpFees = estimate(share);
+  } else if (family === 'meteora') {
+    if (fee && !fee.estimated) lpFees = { usd: fee.usd, source: 'native', estimated: false };
+    else lpFees = estimate(numOr(meta.lpFeeShare));
+  }
+  return { address: p.address, assetMint, dexId: p.dexId, volumeUsd: volume, lpFees, liquidityUsd: p.liquidityUsd };
 }

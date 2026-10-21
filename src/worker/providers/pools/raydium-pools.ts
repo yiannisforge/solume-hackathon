@@ -33,6 +33,12 @@ const PROGRAMS: Record<string, { id: string; name: string; poolType: string }> =
 };
 const RAYDIUM_DEX_IDS = new Set(Object.values(PROGRAMS).map((p) => p.id));
 
+function lpFeeShare(protocol: number | null | undefined, fund: number | null | undefined, creatorFees: boolean): number | null {
+  if (creatorFees || typeof protocol !== 'number' || typeof fund !== 'number') return null;
+  const share = 1 - (protocol + fund) / 1_000_000;
+  return share > 0 && share <= 1 ? share : null;
+}
+
 const mintSchema = z.object({ address: z.string(), symbol: z.string().nullish(), name: z.string().nullish() });
 const poolSchema = z.object({
   id: z.string(),
@@ -47,7 +53,9 @@ const poolSchema = z.object({
   day: z.object({ volume: z.number().nullish(), volumeFee: z.number().nullish() }).nullish(),
   hasDynamicFee: z.boolean().nullish(),
   launchMigratePool: z.boolean().nullish(),
-  config: z.object({ tickSpacing: z.number().nullish(), tradeFeeRate: z.number().nullish() }).nullish(),
+  config: z
+    .object({ tickSpacing: z.number().nullish(), tradeFeeRate: z.number().nullish(), protocolFeeRate: z.number().nullish(), fundFeeRate: z.number().nullish() })
+    .nullish(),
 });
 
 export function normalizeRaydiumPool(raw: unknown, capturedAt: number): NormalizedPool | null {
@@ -95,6 +103,9 @@ export function normalizeRaydiumPool(raw: unknown, capturedAt: number): Normaliz
         feeModel: fixed ? 'fixed' : p.hasDynamicFee ? 'dynamic' : null,
         variableFee: p.hasDynamicFee ? 'dynamic' : null,
         tickSpacing,
+        // Share of the trade fee kept by LPs: protocol and fund fees are fractions (per 1e6) of it
+        // (Raydium `spilt_fees`). LaunchLab-migrated CPMM pools also pay a creator fee: no LP share given.
+        lpFeeShare: lpFeeShare(p.config?.protocolFeeRate, p.config?.fundFeeRate, p.launchMigratePool === true),
       },
       metadata: { programId: p.programId, type: p.type ?? null },
     },

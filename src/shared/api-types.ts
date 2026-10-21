@@ -9,6 +9,7 @@
  * fee, creation time) has no such limit.
  */
 import type { AssetStatus, AssetType, CandidateStatus, SourceHealth, Timeframe } from './domain';
+import type { LpScore } from './lp-score';
 import type { VolumeSplit } from './markets';
 import type { FeeModel, FeeValue } from './pools';
 
@@ -37,6 +38,15 @@ export interface DexPresence {
   dexId: string;
   dexName: string;
   poolCount: number;
+}
+
+/** Highest LP Opportunity Score among an asset's eligible pools (selected timeframe). */
+export interface BestLpView {
+  address: string;
+  dexName: string;
+  /** "TTWO/USDC". */
+  pair: string | null;
+  lp: LpScore;
 }
 
 /** Where the asset's live eligible pool volume trades, for the selected timeframe. */
@@ -71,6 +81,8 @@ export interface AssetListItem {
   split: VolumeSplitView | null;
   sparkline: SparkPoint[];
   transferFee: TransferFeeView | null;
+  /** Best LP Opportunity Score of the asset's pools for the timeframe; null = no pool can be scored now. */
+  bestLp: BestLpView | null;
   isNew: boolean;
   hasNewPool: boolean;
 }
@@ -86,6 +98,8 @@ export interface AssetListResponse {
   totalVolume: number;
   /** Matching assets whose headline is live. */
   liveCount: number;
+  /** LP scores are ranked (false while the scoring universe is warming up: every score is —). */
+  lpReady: boolean;
 }
 
 export interface PoolEnrichmentView {
@@ -127,6 +141,8 @@ export interface PoolView {
   /** On-chain timeframes observed in full but not currently verified against the chain (shown as —). */
   unverified: Timeframe[];
   feeModel: FeeModel | null;
+  /** LP Opportunity Score for the timeframe (relative to every scoreable eligible pool); null = not scoreable now. */
+  lp: LpScore | null;
   priceUsd: number | null;
   liquidityUsd: number | null;
   /** On-chain creation time (structural). */
@@ -177,6 +193,8 @@ export interface AssetPoolsResponse {
   /** Meteora selection by selected-timeframe volume (addresses into `pools`). */
   meteora: { usdc: string | null; sol: string | null; others: string[] };
   split: VolumeSplitView;
+  /** LP scores are ranked (false while the scoring universe is warming up). */
+  lpReady: boolean;
 }
 
 export interface CandidateView {

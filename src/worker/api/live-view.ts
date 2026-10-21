@@ -9,7 +9,7 @@
  * figure. Structural data (pool identity, DEX, type, bin/tick, configured fee,
  * creation time) comes from D1 and is never erased by a missing live value.
  */
-import type { AssetListItem, AssetListResponse, AssetPoolsResponse, PoolEnrichmentView, PoolView, VolumeSplitView } from '../../shared/api-types';
+import type { AssetListItem, AssetListResponse, AssetPoolsResponse, BestLpView, PoolEnrichmentView, PoolView, VolumeSplitView } from '../../shared/api-types';
 import { LIVE_MAX_AGE_MS, TIMEFRAMES, type Timeframe } from '../../shared/domain';
 import { dexDisplayName, dexFamily, dexFamilyName, displayPair, isEligiblePool } from '../../shared/eligibility';
 import { computeVolumeSplit, selectMeteoraPools, type SplitPoolInput } from '../../shared/markets';
@@ -103,7 +103,7 @@ function isDisplayable(r: PoolWithStateRow, live: LivePool | undefined, tf: Time
   return isLiveMarket(rowToPoolWithState(r));
 }
 
-function poolView(r: PoolWithStateRow, mint: string, symbol: string, liveRaw: LivePool | undefined, newPools: Set<string>, now: number): PoolView {
+function poolView(r: PoolWithStateRow, mint: string, symbol: string, liveRaw: LivePool | undefined, newPools: Set<string>, now: number, lp: LiveResponse['lp']): PoolView {
   const live = liveRaw && isLive(liveRaw.at, now) && !liveRaw.missing ? liveRaw : undefined;
   const { view: enrichment, model } = enrichmentFor(r, liveRaw);
   const volumes = Object.fromEntries(TIMEFRAMES.map((t) => [t, live ? live.volume[t] : null])) as Record<Timeframe, number | null>;
@@ -128,6 +128,7 @@ function poolView(r: PoolWithStateRow, mint: string, symbol: string, liveRaw: Li
     warming: live ? TIMEFRAMES.filter((t) => live.windowStatus?.[t] === 'warming') : [],
     unverified: live ? TIMEFRAMES.filter((t) => live.windowStatus?.[t] === 'unverified') : [],
     feeModel: model,
+    lp: live ? (lp[r.address] ?? null) : null,
     priceUsd: live ? (assetIsLiveBase ? live.basePriceUsd : live.quotePriceUsd) : null,
     liquidityUsd: live?.liquidityUsd ?? null,
     poolCreatedAt: r.pool_created_at,
@@ -217,6 +218,8 @@ function rankValue(r: AssetWithRanking, live: LiveResponse, q: AssetListQuery): 
       return r.name.toLowerCase();
     case 'first_seen':
       return r.first_seen;
+    case 'best_lp':
+      return live.lpReady ? (live.bestLp[r.mint]?.score.score ?? null) : null;
   }
 }
 
@@ -228,7 +231,28 @@ function compareRanked(a: number | string | null, b: number | string | null, dir
   return dir === 'asc' ? c : -c;
 }
 
-function assetItem(r: AssetWithRanking, tf: Timeframe, live: LiveResponse, split: VolumeSplitView | null, config: AppConfig, now: number): AssetListItem {
+/** The asset's best-scoring pool, labelled "Meteora · TTWO/USDC" from its stored row. */
+function bestLpFor(r: AssetWithRanking, live: LiveResponse, rows: PoolWithStateRow[] | undefined): BestLpView | null {
+  const best = live.lpReady ? live.bestLp[r.mint] : undefined;
+  if (!best) return null;
+  const row = rows?.find((p) => p.address === best.address);
+  return {
+    address: best.address,
+    dexName: dexFamilyName(dexFamily(best.dexId)),
+    pair: row ? displayPair({ baseMint: row.base_mint, quoteMint: row.quote_mint, baseSymbol: row.base_symbol, quoteSymbol: row.quote_symbol }, r.mint, r.symbol).replace(/ \/ /, '/') : null,
+    lp: best.score,
+  };
+}
+
+function assetItem(
+  r: AssetWithRanking,
+  tf: Timeframe,
+  live: LiveResponse,
+  split: VolumeSplitView | null,
+  config: AppConfig,
+  now: number,
+  rows?: PoolWithStateRow[],
+): AssetListItem {
   const tok = live.tokens[r.mint];
   const stats = tok && isLive(tok.at, now) ? tok.stats : null;
   return {
@@ -252,6 +276,7 @@ function assetItem(r: AssetWithRanking, tf: Timeframe, live: LiveResponse, split
     split,
     sparkline: sparklineFor(r, tf),
     transferFee: mapTransferFee(r),
+    bestLp: bestLpFor(r, live, rows),
     isNew: r.is_backfill === 0 && now - r.first_seen <= config.newBadgeMs,
     hasNewPool: r.has_new_pool === 1,
   };
@@ -313,17 +338,21 @@ export async function listAssetsLive(
     total: rows.length,
     limit: q.limit,
     offset: q.offset,
-    items: page.map((r) => assetItem(r, tf, merged, rowsByAsset.has(r.mint) ? splitFor(rowsByAsset.get(r.mint)!, merged.pools, tf, t) : null, config, t)),
+    items: page.map((r) =>
+      assetItem(r, tf, merged, rowsByAsset.has(r.mint) ? splitFor(rowsByAsset.get(r.mint)!, merged.pools, tf, t) : null, config, t, rowsByAsset.get(r.mint)),
+    ),
     totalVolume,
     liveCount,
+    lpReady: merged.lpReady,
   };
 }
 
 // ---- /api/assets/:mint and /pools ------------------------------------------------
 
-export async function assetItemLive(liveService: LiveService, row: AssetWithRanking, tf: Timeframe, config: AppConfig): Promise<AssetListItem> {
+export async function assetItemLive(db: D1Database, liveService: LiveService, row: AssetWithRanking, tf: Timeframe, config: AppConfig): Promise<AssetListItem> {
   const live = await liveService.request({ tf, tokens: [row.mint], assets: [], mode: 'visible' });
-  return assetItem(row, tf, live, null, config, live.now);
+  const rows = (await eligiblePoolsByAsset(db, [row.mint])).get(row.mint);
+  return assetItem(row, tf, live, null, config, live.now, rows);
 }
 
 export async function assetPoolsLive(
@@ -349,7 +378,7 @@ export async function assetPoolsLive(
   const all = [...rows, ...discoveredRows];
   const newPools = newPoolAddresses(all, now);
   const pools = sortPools(
-    all.filter((r) => isDisplayable(r, live.pools[r.address], tf)).map((r) => poolView(r, mint, symbol, live.pools[r.address], newPools, now)),
+    all.filter((r) => isDisplayable(r, live.pools[r.address], tf)).map((r) => poolView(r, mint, symbol, live.pools[r.address], newPools, now, live.lp)),
     tf,
   );
   const meteora = selectMeteoraPools(pools.filter((p) => p.family === 'meteora').map((p) => ({ ...p, volume: p.volumes[tf] })));
@@ -361,6 +390,7 @@ export async function assetPoolsLive(
     pools,
     meteora: { usdc: meteora.usdc?.address ?? null, sol: meteora.sol?.address ?? null, others: meteora.others.map((p) => p.address) },
     split: splitFor(all, live.pools, tf, now),
+    lpReady: live.lpReady,
   };
 }
 

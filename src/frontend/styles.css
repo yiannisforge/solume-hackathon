@@ -1108,3 +1108,77 @@ th.num {
   gap: 8px;
   font-size: 12px;
 }
+
+/* ---------- LP Opportunity Score ---------- */
+.lp-cell {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  cursor: help;
+}
+.lp-score {
+  font-family: var(--mono);
+  font-weight: 700;
+  color: #c9b4ff;
+  font-variant-numeric: tabular-nums;
+}
+.lp-score.is-est {
+  color: #a99bd0;
+}
+.lp-score.big {
+  font-size: 16px;
+}
+.lp-line {
+  margin: 4px 0 8px;
+  cursor: help;
+  display: flex;
+  flex-wrap: wrap;
+  align-items: baseline;
+  gap: 4px;
+}
+.lp-label {
+  font-size: 10px;
+  font-weight: 700;
+  letter-spacing: 0.08em;
+  color: var(--muted);
+}
+.lp-thin {
+  font-size: 10px;
+  color: var(--muted);
+  border: 1px dashed var(--border-strong);
+  border-radius: 4px;
+  padding: 0 4px;
+  white-space: nowrap;
+}
+.lp-tax {
+  font-size: 11px;
+  font-weight: 600;
+  color: #1a0b00;
+  background: var(--warn);
+  border-radius: 4px;
+  padding: 0 5px;
+  white-space: nowrap;
+}
+.lp-tax-mark {
+  color: var(--warn);
+  font-size: 12px;
+}
+.pool-sort {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  margin: 6px 0 10px;
+}
+.pool-sort button {
+  background: transparent;
+  border: 1px solid var(--border-strong);
+  border-radius: 6px;
+  padding: 3px 10px;
+  font-size: 12px;
+  cursor: pointer;
+  color: var(--muted);
+}
+.pool-sort button.active {
+  color: var(--text);
+  border-color: var(--purple);
+}

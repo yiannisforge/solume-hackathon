@@ -1,5 +1,5 @@
 import { useEffect, useMemo, useState } from 'react';
-import type { AssetDetailResponse, AssetPoolsResponse, PoolView, VolumeSplitView } from '../../shared/api-types';
+import type { AssetDetailResponse, AssetPoolsResponse, PoolView, TransferFeeView, VolumeSplitView } from '../../shared/api-types';
 import { TIMEFRAME_LABEL_SHORT, type Timeframe } from '../../shared/domain';
 import { useApi } from '../hooks/useApi';
 import { useNow } from '../hooks/useNow';
@@ -8,6 +8,7 @@ import { isLiveAt, liveOnly, reportLive } from '../lib/live';
 import { Address, ErrorBanner, Links, StatusBadge } from './common';
 import { FeeCell, NewPoolBadge, PoolLinks, PoolTable, UpdatedCell } from './PoolTable';
 import { TransferFeeDetails } from './TransferFee';
+import { LpScoreLine } from './LpScore';
 
 const STRENGTH_LABEL: Record<string, string> = {
   first_party: 'Issuer source',
@@ -51,7 +52,29 @@ function SplitLine({ split, tf, now }: { split: VolumeSplitView; tf: string; now
   );
 }
 
-function MeteoraCard({ pool, label, timeframe, now }: { pool: PoolView; label: string; timeframe: Timeframe; now: number }) {
+type PoolSort = 'volume' | 'lp';
+
+/** Selected-timeframe volume (default) or LP score, descending; unscored / unavailable last. */
+export function sortPoolsBy(pools: PoolView[], by: PoolSort, timeframe: Timeframe): PoolView[] {
+  if (by === 'volume') return pools;
+  return [...pools].sort((a, b) => (b.lp?.score ?? -1) - (a.lp?.score ?? -1) || (b.volumes[timeframe] ?? -1) - (a.volumes[timeframe] ?? -1));
+}
+
+function MeteoraCard({
+  pool,
+  label,
+  timeframe,
+  now,
+  lpReady,
+  transferFee,
+}: {
+  pool: PoolView;
+  label: string;
+  timeframe: Timeframe;
+  now: number;
+  lpReady: boolean;
+  transferFee: TransferFeeView | null | undefined;
+}) {
   const p = liveOnly(pool, now);
   const tf = TIMEFRAME_LABEL_SHORT[timeframe];
   return (
@@ -61,6 +84,7 @@ function MeteoraCard({ pool, label, timeframe, now }: { pool: PoolView; label: s
         <NewPoolBadge pool={p} />
       </div>
       <div className="card-pair">{p.pair}</div>
+      <LpScoreLine lp={p.lp} timeframe={timeframe} ready={lpReady} transferFee={transferFee} liquidityUsd={p.liquidityUsd} />
       <dl className="card-stats">
         <dt>{tf} volume</dt>
         <dd className="strong tabular">{p.volumes[timeframe] !== null ? formatUsdCompact(p.volumes[timeframe]) : p.warming.includes(timeframe) ? 'warming up' : '—'}</dd>
@@ -89,6 +113,7 @@ export function AssetExpansion({ mint, timeframe }: { mint: string; timeframe: T
   const server = useApi<AssetPoolsResponse>(`/api/assets/${mint}/pools`, { timeframe }, POLL_MS);
   const detail = useApi<AssetDetailResponse>(`/api/assets/${mint}`, { timeframe });
   const [showOthers, setShowOthers] = useState(false);
+  const [poolSort, setPoolSort] = useState<PoolSort>('volume');
   const now = useNow(1_000);
   const data = server.data && server.data.timeframe === timeframe ? server.data : null;
   const tf = TIMEFRAME_LABEL_SHORT[timeframe];
@@ -96,8 +121,19 @@ export function AssetExpansion({ mint, timeframe }: { mint: string; timeframe: T
   const byAddress = useMemo(() => new Map((data?.pools ?? []).map((p) => [p.address, p])), [data]);
   const usdc = data?.meteora.usdc ? byAddress.get(data.meteora.usdc) : undefined;
   const sol = data?.meteora.sol ? byAddress.get(data.meteora.sol) : undefined;
-  const others = (data?.meteora.others ?? []).map((a) => byAddress.get(a)).filter((p): p is PoolView => p !== undefined);
-  const otherDexes = (data?.pools ?? []).filter((p) => p.family !== 'meteora');
+  const others = sortPoolsBy(
+    (data?.meteora.others ?? []).map((a) => byAddress.get(a)).filter((p): p is PoolView => p !== undefined),
+    poolSort,
+    timeframe,
+  );
+  const otherDexes = sortPoolsBy(
+    (data?.pools ?? []).filter((p) => p.family !== 'meteora'),
+    poolSort,
+    timeframe,
+  );
+  const lpReady = data?.lpReady ?? false;
+  const transferFee = detail.data?.asset.transferFee;
+  const sortLabel = poolSort === 'lp' ? 'LP score' : `${tf} volume`;
 
   // This expansion's contribution to the header indicator.
   useEffect(() => {
@@ -117,6 +153,17 @@ export function AssetExpansion({ mint, timeframe }: { mint: string; timeframe: T
       {server.error && !data ? <ErrorBanner message={server.error} onRetry={server.reload} /> : null}
       {!data && !server.error ? <div className="skeleton block" /> : null}
       {data ? <SplitLine split={data.split} tf={tf} now={now} /> : null}
+      {data && data.pools.length > 1 ? (
+        <div className="pool-sort" role="group" aria-label="Sort pools">
+          <span className="muted small">Sort pools:</span>
+          <button type="button" className={poolSort === 'volume' ? 'active' : ''} aria-pressed={poolSort === 'volume'} onClick={() => setPoolSort('volume')}>
+            {tf} Volume
+          </button>
+          <button type="button" className={poolSort === 'lp' ? 'active' : ''} aria-pressed={poolSort === 'lp'} onClick={() => setPoolSort('lp')}>
+            LP Score
+          </button>
+        </div>
+      ) : null}
 
       {data && (usdc || sol) ? (
         <section className="meteora-section">
@@ -125,15 +172,15 @@ export function AssetExpansion({ mint, timeframe }: { mint: string; timeframe: T
             <span className="muted">top pool per quote by {tf} volume</span>
           </div>
           <div className="meteora-cards">
-            {usdc ? <MeteoraCard pool={usdc} label="Top USDC pool" timeframe={timeframe} now={now} /> : null}
-            {sol ? <MeteoraCard pool={sol} label="Top SOL pool" timeframe={timeframe} now={now} /> : null}
+            {usdc ? <MeteoraCard pool={usdc} label="Top USDC pool" timeframe={timeframe} now={now} lpReady={lpReady} transferFee={transferFee} /> : null}
+            {sol ? <MeteoraCard pool={sol} label="Top SOL pool" timeframe={timeframe} now={now} lpReady={lpReady} transferFee={transferFee} /> : null}
           </div>
           {others.length > 0 ? (
             <>
               <button type="button" className="link-button" aria-expanded={showOthers} onClick={() => setShowOthers((v) => !v)}>
                 {showOthers ? 'Hide other Meteora pools' : `View other Meteora pools (${others.length})`}
               </button>
-              {showOthers ? <PoolTable pools={others} timeframe={timeframe} now={now} /> : null}
+              {showOthers ? <PoolTable pools={others} timeframe={timeframe} now={now} lpReady={lpReady} transferFee={transferFee} /> : null}
             </>
           ) : null}
         </section>
@@ -143,9 +190,9 @@ export function AssetExpansion({ mint, timeframe }: { mint: string; timeframe: T
         <section>
           <div className="section-head">
             <h3>Other DEXes</h3>
-            <span className="muted">by {tf} volume</span>
+            <span className="muted">by {sortLabel}</span>
           </div>
-          <PoolTable pools={otherDexes} timeframe={timeframe} now={now} />
+          <PoolTable pools={otherDexes} timeframe={timeframe} now={now} lpReady={lpReady} transferFee={transferFee} />
         </section>
       ) : null}
 
@@ -155,6 +202,8 @@ export function AssetExpansion({ mint, timeframe }: { mint: string; timeframe: T
           Live = refreshed within the last 60 s; older values are not shown (—). Pool volumes are per market and need not add up to the headline VOLUME (Jupiter,
           all venues). FEES are the DEX&apos;s reported trading fees for the timeframe; ≈ marks a fixed-fee estimate; dynamic/adaptive fees are never estimated.
           Raydium and Orca 5m/1h/6h volume and fees are measured on-chain from their swap events (24h is the DEX&apos;s own figure); a window shows — until it has been fully observed.
+          LP SCORE ranks this pool&apos;s {tf} LP fee yield (65%), Volume / TVL (25%) and volume (10%) against every scoreable eligible Solume pool for the timeframe —
+          a relative ranking, not a profitability estimate or probability; transfer fees are not included in it.
         </p>
       ) : null}
 

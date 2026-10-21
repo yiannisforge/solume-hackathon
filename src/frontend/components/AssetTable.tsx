@@ -8,6 +8,7 @@ import { AssetExpansion } from './AssetExpansion';
 import { Badge, SkeletonRows, TokenIcon } from './common';
 import { Sparkline } from './Sparkline';
 import { TransferFeeBadge } from './TransferFee';
+import { BestLpCell } from './LpScore';
 
 interface Props {
   items: AssetListItem[];
@@ -16,12 +17,14 @@ interface Props {
   direction: SortDirection;
   onSort?: (field: AssetSortField) => void;
   loading?: boolean;
+  /** LP scores ranked (false while the scoring universe warms up). */
+  lpReady?: boolean;
   /** Controlled expansion (e.g. from the URL); uncontrolled when omitted. */
   expanded?: string | null;
   onToggle?: (mint: string | null) => void;
 }
 
-const COLS = 10;
+const COLS = 11;
 
 const pct = (share: number) => `${Math.round(share * 100)}%`;
 
@@ -118,6 +121,13 @@ export function AssetTable(props: Props) {
             <th className="hide-sm" title={`DEX with the most live ${tf} eligible SOL/USDC pool volume`}>
               Top DEX
             </th>
+            <SortHeader
+              field="best_lp"
+              label="Best LP"
+              props={props}
+              className="num"
+              title={`Highest ${tf} LP Opportunity Score among the asset's eligible pools (relative to every scoreable Solume pool; not a profitability estimate)`}
+            />
             <th className="num" title="Token-2022 transfer fee read from the mint account">
               Transfer fee
             </th>
@@ -180,6 +190,9 @@ export function AssetTable(props: Props) {
                   </td>
                   <td className="hide-sm nowrap">
                     <TopDexCell split={split} tf={tf} />
+                  </td>
+                  <td className="num nowrap">
+                    <BestLpCell best={a.bestLp} timeframe={timeframe} ready={props.lpReady ?? true} transferFee={a.transferFee} />
                   </td>
                   <td className="num">
                     <TransferFeeBadge fee={a.transferFee} />

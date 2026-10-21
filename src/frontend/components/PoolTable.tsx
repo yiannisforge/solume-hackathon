@@ -1,9 +1,10 @@
-import type { ExternalLink, PoolView } from '../../shared/api-types';
+import type { ExternalLink, PoolView, TransferFeeView } from '../../shared/api-types';
 import { TIMEFRAME_LABEL_SHORT, type Timeframe } from '../../shared/domain';
 import type { FeeValue } from '../../shared/pools';
 import { formatDate, formatUsdCompact, safeHref, timeAgo } from '../lib/format';
 import { liveOnly } from '../lib/live';
 import { Address, Badge } from './common';
+import { LpScoreCell } from './LpScore';
 
 export function FeeCell({ fee, tf, timeframe, pool }: { fee: FeeValue | null; tf: string; timeframe: Timeframe; pool: PoolView }) {
   const onchain = pool.onchain.includes(timeframe);
@@ -86,7 +87,19 @@ export function NewPoolBadge({ pool }: { pool: PoolView }) {
 }
 
 /** Eligible SOL/USDC pools; VOLUME and FEES follow the selected timeframe; only live (≤ 60 s) values. */
-export function PoolTable({ pools, timeframe, now }: { pools: PoolView[]; timeframe: Timeframe; now: number }) {
+export function PoolTable({
+  pools,
+  timeframe,
+  now,
+  lpReady = true,
+  transferFee,
+}: {
+  pools: PoolView[];
+  timeframe: Timeframe;
+  now: number;
+  lpReady?: boolean;
+  transferFee?: TransferFeeView | null;
+}) {
   const tf = TIMEFRAME_LABEL_SHORT[timeframe];
   return (
     <div className="table-scroll">
@@ -102,6 +115,12 @@ export function PoolTable({ pools, timeframe, now }: { pools: PoolView[]; timefr
               Fees
             </th>
             <th className="num">Liquidity</th>
+            <th
+              className="num"
+              title={`LP Opportunity Score (0–100): this pool's ${tf} LP fee yield, Volume / TVL and volume, ranked against every scoreable eligible Solume pool. Relative, not a profitability estimate. ≈ = fee estimated from a fixed fee rate.`}
+            >
+              LP Score
+            </th>
             <th title="When the pool was created on-chain">Created</th>
             <th title="Age of this pool's current values (always ≤ 60 s)">Updated</th>
             <th>DEX info</th>
@@ -138,6 +157,9 @@ export function PoolTable({ pools, timeframe, now }: { pools: PoolView[]; timefr
                   <FeeCell fee={p.fees[timeframe]} tf={tf} timeframe={timeframe} pool={p} />
                 </td>
                 <td className="num">{formatUsdCompact(p.liquidityUsd)}</td>
+                <td className="num nowrap">
+                  <LpScoreCell lp={p.lp} timeframe={timeframe} ready={lpReady} transferFee={transferFee} liquidityUsd={p.liquidityUsd} />
+                </td>
                 <td className="nowrap muted" title={formatDate(p.poolCreatedAt)}>
                   {timeAgo(p.poolCreatedAt, now)}
                 </td>

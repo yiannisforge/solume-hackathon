@@ -26,6 +26,7 @@ import { createRpcClient, rpcEndpoints, withHeliusLane, type RpcClient } from '.
 import type { TrackedPool } from '../onchain/turnover';
 import { createJupiterMarketProvider } from '../providers/market/jupiter-tokens';
 import { createSpacingGate, LiveMarketCore, type LiveRequest, type LiveResponse } from './core';
+import { loadLiveUniverse } from './universe';
 
 export const LIVE_OBJECT_NAME = 'global';
 
@@ -37,6 +38,8 @@ const PRIORITY_CHECK_MS = 15_000;
 const INTEREST_GRACE_MS = 10 * 60_000;
 /** Recent history recovered for pools added because someone is looking at their asset (1h available at once; ≤ 600 transactions). */
 const ON_DEMAND_BACKFILL_MS = 65 * 60_000;
+/** LP score universe (all displayable eligible pools) reloaded from D1 this often while in use. */
+const UNIVERSE_EVERY_MS = 10 * 60_000;
 
 /** Outbound WebSocket from a Worker: fetch with Upgrade, then accept. */
 async function connectWebSocket(url: string): Promise<SocketLike> {
@@ -56,6 +59,9 @@ export class LiveMarket extends DurableObject<Env> {
   /** Optional Helius Free lane (one key, one budget; the key only from a secret). */
   private readonly helius: HeliusPool | null = null;
   private lastUsageSave = 0;
+  private universeAt = 0;
+  private universeAttempt = 0;
+  private universeLoading: Promise<void> | null = null;
   private candidates: { onchain: PoolCandidate[]; marketsRank: string[] } | null = null;
   /** Mint → interest kind and when it lapses (sticky for INTEREST_GRACE_MS). */
   private readonly sticky = new Map<string, { kind: 'expanded' | 'visible'; until: number }>();
@@ -67,7 +73,7 @@ export class LiveMarket extends DurableObject<Env> {
   private lastSolPrice = 0;
   private priorityKey = '';
   /** Object lifetime and alarm-loop health, for diagnostics. */
-  private readonly loop = { startedAt: Date.now(), alarms: 0, lastAlarmAt: 0, lastAlarmMs: 0, maxAlarmMs: 0, lastError: null as string | null };
+  private readonly loop = { startedAt: Date.now(), alarms: 0, lastAlarmAt: 0, lastAlarmMs: 0, maxAlarmMs: 0, coreMs: 0, onchainMs: 0, lastError: null as string | null };
 
   constructor(ctx: DurableObjectState, env: Env) {
     super(ctx, env);
@@ -115,6 +121,7 @@ export class LiveMarket extends DurableObject<Env> {
 
   async request(req: LiveRequest): Promise<LiveResponse> {
     const res = await this.core.request(req);
+    void this.refreshUniverse();
     await this.ensureLoop();
     return res;
   }
@@ -147,6 +154,7 @@ export class LiveMarket extends DurableObject<Env> {
       now,
       object: { ...this.loop, uptimeSec: Math.round((now - this.loop.startedAt) / 1000), alarmPending: await this.ctx.storage.getAlarm() },
       selection: this.lastSelection,
+      live: this.core.stats(),
       interest: Object.fromEntries([...this.sticky].map(([m, v]) => [m, { kind: v.kind, lapsesInSec: Math.round((v.until - now) / 1000) }])),
       ...this.collector.diagnostics(addresses, series),
       day: Object.fromEntries(addresses.map((a) => [a, this.collector!.window24h(a, now)])),
@@ -163,7 +171,16 @@ export class LiveMarket extends DurableObject<Env> {
     this.loop.alarms++;
     this.loop.lastAlarmAt = t0;
     try {
-      const [core, onchain] = await Promise.allSettled([this.core.tick(), this.onchainTick()]);
+      await this.refreshUniverse();
+      const timed = async <T>(p: () => Promise<T>, key: 'coreMs' | 'onchainMs') => {
+        const s0 = Date.now();
+        try {
+          return await p();
+        } finally {
+          this.loop[key] = Date.now() - s0;
+        }
+      };
+      const [core, onchain] = await Promise.allSettled([timed(() => this.core.tick(), 'coreMs'), timed(() => this.onchainTick(), 'onchainMs')]);
       next = core.status === 'fulfilled' ? core.value : 5_000;
       const failed = [core, onchain].find((r) => r.status === 'rejected');
       if (failed) this.loop.lastError = errorMessage((failed as PromiseRejectedResult).reason).slice(0, 200);
@@ -173,6 +190,25 @@ export class LiveMarket extends DurableObject<Env> {
       if (this.collector) next = Math.min(next ?? ONCHAIN_TICK_MS, ONCHAIN_TICK_MS);
       if (next !== null) await this.ctx.storage.setAlarm(Date.now() + next);
     }
+  }
+
+  /** Reload the LP score universe from D1 while Solume is in use (every 10 min; a failure is retried after a minute). */
+  private refreshUniverse(): Promise<void> {
+    const now = Date.now();
+    if (!this.core.universeActive(now) || this.universeLoading) return this.universeLoading ?? Promise.resolve();
+    if (this.core.hasUniverse() && now - this.universeAt < UNIVERSE_EVERY_MS) return Promise.resolve();
+    if (now - this.universeAttempt < 60_000) return Promise.resolve();
+    this.universeAttempt = now;
+    this.universeLoading = loadLiveUniverse(this.env.DB)
+      .then((u) => {
+        this.core.setUniverse(u);
+        this.universeAt = now;
+      })
+      .catch((err: unknown) => this.log.warn('live.universe_failed', { error: errorMessage(err) }))
+      .finally(() => {
+        this.universeLoading = null;
+      });
+    return this.universeLoading;
   }
 
   private async ensureLoop() {

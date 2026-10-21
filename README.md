@@ -40,10 +40,11 @@ No dependency requires a paid plan. Anything a free source cannot provide is sho
 ```
 SOLUME   Tokenized markets on Solana                 [Markets] [About]     ● Live · 23s
 Timeframe: [ 1 hour ▼ ]     179 assets trading · $2.9m 1H token volume
-| Token | Issuer | Type | Price | Change | Volume | Meteora share | Top DEX | Transfer fee | Trend |
+| Token | Issuer | Type | Price | Change | Volume | Meteora share | Top DEX | Best LP | Transfer fee | Trend |
   └ expanded:  Where 24H eligible volume trades: Meteora 49% · Raydium 51% · not measured: ZeroFi
-               METEORA  [Top USDC pool card] [Top SOL pool card]   View other Meteora pools (7)
-               OTHER DEXES  | DEX | Pair | Volume | Fees | Liquidity | Created | Updated | DEX info | Pool | Links |
+               Sort pools: [1H Volume] [LP Score]
+               METEORA  [Top USDC pool card · LP SCORE 91] [Top SOL pool card · LP SCORE 84]   View other Meteora pools (7)
+               OTHER DEXES  | DEX | Pair | Volume | Fees | Liquidity | LP Score | Created | Updated | DEX info | Pool | Links |
 ```
 
 - **Timeframe** (5 minutes / 1 hour / 6 hours / 24 hours, default 1 hour) drives every figure: headline volume and change, Meteora top-pool selection, pool volume, pool fees, Meteora share and top DEX.
@@ -54,6 +55,7 @@ Timeframe: [ 1 hour ▼ ]     179 assets trading · $2.9m 1H token volume
 - **NEW POOL** = the first eligible SOL/USDC pool ever observed for the asset **on that DEX** (DLMM and DAMM v2 are one DEX, Meteora), and only for 24 h. A further pool on a DEX where the asset already trades gets no badge.
 - **First seen** is internal only (discovery, audit, NEW POOL); **Created** is the on-chain creation time.
 - **Transfer fee:** Token-2022 transfer fee read from the mint account: `0%`, `⚠ 1.00%`, or `0% · mutable`.
+- **LP Score / Best LP:** a relative LP Opportunity Score (0–100) per pool for the selected timeframe, and the asset's best one in the Markets table (sortable). See [LP Opportunity Score](#lp-opportunity-score).
 - **Status names:** *Verified* = exact mint confirmed by the issuer or another first-party source. *Verified (independent)* = confirmed by sufficient trusted independent evidence (backend status `corroborated`).
 
 ## Architecture
@@ -68,7 +70,8 @@ Timeframe: [ 1 hour ▼ ]     179 assets trading · $2.9m 1H token volume
  │ current values ≤ 60 s for what is on screen: │        │ catalogue sync · verification     │
  │  expanded asset → refreshed now, ~15 s       │        │ pool discovery · structure/fees   │
  │  visible page   → headline ~20 s, pools ~25 s│        │ Jupiter ranking + sparklines      │
- │ stops when nobody is viewing (~45 s)         │        │ Token-2022 transfer fees          │
+ │ LP universe: all eligible pools, ~40 s       │
+ │ stops when nobody is viewing (~45 s / 10 min)│        │ Token-2022 transfer fees          │
  └──────────────────────────────────────────────┘        └───────────────────────────────────┘
                      │  live values                                 │  structure + ranking
                      └────────────────► API Worker (/api/*) ◄───────┘
@@ -190,7 +193,19 @@ Structural fee configuration (DLMM base fee and bin step, Raydium fee rate and t
 | Orca | 24h; 5m, 1h, 6h exact from swap events (lp_fee + protocol_fee) | only a swap whose logs were truncated (flagged ≈) | windows still warming |
 | Unmeasured DEXes | — | — | all |
 
-Dynamic or adaptive fees are never estimated from a nominal rate. Fee figures are total trading fees paid by traders. A window with no volume has 0 fees.
+Dynamic or adaptive fees are never estimated from a nominal rate. A window with no volume has 0 fees. **What the FEES column contains differs by DEX** (verified against each API and program, see BUILD_REPORT Part P): Meteora DLMM and DAMM v2 report the fees earned by LPs (`fees`; protocol fees are reported separately and not included); Raydium and Orca figures — the API's 24 h and the on-chain 5m/1h/6h — are the total fee paid by traders (LP + protocol (+ fund)). The LP Opportunity Score always uses the LP part.
+
+## LP Opportunity Score
+
+*Given the trading activity, the fees it generated and the liquidity competing for them, how attractive is this pool to an LP right now?* — a **relative** ranking for the selected timeframe, not a profitability estimate or a probability.
+
+- **Inputs (selected timeframe):** `lpFeeYield = LP fees / liquidity`, `turnover = volume / liquidity` and the absolute volume. Liquidity is the pool's total current liquidity (TVL) on every DEX (Meteora active-bin liquidity is not used: it would make DLMM incomparable with the others).
+- **Score** = `0.65 × fee-yield percentile + 0.25 × turnover percentile + 0.10 × volume percentile`, rounded to 0–100. Percentiles are mid-rank over **every scoreable eligible pool that traded in the timeframe** (not the page, filter or asset); a scoreable pool with no volume in the timeframe scores 0 and is not counted in the ranking. The same formula for every DEX — no Meteora bonus.
+- **LP fees, best source first:** 1) Raydium / Orca 5m/1h/6h measured on-chain (complete, verified windows only) × the pool's LP share; 2) the DEX's own figure (Meteora `fees`, already LP-only; Raydium `day.volumeFee` × LP share; Orca `stats.fees` × LP share); 3) a fixed-fee estimate (volume × fixed rate × LP share, shown `≈ 84`); otherwise no score (`—`). Dynamic / adaptive fees are never estimated, and a tracked on-chain window that is warming up or unverified gives no score rather than an estimate. LP share: Raydium `1 − (protocolFeeRate + fundFeeRate) / 10⁶` (typically 0.84); Orca `1 − protocolFeeRate / 10⁴` (typically 0.87; equal to the swap events' `lp_fee`); Meteora's `fees` are already LP-only; LaunchLab-migrated Raydium CPMM pools (creator fees) get none.
+- **A score needs** live (≤ 60 s) timeframe volume, LP fees and liquidity, with **liquidity ≥ $100** (Solume's dust / abandoned-pool threshold: below it the liquidity has usually been withdrawn after trading and ratios against it are meaningless). No partial scores, no stale values.
+- **Universe:** while anyone uses Solume (and 10 minutes after), the live service also refreshes every displayable eligible pool of a live source in the background (~1,030 pools of ~196 assets, every ~40 s, 3 at a time), so scores rank against all of them. Scores are shown only once ≥ 90 % of those pools are live for the timeframe (~20–25 s after a cold start); until then every score is `—` ("warming up").
+- **Warnings beside the score, outside it:** *Thin liquidity* under $2,000 (the bottom 36 % of scoreable pools, carrying 0.63 % of 24h volume) — little capital can be deployed; **⚠ 1.00% transfer fee** for Token-2022 assets charging one (never hidden by a high score; not in the maths, since its cost depends on deposits, withdrawals and holding period).
+- **Shown as:** LP SCORE with a tooltip (timeframe LP fee yield %, Volume / TVL, volume, LP fees, liquidity, fee source: measured on-chain / native DEX / estimated, percentiles), on the Meteora cards (`LP SCORE 91 · 1H fee yield 0.68% · turnover 11.4x`), in the pool tables, and as **Best LP** in Markets (tooltip: `Meteora · TTWO/USDC`). Pools can be sorted by LP Score (descending) or volume; the Meteora Top USDC / SOL cards stay selected by volume. No annualised APR is shown.
 
 ## Discovery
 
@@ -254,13 +269,13 @@ Nothing a cron writes is shown as a current market value.
 - **Live refreshes write nothing to D1**: current values live in the Durable Object's memory; only the alarm is stored. Live market refreshes run only while someone is viewing (interest lapses ~45 s after the last request).
 - **On-chain layer (measured in production, Oct 2026):** the object stays active (alarm every ~10 s, two outbound WebSockets, ~115–150 pools): ≈ 330k GB-s/month of duration (included: 400k), ≈ 0.35M invocations, ≈ 0.35M storage rows written (included: 50M); WebSocket messages received fall with the smaller set (they were 24–52/s for 300 pools, mostly from the busiest pools, which are still tracked) → at most ≈ $0.95/month if billed at 20:1; total ≈ $5.3–6/month. No D1 writes; free RPC capped at ~1 call/s (audits, repairs, backfill).
 - **D1 writes** come from background jobs: Jupiter rows only for assets that traded in the last hour; background pool state every 5–60 min by tier (no longer every minute); structure only when it changes. Per-minute tables have no secondary indexes.
-- **Upstream calls while one person views Markets**: Jupiter ~4–6 calls/min (batched 100), Meteora ~2 calls per visible Meteora asset every ~25 s, Raydium/Orca a few batched calls every ~25 s — all within free limits.
+- **Upstream calls while one person views Markets**: Jupiter ~4–6 calls/min (batched 100), Meteora ~2 calls per visible Meteora asset every ~25 s, Raydium/Orca a few batched calls every ~25 s — all within free limits. The LP score universe adds, while Solume is in use (+10 min): ~150 Meteora list calls (+ candles for fixed-fee DAMM v2 pools at 5m/6h) and ~20 Raydium/Orca batch calls every ~40 s (≈ 4 requests/s to free, keyless APIs); no D1 writes; it stops when nobody uses Solume.
 
 ## API
 
 | Route | Purpose |
 |---|---|
-| `GET /api/assets?timeframe=&sort=&direction=&type=&issuer=&dex=&status=&fee=&new=1&search=&markets=active\|all&limit≤100&offset` | Markets: live headline + live volume split for the visible page |
+| `GET /api/assets?timeframe=&sort=(volume\|price\|change\|liquidity\|pools\|symbol\|name\|first_seen\|best_lp)&direction=&type=&issuer=&dex=&status=&fee=&new=1&search=&markets=active\|all&limit≤100&offset` | Markets: live headline + live volume split for the visible page |
 | `GET /api/assets/:mint` | Asset, transfer fee, identity evidence |
 | `GET /api/assets/:mint/pools?timeframe=` | Expanded asset: refreshes its pools now (Meteora first); pools, Meteora selection, split |
 | `GET /api/filters` · `/api/status` · `/api/candidates` | Filters (eligible DEXes), health + live headline coverage, candidate audit |
@@ -287,6 +302,7 @@ Responses are `cache-control: no-store`. Inputs are zod-validated and size-cappe
 - **Headline vs pool volumes differ by definition** (Jupiter counts all venues).
 - **Free RPC is a single point** for transfer-fee checks (Solana Tracker); set `SOLANA_RPC_URL` to add one.
 - **PumpSwap is excluded** as part of the Pump.fun family (`EXCLUDED_DEX_IDS`).
+- **LP score coverage follows the data:** Raydium / Orca have no free 5m/1h/6h source except the on-chain collector, so only its ~140–200 observed pools can be scored at those timeframes (after a restart, 1h within a few minutes, 6h only once six hours are observed); Meteora DLMM fees are dynamic, so DLMM pools are scored at 1h / 24h (Meteora-reported) but not at 5m / 6h. The score ranks *current* TVL against volume that may have traded at a different liquidity level within the window.
 
 ## Future commercialisation
 
