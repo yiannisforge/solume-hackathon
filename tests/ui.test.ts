@@ -53,9 +53,12 @@ const asset = (overrides: Partial<AssetListItem> = {}): AssetListItem => ({
 const table = (tf: '5m' | '1h' | '24h', a: AssetListItem) => renderToStaticMarkup(createElement(AssetTable, { items: [a], timeframe: tf, sort: 'volume', direction: 'desc' }));
 
 describe('Markets UI', () => {
-  it('10. the global timeframe dropdown offers 5m/1h/6h/24h and the table shows that timeframe’s values', () => {
+  it('10. the global timeframe control offers 5M/1H/6H/24H and the table shows that timeframe’s values', () => {
     const select = renderToStaticMarkup(createElement(TimeframeSelect, { value: '1h', onChange: () => undefined }));
-    expect(select).toContain('<option value="1h" selected="">1 hour</option>');
+    expect(select).toContain('role="group" aria-label="Timeframe"');
+    expect([...select.matchAll(/<button[^>]*>([^<]+)<\/button>/g)].map((m) => m[1])).toEqual(['5M', '1H', '6H', '24H']);
+    expect(select).toMatch(/class="active" aria-pressed="true" title="1 hour"/);
+    expect(select.match(/aria-pressed="true"/g)).toHaveLength(1);
     for (const label of ['5 minutes', '6 hours', '24 hours']) expect(select).toContain(label);
 
     const m5 = table('5m', asset({ volume: 51_000, priceChange: -0.01 }));

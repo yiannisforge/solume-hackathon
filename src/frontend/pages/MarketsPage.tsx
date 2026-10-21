@@ -96,28 +96,19 @@ export function MarketsPage() {
   const tf = TIMEFRAME_SHORT[timeframe];
 
   return (
-    <div className="page">
-      <div className="toolbar">
+    <div className="page markets">
+      <div className="market-toolbar">
         <TimeframeSelect value={timeframe} onChange={(v) => setQs({ tf: v === DEFAULT_TIMEFRAME ? null : v })} />
-        <div className="summary-line">
-          {data ? (
-            <>
-              <span>
-                <strong>{data.total}</strong> asset{data.total === 1 ? '' : 's'} trading
-              </span>
-              <span className="sep">·</span>
-              <span title={`Sum of live (≤ 60 s) Jupiter token-level volume for the selected timeframe over ${data.liveCount} assets with live data`}>
-                <strong className="tabular">{formatUsdCompact(data.totalVolume)}</strong> {tf} token volume
-              </span>
-              {assets.refreshing ? <span className="spinner" aria-label="Refreshing" /> : null}
-            </>
-          ) : null}
-        </div>
-      </div>
-
-      <div className="filters">
-        <input type="search" placeholder="Search symbol, name or mint" value={search} onChange={(e) => setSearch(e.target.value)} aria-label="Search assets" maxLength={64} />
-        <select value={type} onChange={(e) => setQs({ type: e.target.value || null })} aria-label="Asset type">
+        <input
+          type="search"
+          className={debounced ? 'is-set' : undefined}
+          placeholder="Search symbol, name or mint"
+          value={search}
+          onChange={(e) => setSearch(e.target.value)}
+          aria-label="Search assets"
+          maxLength={64}
+        />
+        <select className={type ? 'is-set' : undefined} value={type} onChange={(e) => setQs({ type: e.target.value || null })} aria-label="Asset type">
           <option value="">All types</option>
           {(filters.data?.assetTypes ?? []).map((t) => (
             <option key={t.id} value={t.id}>
@@ -125,7 +116,7 @@ export function MarketsPage() {
             </option>
           ))}
         </select>
-        <select value={issuer} onChange={(e) => setQs({ issuer: e.target.value || null })} aria-label="Issuer">
+        <select className={issuer ? 'is-set' : undefined} value={issuer} onChange={(e) => setQs({ issuer: e.target.value || null })} aria-label="Issuer">
           <option value="">All issuers</option>
           {(filters.data?.issuers ?? []).map((i) => (
             <option key={i.id} value={i.id}>
@@ -133,7 +124,7 @@ export function MarketsPage() {
             </option>
           ))}
         </select>
-        <select value={dex} onChange={(e) => setQs({ dex: e.target.value || null })} aria-label="DEX">
+        <select className={dex ? 'is-set' : undefined} value={dex} onChange={(e) => setQs({ dex: e.target.value || null })} aria-label="DEX">
           <option value="">All DEXes</option>
           {(filters.data?.dexes ?? []).map((d) => (
             <option key={d.id} value={d.id}>
@@ -141,24 +132,47 @@ export function MarketsPage() {
             </option>
           ))}
         </select>
-        <select value={fee} onChange={(e) => setQs({ fee: e.target.value === 'all' ? null : e.target.value })} aria-label="Transfer fee">
-          <option value="all">Transfer fee: All</option>
+        <select
+          className={fee !== 'all' ? 'is-set' : undefined}
+          value={fee}
+          onChange={(e) => setQs({ fee: e.target.value === 'all' ? null : e.target.value })}
+          aria-label="Transfer fee"
+        >
+          <option value="all">Transfer fee: all</option>
           <option value="none">No fee</option>
           <option value="bearing">Fee-bearing</option>
         </select>
-        <select value={status} onChange={(e) => setQs({ status: e.target.value || null })} aria-label="Verification status">
+        <select
+          className={status ? 'is-set' : undefined}
+          value={status}
+          onChange={(e) => setQs({ status: e.target.value || null })}
+          aria-label="Verification status"
+        >
           <option value="">All verified</option>
           <option value="verified">Verified (issuer)</option>
           <option value="corroborated">Verified (independent)</option>
         </select>
-        <label className="toggle">
+        <label className={`toggle ${newOnly ? 'is-set' : ''}`}>
           <input type="checkbox" checked={newOnly} onChange={(e) => setQs({ new: e.target.checked ? '1' : null })} />
           New only
         </label>
-        <label className="toggle">
+        <label className={`toggle ${includeAll ? 'is-set' : ''}`}>
           <input type="checkbox" checked={includeAll} onChange={(e) => setQs({ all: e.target.checked ? '1' : null })} />
           Include assets without pools
         </label>
+        <div className="market-stats">
+          {assets.refreshing ? <span className="spinner" aria-label="Refreshing" /> : null}
+          {data ? (
+            <>
+              <span>
+                <b>{data.total}</b> {data.total === 1 ? 'asset' : 'assets'}
+              </span>
+              <span title={`Sum of live (≤ 60 s) Jupiter token-level volume for the selected timeframe over ${data.liveCount} assets with live data`}>
+                <b>{formatUsdCompact(data.totalVolume)}</b> {tf} volume
+              </span>
+            </>
+          ) : null}
+        </div>
       </div>
 
       {assets.error ? <ErrorBanner message={assets.error} onRetry={assets.reload} /> : null}
@@ -178,7 +192,22 @@ export function MarketsPage() {
       {data && data.items.length === 0 ? (
         <EmptyState title={filtered ? 'No assets match these filters' : 'No tokenized-asset markets discovered yet'}>
           {filtered ? (
-            <button type="button" className="link-button" onClick={() => setQs({ type: null, issuer: null, dex: null, status: null, fee: null, new: null, all: null, q: null })}>
+            <button
+              type="button"
+              className="link-button"
+              onClick={() =>
+                setQs({
+                  type: null,
+                  issuer: null,
+                  dex: null,
+                  status: null,
+                  fee: null,
+                  new: null,
+                  all: null,
+                  q: null,
+                })
+              }
+            >
               Clear filters
             </button>
           ) : (
@@ -201,9 +230,9 @@ export function MarketsPage() {
         </div>
       ) : null}
 
-      <p className="muted small footnote">
-        Live = refreshed within the last 60 seconds; anything older shows —. Volume is Jupiter&apos;s token-level figure across all venues. Meteora share and Top
-        DEX use only live eligible pool volume (the exact verified mint against canonical USDC or SOL; Pump.fun excluded). Expand a row for its pools.
+      <p className="footnote">
+        Live = refreshed within the last 60 seconds; anything older shows —. Volume is Jupiter&apos;s token-level figure across all venues. Meteora share and
+        Top DEX use only live eligible pool volume (the exact verified mint against canonical USDC or SOL; Pump.fun excluded). Expand a row for its pools.
       </p>
     </div>
   );

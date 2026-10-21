@@ -575,6 +575,51 @@ describe('on-chain collector with the Helius lane', () => {
     expect(h.data.calls.filter((c) => c === 'getSignaturesForAddress').length).toBeGreaterThan(freeAuditsBefore);
   });
 
+  it('restart backlog: missing-swap repairs on a busy pool are served first on the lane, not behind gap backfill', async () => {
+    const h = laneHarness();
+    const busy = tracked(POOLS.ttwoUsdc);
+    const others = pools(40, 100);
+    // Every other pool comes back with a 60-minute gap of 40 transactions to backfill (a restart backlog).
+    h.c.setPools([busy, ...others], new Map(others.map((p) => [p.address, 60 * 60_000])), new Map([[busy.address, 60_000], ...others.map((p) => [p.address, 300_000] as const)]));
+    const t0 = Math.floor(h.now() / 1000);
+    for (const [k, p] of others.entries()) {
+      const sigs = Array.from({ length: 40 }, (_, i) => ({ signature: `gap-${k}-${i}`, err: null, blockTime: t0 - 3000 + i * 60 }));
+      h.data.sigs.set(p.address, sigs);
+      for (const s of sigs) h.data.txs.set(s.signature, { blockTime: s.blockTime, meta: { err: null, logMessages: ['Program log: unrelated'] } });
+    }
+    const tick = async () => {
+      h.advance(10_000);
+      h.sockets.forEach((x) => (x.confirmAll(), x.pong()));
+      await h.c.tick();
+    };
+    for (let i = 0; i < 30 && h.c.verification(busy.address) !== null; i++) await tick(); // subscribed and audited once
+    expect(h.c.verification(busy.address)).toBeNull();
+    // 20 swaps the stream never delivered.
+    const swap = swapNote(POOLS.ttwoUsdc);
+    const bt = Math.floor(h.now() / 1000);
+    const lost = Array.from({ length: 20 }, (_, i) => ({ signature: `lost-${i}`, err: null, blockTime: bt + i }));
+    h.data.sigs.set(busy.address, lost);
+    for (const s of lost) h.data.txs.set(s.signature, { blockTime: s.blockTime, meta: { err: null, logMessages: swap.value.logs } });
+    let detectedAt = -1;
+    let repairedAt = -1;
+    for (let i = 0; i < 30 && repairedAt < 0; i++) {
+      await tick();
+      if (detectedAt < 0 && h.c.stats.auditMissing >= 20) detectedAt = i;
+      if (detectedAt >= 0 && h.c.verification(busy.address) === null) repairedAt = i;
+    }
+    const d = h.c.diagnostics([busy.address]);
+    expect(h.c.stats.auditMissing).toBe(20);
+    expect(h.c.stats.auditRepaired).toBe(20);
+    expect(d.gapsQueued).toBeGreaterThan(0); // the backlog is still there…
+    // …but the repairs did not wait for it (this fake lane serves ~10 calls per tick; production ~40).
+    expect(repairedAt - detectedAt).toBeLessThanOrEqual(2);
+    const repaired = d.repairLog.filter((e) => e.kind === 'repaired');
+    expect(repaired).toHaveLength(20);
+    expect(repaired.filter((e) => e.lane === 'helius').length).toBeGreaterThanOrEqual(15);
+    expect(d.lane.repair!.run).toBeGreaterThan(0);
+    expect(d.repairQueue.total).toBe(0);
+  });
+
   it('Helius down: the lane takes nothing and the free provider does the work (still fail-closed and verified)', async () => {
     const h = laneHarness({ heliusDown: true });
     const ps = pools(5);
@@ -855,6 +900,90 @@ describe('on-chain collector', () => {
     expect(h.c.stats.auditRepaired).toBe(2);
     const total = all.slice(0, 3).reduce((s, n) => s + turnoverOf(n)[0]!.quoteRaw / 1e6, 0);
     expect(h.c.volumes.window(POOLS.ttwoUsdc, 120_000, h.now()).volumeUsd).toBeCloseTo(total, 6);
+  });
+
+  it('a repair whose transaction is not available yet does not stall other repairs or audits; its pool stays withheld', async () => {
+    const h = harness();
+    const other: TrackedPool = { ...tracked(POOLS.ttwoUsdc), address: base58Encode(new Uint8Array(32).fill(9)) };
+    h.c.setPools([usdcPool, other], new Map(), new Map([[POOLS.ttwoUsdc, 60_000], [other.address, 60_000]]));
+    await h.c.tick();
+    h.sockets[0]!.confirmAll();
+    for (let i = 0; i < 4; i++) {
+      h.advance(10_000);
+      h.sockets[0]!.pong();
+      await h.c.tick();
+    }
+    const swap = swapNote(POOLS.ttwoUsdc);
+    const bt = Math.floor(h.now() / 1000);
+    // Three swaps never delivered; the first one's transaction is not served yet.
+    h.rpc.sigs.set(POOLS.ttwoUsdc, [0, 1, 2].map((i) => ({ signature: `late-${i}`, err: null, blockTime: bt + i })));
+    for (const i of [1, 2]) h.rpc.txs.set(`late-${i}`, { blockTime: bt + i, meta: { err: null, logMessages: swap.value.logs } });
+    const auditsBefore = h.c.stats.audits;
+    for (let i = 0; i < 12; i++) {
+      h.advance(10_000);
+      h.sockets.forEach((x) => (x.confirmAll(), x.pong()));
+      await h.c.tick();
+    }
+    expect(h.c.stats.auditMissing).toBe(3);
+    expect(h.c.stats.auditRepaired).toBe(2); // the two available ones, despite the stuck one
+    expect(h.c.stats.audits - auditsBefore).toBeGreaterThan(2); // routine audits kept running
+    expect(h.c.verification(other.address)).toBeNull();
+    expect(h.c.verification(POOLS.ttwoUsdc)).toBe('repair pending'); // fail-closed until it can be fetched
+    h.rpc.txs.set('late-0', { blockTime: bt, meta: { err: null, logMessages: swap.value.logs } });
+    for (let i = 0; i < 2; i++) {
+      h.advance(10_000);
+      h.sockets.forEach((x) => x.pong());
+      await h.c.tick();
+    }
+    expect(h.c.stats.auditRepaired).toBe(3);
+    expect(h.c.verification(POOLS.ttwoUsdc)).toBeNull();
+  });
+
+  it('a busy pool resubscribed after a loss does not lose swaps in the switch (no resubscribe / repair loop)', async () => {
+    const h = harness();
+    h.c.setPools([usdcPool], new Map(), new Map([[POOLS.ttwoUsdc, 60_000]]));
+    await h.c.tick();
+    const logs = swapNote(POOLS.ttwoUsdc).value.logs;
+    // The provider streams a subscription's notifications until it is unsubscribed.
+    const live = new Set<number>();
+    const sock = () => h.sockets[h.sockets.length - 1]!;
+    const sync = () => {
+      for (const [, sub] of sock().confirmAll()) live.add(sub);
+      for (const m of sock().sent) if (m.method === 'logsUnsubscribe') live.delete(m.params[0] as number);
+    };
+    const sigs: { signature: string; err: null; blockTime: number }[] = [];
+    let n = 0;
+    // ~1 swap per second (TTWO/USDC runs at ~2.3); every swap is on chain, delivered only on a live subscription.
+    const second = (lose: boolean) => {
+      const signature = `busy-${n++}`;
+      const blockTime = Math.floor(h.now() / 1000);
+      sigs.unshift({ signature, err: null, blockTime });
+      h.rpc.sigs.set(POOLS.ttwoUsdc, sigs);
+      h.rpc.txs.set(signature, { blockTime, meta: { err: null, logMessages: logs } });
+      if (!lose) for (const sub of live) sock().emit(notification(sub, signature, logs));
+    };
+    const run = async (seconds: number, loseFrom = -1, loseTo = -1) => {
+      for (let s = 0; s < seconds; s++) {
+        h.advance(1_000);
+        sync();
+        second(s >= loseFrom && s < loseTo);
+        if (s % 10 === 9) {
+          sock().pong();
+          await h.c.tick();
+          sync();
+        }
+      }
+    };
+    await run(90); // subscribed, audited, nothing lost
+    expect(h.c.stats.auditMissing).toBe(0);
+    await run(30, 5, 10); // the provider drops 5 swaps once
+    await run(480); // eight more minutes of normal streaming
+    expect(h.c.stats.auditResubscribes).toBe(1); // one resubscribe for the real loss…
+    expect(h.c.stats.auditMissing).toBe(5); // …and the switch itself lost nothing
+    expect(h.c.stats.auditRepaired).toBe(5);
+    expect(h.c.verification(POOLS.ttwoUsdc)).toBeNull();
+    const counted = h.c.volumes.window(POOLS.ttwoUsdc, 60 * 60_000, h.now()).trades;
+    expect(counted).toBe(n); // every swap counted exactly once
   });
 
   it('under heavy traffic a slow heartbeat reply does not drop a socket that is still streaming', async () => {

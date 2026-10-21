@@ -10,7 +10,8 @@ import { beforeEach, describe, expect, it } from 'vitest';
 import type { AssetListResponse, AssetPoolsResponse, PoolView } from '../src/shared/api-types';
 import type { Timeframe } from '../src/shared/domain';
 import { LP_WEIGHTS, MIN_SCORE_LIQUIDITY_USD, THIN_LIQUIDITY_USD, scoreUniverse, type LpInput, type LpScore } from '../src/shared/lp-score';
-import { BestLpCell, LpScoreCell, LpScoreLine, lpTitle } from '../src/frontend/components/LpScore';
+import { BestLpCell, LpScoreCell, TransferFeeWarning, lpTier, lpTitle } from '../src/frontend/components/LpScore';
+import { PoolTable } from '../src/frontend/components/PoolTable';
 import { pubkeyBytes } from '../src/worker/lib/base58';
 import { lpInputFor, type LiveDeps, type LivePool } from '../src/worker/live/core';
 import { loadLiveUniverse } from '../src/worker/live/universe';
@@ -357,9 +358,10 @@ describe('LP score universe (API)', () => {
     expect(t.transferFee?.currentBps).toBe(100);
     expect(t.bestLp!.lp).toEqual(p.bestLp!.lp);
     const pools = await (await seed(undefined, 100)).api<AssetPoolsResponse>(`/api/assets/${SPCX}/pools?timeframe=24h`);
-    const html = renderToStaticMarkup(createElement(LpScoreLine, { lp: pools.pools[0]!.lp, timeframe: '24h', ready: true, transferFee: t.transferFee }));
-    expect(html).toContain('⚠ 1.00% transfer fee');
+    const html = renderToStaticMarkup(createElement(PoolTable, { pools: pools.pools, timeframe: '24h', now: pools.generatedAt, transferFee: t.transferFee }));
+    expect(html).toContain('title="⚠ 1.00% transfer fee.'); // ⚠ beside every score of the asset
     expect(html).toContain(`>${t.bestLp!.lp.score}<`);
+    expect(renderToStaticMarkup(createElement(TransferFeeWarning, { fee: t.transferFee }))).toContain('⚠ 1.00% transfer fee');
   });
 
   it('no score at all while the universe is warming up (never ranked against a partial universe)', async () => {
@@ -405,19 +407,58 @@ describe('LP score UI', () => {
     expect(t).toMatch(/not that it is profitable/);
     expect(t).not.toMatch(/APR|annual/i);
     expect(lpTitle(score({ feeSource: 'onchain' }), '5m')).toContain('Fee source: measured on-chain');
-    expect(lpTitle(score({ estimated: true, feeSource: 'estimate' }), '5m')).toContain('≈ indicates the selected-timeframe fee value is estimated rather than directly measured.');
+    expect(lpTitle(score({ estimated: true, feeSource: 'estimate' }), '5m')).toContain(
+      '≈ indicates the selected-timeframe fee value is estimated rather than directly measured.',
+    );
     expect(renderToStaticMarkup(createElement(LpScoreCell, { lp: null, timeframe: '1h', ready: true }))).toContain('>—<');
   });
 
-  it('Meteora card line and Markets BEST LP cell', () => {
-    const line = renderToStaticMarkup(createElement(LpScoreLine, { lp: score({ score: 91, feeYield: 0.0068, turnover: 11.4, thin: false }), timeframe: '1h', ready: true }));
-    expect(line).toContain('LP SCORE');
-    expect(line).toContain('>91<');
-    expect(line).toContain('1H fee yield 0.68% · turnover 11.4x');
-    const cell = renderToStaticMarkup(createElement(BestLpCell, { best: { address: 'x', dexName: 'Meteora', pair: 'TTWO/USDC', lp: score({ score: 92 }) }, timeframe: '1h', ready: true }));
+  it('Meteora primary rows (role, score, LP yield, Vol/TVL) and the Markets BEST LP cell', () => {
+    const pool = {
+      network: 'solana',
+      address: 'P1',
+      dexId: 'meteora',
+      dexName: 'Meteora DLMM',
+      family: 'meteora',
+      familyName: 'Meteora',
+      baseMint: 'A',
+      quoteMint: USDC,
+      pair: 'TTWO / USDC',
+      quoteKind: 'USDC',
+      measured: true,
+      liveAt: Date.now() - 5_000,
+      volumes: { '5m': null, '1h': 20_000, '6h': null, '24h': 90_000 },
+      fees: { '5m': null, '1h': { usd: 68, estimated: false }, '6h': null, '24h': null },
+      onchain: [],
+      warming: [],
+      unverified: [],
+      feeModel: null,
+      lp: score({ score: 91, feeYield: 0.0068, turnover: 11.4, thin: false }),
+      priceUsd: 1,
+      liquidityUsd: 10_000,
+      poolCreatedAt: null,
+      isNew: false,
+      enrichment: null,
+      links: [],
+    } as unknown as PoolView;
+    const line = renderToStaticMarkup(
+      createElement(PoolTable, { pools: [pool], timeframe: '1h', now: Date.now(), lead: 'role', roles: new Map([['P1', 'Top USDC']]) }),
+    );
+    expect(line).toContain('>Top USDC<');
+    expect(line).toMatch(/class="lp-score lp-t1 ">91</);
+    expect(line).toContain('>0.68%<');
+    expect(line).toContain('>11.4x<');
+    for (const h of ['LP Score', 'LP Yield', 'Vol/TVL']) expect(line).toContain(`>${h}<`);
+    const cell = renderToStaticMarkup(
+      createElement(BestLpCell, { best: { address: 'x', dexName: 'Meteora', pair: 'TTWO/USDC', lp: score({ score: 92 }) }, timeframe: '1h', ready: true }),
+    );
     expect(cell).toContain('>92<');
     expect(cell).toContain('title="Meteora · TTWO/USDC');
     expect(renderToStaticMarkup(createElement(BestLpCell, { best: null, timeframe: '1h', ready: true }))).toContain('>—<');
+  });
+
+  it('score colour tiers: 90+ strong accent, 75–89 lighter accent, then neutral', () => {
+    expect([96, 90, 89, 75, 74, 50, 49, 0].map(lpTier)).toEqual(['lp-t1', 'lp-t1', 'lp-t2', 'lp-t2', 'lp-t3', 'lp-t3', 'lp-t4', 'lp-t4']);
   });
 
   it('PoolView carries lp; a stale pool loses it in the browser', async () => {

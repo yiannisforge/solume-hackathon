@@ -58,11 +58,24 @@ export function noScoreReason(timeframe: Timeframe, ready: boolean, liquidityUsd
   return `No LP score: needs live ${tf} volume, ${tf} LP fees and liquidity. Dynamic / adaptive fees are never estimated, and on-chain windows count only when complete and verified.`;
 }
 
-/** "⚠ 1.00% transfer fee" — shown beside every score of an asset that charges one. */
+/**
+ * Colour tier of a score: restrained, not a badge. 90–100 strong accent, 75–89
+ * lighter accent, 50–74 plain text, below 50 increasingly neutral.
+ */
+export function lpTier(score: number): string {
+  if (score >= 90) return 'lp-t1';
+  if (score >= 75) return 'lp-t2';
+  if (score >= 50) return 'lp-t3';
+  return 'lp-t4';
+}
+
+const TAX_TITLE = 'Token-2022 transfer fee charged on every transfer (deposits, withdrawals, swaps). Not included in the LP score.';
+
+/** "⚠ 1.00% transfer fee" — shown with the asset's scores whenever the asset charges one. */
 export function TransferFeeWarning({ fee }: { fee: TransferFeeView | null | undefined }) {
   if (!fee || fee.currentBps <= 0) return null;
   return (
-    <span className="lp-tax" title="Token-2022 transfer fee charged on every transfer (deposits, withdrawals, swaps). Not included in the LP score.">
+    <span className="warn-text" title={TAX_TITLE}>
       ⚠ {feePercent(fee.currentBps)} transfer fee
     </span>
   );
@@ -71,8 +84,17 @@ export function TransferFeeWarning({ fee }: { fee: TransferFeeView | null | unde
 export function ThinBadge({ lp }: { lp: LpScore | null }) {
   if (!lp?.thin) return null;
   return (
-    <span className="lp-thin" title={`Thin liquidity / low capacity: under ${formatUsdCompact(THIN_LIQUIDITY_USD)} in the pool. Kept outside the score.`}>
-      Thin liquidity
+    <span className="flag" title={`Thin liquidity / low capacity: under ${formatUsdCompact(THIN_LIQUIDITY_USD)} in the pool. Kept outside the score.`}>
+      THIN
+    </span>
+  );
+}
+
+function TaxMark({ fee }: { fee: TransferFeeView | null | undefined }) {
+  if (!fee || fee.currentBps <= 0) return null;
+  return (
+    <span className="tax-mark" title={`⚠ ${feePercent(fee.currentBps)} transfer fee. ${TAX_TITLE}`}>
+      ⚠
     </span>
   );
 }
@@ -101,47 +123,22 @@ export function LpScoreCell({
   }
   return (
     <span className="lp-cell" title={lpTitle(lp, timeframe, transferFee)}>
-      <span className={`lp-score ${lp.estimated ? 'is-est' : ''}`}>{scoreText(lp)}</span>
       <ThinBadge lp={lp} />
-      <TransferFeeWarning fee={transferFee} />
+      <TaxMark fee={transferFee} />
+      <span className={`lp-score ${lpTier(lp.score)} ${lp.estimated ? 'is-est' : ''}`}>{scoreText(lp)}</span>
     </span>
   );
 }
 
-/** Meteora card line: "LP SCORE 91 · 1H fee yield 0.68% · turnover 11.4x". */
-export function LpScoreLine({
-  lp,
-  timeframe,
-  ready,
-  transferFee,
-  liquidityUsd,
-}: {
-  lp: LpScore | null;
-  timeframe: Timeframe;
-  ready: boolean;
-  transferFee?: TransferFeeView | null;
-  liquidityUsd?: number | null;
-}) {
-  const tf = TIMEFRAME_LABEL_SHORT[timeframe];
-  if (!lp) {
-    return (
-      <div className="lp-line" title={noScoreReason(timeframe, ready, liquidityUsd)}>
-        <span className="lp-label">LP SCORE</span> <span className="muted">—</span>
-        <TransferFeeWarning fee={transferFee} />
-      </div>
-    );
-  }
-  return (
-    <div className="lp-line" title={lpTitle(lp, timeframe, transferFee)}>
-      <span className="lp-label">LP SCORE</span> <span className={`lp-score big ${lp.estimated ? 'is-est' : ''}`}>{scoreText(lp)}</span>
-      <span className="muted small">
-        {' '}
-        · {tf} fee yield {formatYield(lp.feeYield)} · turnover {formatTurnover(lp.turnover)}
-      </span>
-      <ThinBadge lp={lp} />
-      <TransferFeeWarning fee={transferFee} />
-    </div>
-  );
+/** Timeframe LP fee yield and Volume / TVL as plain numeric cells (the score's two main inputs). */
+export function LpYieldCell({ lp, timeframe }: { lp: LpScore | null; timeframe: Timeframe }) {
+  if (!lp) return <span className="muted">—</span>;
+  return <span title={`${TIMEFRAME_LABEL_SHORT[timeframe]} LP fees / liquidity (not annualised)`}>{formatYield(lp.feeYield)}</span>;
+}
+
+export function LpTurnoverCell({ lp, timeframe }: { lp: LpScore | null; timeframe: Timeframe }) {
+  if (!lp) return <span className="muted">—</span>;
+  return <span title={`${TIMEFRAME_LABEL_SHORT[timeframe]} volume / liquidity`}>{formatTurnover(lp.turnover)}</span>;
 }
 
 /** Markets BEST LP cell: the asset's highest pool score; tooltip names the pool ("Meteora · TTWO/USDC"). */
@@ -154,11 +151,10 @@ export function BestLpCell({ best, timeframe, ready, transferFee }: { best: Best
     );
   }
   const where = `${best.dexName}${best.pair ? ` · ${best.pair}` : ''}`;
-  const taxed = transferFee && transferFee.currentBps > 0;
   return (
     <span className="lp-cell" title={`${where}\n\n${lpTitle(best.lp, timeframe, transferFee)}`}>
-      <span className={`lp-score ${best.lp.estimated ? 'is-est' : ''}`}>{scoreText(best.lp)}</span>
-      {taxed ? <span className="lp-tax-mark">⚠</span> : null}
+      <TaxMark fee={transferFee} />
+      <span className={`lp-score ${lpTier(best.lp.score)} ${best.lp.estimated ? 'is-est' : ''}`}>{scoreText(best.lp)}</span>
     </span>
   );
 }

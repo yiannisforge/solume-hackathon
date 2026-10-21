@@ -9,18 +9,15 @@ export const TIMEFRAME_LABELS: Record<Timeframe, string> = {
 
 export const TIMEFRAME_SHORT: Record<Timeframe, string> = { '5m': '5M', '1h': '1H', '6h': '6H', '24h': '24H' };
 
-/** The single global timeframe control for the Markets screen. */
+/** The single global timeframe control for the Markets screen: compact 5M / 1H / 6H / 24H buttons. */
 export function TimeframeSelect({ value, onChange }: { value: Timeframe; onChange: (tf: Timeframe) => void }) {
   return (
-    <label className="tf-select">
-      <span>Timeframe</span>
-      <select value={value} onChange={(e) => onChange(e.target.value as Timeframe)} aria-label="Timeframe">
-        {TIMEFRAMES.map((tf) => (
-          <option key={tf} value={tf}>
-            {TIMEFRAME_LABELS[tf]}
-          </option>
-        ))}
-      </select>
-    </label>
+    <div className="tf-select" role="group" aria-label="Timeframe">
+      {TIMEFRAMES.map((tf) => (
+        <button key={tf} type="button" className={tf === value ? 'active' : undefined} aria-pressed={tf === value} title={TIMEFRAME_LABELS[tf]} onClick={() => onChange(tf)}>
+          {TIMEFRAME_SHORT[tf]}
+        </button>
+      ))}
+    </div>
   );
 }

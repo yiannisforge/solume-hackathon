@@ -133,6 +133,10 @@ interface PoolEntry extends TrackedPool {
   subscribedAt: number | null;
   /** Audits never look before this (first subscription of this instance + 5 s; earlier time is restored/backfilled). */
   auditFloor: number | null;
+  /** The last audit could not list the whole interval (retried on the lane with full pages). */
+  lastAuditIncomplete: boolean;
+  /** Subscription being replaced (make-before-break resubscribe): unsubscribed once the new one is confirmed. */
+  replacingSub: number | null;
   /** Everything up to here has been verified against the chain's signature list. */
   auditedTo: number | null;
   lastAuditOkAt: number | null;
@@ -216,6 +220,33 @@ export const COVERAGE_TRUSTED_FROM = Date.UTC(2026, 9, 20, 22, 4, 36);
 
 const ZERO_SIGNATURE = /^1{64}$/;
 
+interface Repair {
+  pool: string;
+  signature: string;
+  blockTime: number;
+  queuedAt: number;
+  attempts: number;
+  lastError?: string;
+}
+
+interface RepairEvent {
+  t: number;
+  kind: 'missing' | 'repaired' | 'repair_failed' | 'incomplete' | 'resubscribe';
+  pool: string;
+  lane?: string;
+  n?: number;
+  waitedSec?: number;
+  attempts?: number;
+  error?: string;
+  behindSec?: number;
+  fromStartSec?: number;
+  toStartSec?: number;
+  subscribedAtStartSec?: number | null;
+  auditedFromStartSec?: number;
+  conn?: number | null;
+  queued?: number;
+}
+
 const isRateLimited = (err: unknown) => /rate limit|cooling down|429/i.test(errorMessage(err));
 
 /**
@@ -274,6 +305,9 @@ export class OnchainCollector {
     auditMissing: 0,
     auditRepaired: 0,
     auditResubscribes: 0,
+    /** Audits that found a signature already repaired once (should stay 0). */
+    auditRediscovered: 0,
+    repairFetchFailures: 0,
     backfilledSwaps: 0,
     backfilledGaps: 0,
     unrecoveredGaps: 0,
@@ -281,7 +315,23 @@ export class OnchainCollector {
     restoredMinutes: 0,
   };
 
-  constructor(private readonly deps: CollectorDeps) {}
+  /** When this instance started (restart-relative timings in diagnostics). */
+  private readonly startedAt: number;
+  /** Repair-path events (diagnostics only): missing-swap detections, repairs, failures, incomplete audits, resubscribes. */
+  private readonly repairLog: RepairEvent[] = [];
+  /** Helius pass per priority: tasks offered, run, failed, total ms (diagnostics only). */
+  private readonly laneStats: Record<string, { offered: number; run: number; failed: number; ms: number }> = {};
+  /** Signatures repaired recently (to detect the same transaction being rediscovered). */
+  private readonly repairedSigs = new Map<string, number>();
+
+  constructor(private readonly deps: CollectorDeps) {
+    this.startedAt = deps.now();
+  }
+
+  private logRepair(ev: Omit<RepairEvent, 't'>) {
+    this.repairLog.push({ t: this.deps.now(), ...ev });
+    if (this.repairLog.length > 400) this.repairLog.splice(0, this.repairLog.length - 400);
+  }
 
   // ---- lifecycle --------------------------------------------------------------
 
@@ -384,6 +434,8 @@ export class OnchainCollector {
         resumeFrom,
         subscribedAt: null,
         auditFloor: null,
+        lastAuditIncomplete: false,
+        replacingSub: null,
         auditedTo: null,
         lastAuditOkAt: null,
         nextAuditAt: 0,
@@ -523,6 +575,7 @@ export class OnchainCollector {
         e.resumeFrom = coverageEnd;
       }
       e.subId = null;
+      e.replacingSub = null;
     }
     conn.subToPool.clear();
     conn.pendingReq.clear();
@@ -606,6 +659,18 @@ export class OnchainCollector {
       const entry = this.pools.get(pool);
       if (!entry) return;
       if (typeof msg.result === 'number') {
+        if (entry.replacingSub !== null && entry.subId !== null) {
+          // Make-before-break: the new subscription is live; drop the old one (notifications on both were deduplicated).
+          const old = entry.replacingSub;
+          entry.replacingSub = null;
+          conn.subToPool.delete(old);
+          this.send(conn, { jsonrpc: '2.0', id: reqIds++, method: 'logsUnsubscribe', params: [old] });
+          entry.subId = msg.result;
+          entry.subscribedAt = now;
+          conn.subToPool.set(msg.result, pool);
+          if (conn.pendingReq.size === 0) this.pumpSubscriptions(conn);
+          return;
+        }
         entry.subId = msg.result;
         entry.subscribedAt = now;
         if (entry.auditFloor === null) {
@@ -638,7 +703,9 @@ export class OnchainCollector {
       } else {
         // Rejected (rate limit): retry on this connection later.
         this.stats.subscribeErrors++;
-        conn.queue.push(pool);
+        // A rejected replacement: the old subscription is still live (a later audit decides again).
+        if (entry.replacingSub !== null) entry.replacingSub = null;
+        else conn.queue.push(pool);
       }
       if (conn.pendingReq.size === 0) this.pumpSubscriptions(conn);
       return;
@@ -771,7 +838,9 @@ export class OnchainCollector {
           if (now - r.sentAt < COLLECTOR_LIMITS.subscribeTimeoutMs) continue;
           conn.pendingReq.delete(id);
           this.stats.subscribeTimeouts++;
-          if (conn.pools.has(r.pool) && this.pools.get(r.pool)?.subId === null) conn.queue.push(r.pool);
+          const pe = this.pools.get(r.pool);
+          if (pe && pe.replacingSub !== null) pe.replacingSub = null;
+          else if (conn.pools.has(r.pool) && pe?.subId === null) conn.queue.push(r.pool);
         }
         // Watchdog: every pool of an open socket is subscribed, queued or awaiting a reply.
         const inFlight = new Set([...conn.queue, ...[...conn.pendingReq.values()].map((r) => r.pool)]);
@@ -809,9 +878,14 @@ export class OnchainCollector {
 
   /**
    * Helius lane (its own budget, optional): high-value work first, concurrently
-   * within the lane's limits — expanded-asset audits, gap backfill, missing-swap
-   * repairs and truncated-log lookups, then first audits after a (re)start.
-   * Anything the lane cannot take stays queued for the free-provider pass.
+   * within the lane's limits. Order: missing-swap repairs and truncated-log
+   * lookups (a finite set of single calls; each pool waiting on one is blocked),
+   * expanded-asset audits, then pool by pool in selection priority: the pool's
+   * gap backfill and its unblocking audit (never audited since the (re)start,
+   * overdue, or last audit incomplete). After a restart there are hundreds of
+   * gaps; they no longer hold repairs back, and a low-priority pool's gap no
+   * longer delays a busy pool's audit. Anything the lane cannot take stays
+   * queued for the free-provider pass.
    */
   private async heliusPass(deadline: number): Promise<void> {
     const rpc = this.deps.rpc;
@@ -822,17 +896,24 @@ export class OnchainCollector {
     const due = [...this.pools.values()]
       .filter((e) => e.subId !== null && e.auditFloor !== null && now >= e.nextAuditAt)
       .sort((a, b) => a.nextAuditAt - b.nextAuditAt);
-    for (const e of due)
-      if (e.auditMs <= COLLECTOR_LIMITS.expandedAuditMs)
-        tasks.push({ lane: 'expanded', run: () => this.auditPool(e, COLLECTOR_LIMITS.auditPages, 'expanded') });
-    const gaps = [...this.gaps].sort((a, b) => (this.priority.get(a.pool) ?? 1e9) - (this.priority.get(b.pool) ?? 1e9));
-    for (const g of gaps) tasks.push({ lane: 'gap', run: () => this.gapTask(g) });
     for (const r of [...this.repairs]) tasks.push({ lane: 'repair', run: () => this.repairTask(r) });
     for (const fb of [...this.fallbacks]) tasks.push({ lane: 'repair', run: () => this.fallbackTask(fb) });
     for (const e of due)
-      if (e.auditMs > COLLECTOR_LIMITS.expandedAuditMs && e.lastAuditOkAt === null)
-        tasks.push({ lane: 'recovery', run: () => this.auditPool(e, COLLECTOR_LIMITS.auditPages, 'recovery') });
+      if (e.auditMs <= COLLECTOR_LIMITS.expandedAuditMs)
+        tasks.push({ lane: 'expanded', run: () => this.auditPool(e, COLLECTOR_LIMITS.auditPages, 'expanded') });
+    // Then pool by pool in selection priority (looked-at assets, then by volume): its gap backfill, then its
+    // unblocking audit — so the busiest pools are complete and verified first, and a quiet pool's gap
+    // never holds back a busy pool's audit (or the reverse).
+    const prio = (pool: string) => this.priority.get(pool) ?? 1e9;
+    const perPool: { p: number; k: number; task: Task }[] = [];
+    for (const g of this.gaps) perPool.push({ p: prio(g.pool), k: 0, task: { lane: 'gap', run: () => this.gapTask(g) } });
+    for (const e of due)
+      if (e.auditMs > COLLECTOR_LIMITS.expandedAuditMs && this.auditBlocked(e, now))
+        perPool.push({ p: prio(e.address), k: 1, task: { lane: 'recovery', run: () => this.auditPool(e, COLLECTOR_LIMITS.auditPages, 'recovery') } });
+    perPool.sort((a, b) => a.p - b.p || a.k - b.k);
+    for (const x of perPool) tasks.push(x.task);
     if (tasks.length === 0) return;
+    for (const t of tasks) (this.laneStats[t.lane] ??= { offered: 0, run: 0, failed: 0, ms: 0 }).offered++;
     const passDeadline = Math.min(deadline, now + COLLECTOR_LIMITS.heliusPassMs);
     let next = 0;
     let idleWaits = 0;
@@ -852,14 +933,30 @@ export class OnchainCollector {
         idleWaits = 0;
         next++;
         this.stats.heliusTasks++;
+        const ls = this.laneStats[t.lane]!;
+        const t0 = this.deps.now();
+        ls.run++;
         try {
           await t.run();
         } catch {
+          ls.failed++;
           // left queued; retried next tick (lane or free provider)
+        } finally {
+          ls.ms += this.deps.now() - t0;
         }
       }
     };
     await Promise.all(Array.from({ length: COLLECTOR_LIMITS.heliusConcurrency }, worker));
+  }
+
+  /**
+   * A pool whose windows are withheld because its audit is not keeping up: never
+   * audited since the (re)start, overdue (see verification()), or its last audit
+   * could not list the whole interval (a busy pool behind by more pages than the
+   * free budget allows per tick).
+   */
+  private auditBlocked(e: PoolEntry, now: number): boolean {
+    return e.lastAuditOkAt === null || e.lastAuditIncomplete || now - e.lastAuditOkAt > 2 * e.auditMs + 30_000;
   }
 
   private async gapTask(gap: Gap) {
@@ -876,20 +973,45 @@ export class OnchainCollector {
     }
   }
 
-  private async repairTask(r: { pool: string; signature: string; blockTime: number }) {
+  private async repairTask(r: Repair) {
     if (!this.repairs.includes(r)) return;
-    const tx = await this.rpcCall<{ slot?: number; blockTime: number | null; meta: { err: unknown; logMessages?: string[] | null } | null } | null>(
-      'getTransaction',
-      [r.signature, TX_OPTIONS],
-      'repair',
-    );
-    if (!tx) return; // not available yet: stays queued
+    r.attempts++;
+    let tx: { slot?: number; blockTime: number | null; meta: { err: unknown; logMessages?: string[] | null } | null } | null;
+    try {
+      tx = await this.rpcCall('getTransaction', [r.signature, TX_OPTIONS], 'repair');
+    } catch (err) {
+      this.repairFailed(r, 'helius', errorMessage(err));
+      throw err;
+    }
+    if (!tx) {
+      this.repairFailed(r, 'helius', 'transaction not available yet');
+      return; // not available yet: stays queued
+    }
     const i = this.repairs.indexOf(r);
     if (i >= 0) this.repairs.splice(i, 1);
+    this.repaired(r, 'helius', tx);
     if (!tx.meta || tx.meta.err || !tx.meta.logMessages) return;
     const bt = (tx.blockTime ?? r.blockTime) * 1000;
     const t = this.clock.references > 0 && tx.slot ? Math.min(bt + 999, Math.max(bt, this.clock.timeOf(tx.slot, bt + 999))) : bt + 500;
     if (this.ingestLogs(r.pool, r.signature, tx.meta.logMessages, t, true)) this.stats.auditRepaired++;
+  }
+
+  private repaired(r: Repair, lane: string, tx: { meta: { err: unknown; logMessages?: string[] | null } | null }) {
+    this.repairedSigs.set(r.signature, this.deps.now());
+    // Nothing to ingest (failed / no logs): still remembered as handled, so a later overlapping audit does not
+    // report the same transaction as missing again.
+    if (!tx.meta || tx.meta.err || !tx.meta.logMessages) {
+      const seen = this.seen.get(r.pool) ?? new Map<string, number>();
+      seen.set(r.signature, this.deps.now());
+      this.seen.set(r.pool, seen);
+    }
+    this.logRepair({ kind: 'repaired', pool: r.pool, lane, waitedSec: Math.round((this.deps.now() - r.queuedAt) / 1000), attempts: r.attempts, ...(tx.meta?.err ? { error: 'failed tx' } : !tx.meta?.logMessages ? { error: 'no logs' } : {}) });
+  }
+
+  private repairFailed(r: Repair, lane: string, error: string) {
+    this.stats.repairFetchFailures++;
+    r.lastError = error.slice(0, 120);
+    this.logRepair({ kind: 'repair_failed', pool: r.pool, lane, attempts: r.attempts, error: r.lastError });
   }
 
   private async fallbackTask(fb: { pool: string; signature: string; t: number; attempts: number }) {
@@ -1010,11 +1132,7 @@ export class OnchainCollector {
 
   /** Pool → position in the selection (looked-at assets, then by volume): backfill order. */
   private priority = new Map<string, number>();
-  private readonly repairs: {
-    pool: string;
-    signature: string;
-    blockTime: number;
-  }[] = [];
+  private readonly repairs: Repair[] = [];
 
   /**
    * Verification (the free stream can silently drop notifications on a live
@@ -1029,10 +1147,18 @@ export class OnchainCollector {
    * so a restart (empty dedupe set) cannot double count.
    */
   private async audit(budget: number, deadline: number): Promise<number> {
-    // Repairs found by earlier audits first.
-    while (budget > 0 && this.repairs.length > 0 && this.deps.now() < deadline) {
+    // Repairs found by earlier audits first, but at most half the budget while
+    // other pools are due, so a backlog of repairs cannot make every other pool overdue.
+    const anyDue = [...this.pools.values()].some((e) => e.subId !== null && e.auditFloor !== null && this.deps.now() >= e.nextAuditAt);
+    let repairBudget = anyDue ? Math.ceil(budget / 2) : budget;
+    const tried = new Set<Repair>();
+    while (budget > 0 && repairBudget > 0 && this.repairs.length > 0 && this.deps.now() < deadline) {
       const r = this.repairs[0]!;
+      if (tried.has(r)) break; // every queued repair tried once this tick
+      tried.add(r);
       budget--;
+      repairBudget--;
+      r.attempts++;
       try {
         const tx = await this.deps.rpc.call<{
           slot?: number;
@@ -1041,13 +1167,17 @@ export class OnchainCollector {
         } | null>('getTransaction', [r.signature, TX_OPTIONS]);
         if (!tx) throw new Error('transaction not available yet');
         this.repairs.shift();
+        this.repaired(r, 'free', tx);
         if (!tx.meta || tx.meta.err || !tx.meta.logMessages) continue;
         const bt = (tx.blockTime ?? r.blockTime) * 1000;
         const t = this.clock.references > 0 && tx.slot ? Math.min(bt + 999, Math.max(bt, this.clock.timeOf(tx.slot, bt + 999))) : bt + 500;
         if (this.ingestLogs(r.pool, r.signature, tx.meta.logMessages, t, true)) this.stats.auditRepaired++;
-      } catch {
-        // Keep it queued (the pool stays unverified meanwhile); retried next tick.
-        return 0;
+      } catch (err) {
+        this.repairFailed(r, 'free', errorMessage(err));
+        // Keep it queued (the pool stays unverified meanwhile), behind the others; retried next tick.
+        this.repairs.push(this.repairs.shift()!);
+        // A failing / rate-limited RPC: no more calls this tick (the client is cooling down).
+        if (!/not available yet/.test(errorMessage(err))) return 0;
       }
     }
     const now = this.deps.now();
@@ -1108,10 +1238,13 @@ export class OnchainCollector {
     if (!reached) {
       // More signatures than one audit may list: this interval stays unverified (the pool fails closed).
       this.stats.auditIncomplete++;
+      entry.lastAuditIncomplete = true;
+      this.logRepair({ kind: 'incomplete', pool: entry.address, lane: lane ?? 'free', n: calls, behindSec: Math.round((now - from) / 1000) });
       entry.nextAuditAt = now + COLLECTOR_LIMITS.auditRetryMs;
       return calls;
     }
     const seen = this.seen.get(entry.address);
+    for (const x of sigs) if (!seen?.has(x.signature) && this.repairedSigs.has(x.signature)) this.stats.auditRediscovered++;
     const missing = sigs.filter(
       (x) =>
         !x.err &&
@@ -1124,10 +1257,25 @@ export class OnchainCollector {
     );
     entry.auditedTo = to;
     entry.lastAuditOkAt = now;
+    entry.lastAuditIncomplete = false;
     entry.nextAuditAt = now + entry.auditMs;
     if (missing.length === 0) return calls;
     this.stats.auditMissing += missing.length;
-    for (const m of missing) this.repairs.push({ pool: entry.address, signature: m.signature, blockTime: m.blockTime! });
+    for (const m of missing) this.repairs.push({ pool: entry.address, signature: m.signature, blockTime: m.blockTime!, queuedAt: now, attempts: 0 });
+    const bts = missing.map((m) => m.blockTime! * 1000);
+    this.logRepair({
+      kind: 'missing',
+      pool: entry.address,
+      lane: lane ?? 'free',
+      n: missing.length,
+      // Block times of the missing swaps, relative to this instance's start and to the pool's current subscription.
+      fromStartSec: Math.round((Math.min(...bts) - this.startedAt) / 1000),
+      toStartSec: Math.round((Math.max(...bts) - this.startedAt) / 1000),
+      subscribedAtStartSec: entry.subscribedAt === null ? null : Math.round((entry.subscribedAt - this.startedAt) / 1000),
+      auditedFromStartSec: Math.round((from - this.startedAt) / 1000),
+      conn: entry.conn?.id ?? null,
+      queued: this.repairs.length,
+    });
     this.deps.log.warn('onchain.audit_missing', { pool: entry.address, missing: missing.length });
     const conn = entry.conn;
     if (conn) {
@@ -1138,14 +1286,17 @@ export class OnchainCollector {
         if (e && e !== entry) e.nextAuditAt = Math.min(e.nextAuditAt, now);
       }
     }
-    if (missing.length >= 3 && conn?.state === 'open' && entry.subId !== null) {
-      // The subscription looks dead: subscribe again (coverage and audit continuity are kept; audits cover the switch).
+    if (missing.length >= 3 && conn?.state === 'open' && entry.subId !== null && entry.replacingSub === null) {
+      // The subscription looks dead: subscribe again, make-before-break — the old subscription keeps streaming
+      // until the new one is confirmed (overlap deduplicated), so the switch itself loses no swaps. (Before, the
+      // pool was unsubscribed until the next tick; on a busy pool that gap held ≥ 3 swaps, so the next audit
+      // resubscribed again: a self-sustaining loop of losses and repairs.)
       this.stats.auditResubscribes++;
-      conn.subToPool.delete(entry.subId);
-      this.send(conn, { jsonrpc: '2.0', id: reqIds++, method: 'logsUnsubscribe', params: [entry.subId] });
-      entry.subId = null;
-      entry.subscribedAt = null;
-      conn.queue.push(entry.address);
+      this.logRepair({ kind: 'resubscribe', pool: entry.address, n: missing.length, conn: conn.id });
+      entry.replacingSub = entry.subId;
+      const id = reqIds++;
+      conn.pendingReq.set(id, { pool: entry.address, sentAt: now });
+      this.send(conn, { jsonrpc: '2.0', id, method: 'logsSubscribe', params: [{ mentions: [entry.address] }, { commitment: 'confirmed' }] });
     }
     return calls;
   }
@@ -1277,6 +1428,7 @@ export class OnchainCollector {
 
   private pruneSeen(now: number) {
     for (const [, m] of this.seen) for (const [sig, t] of m) if (now - t > COLLECTOR_LIMITS.dedupeMs) m.delete(sig);
+    for (const [sig, t] of this.repairedSigs) if (now - t > COLLECTOR_LIMITS.dedupeMs) this.repairedSigs.delete(sig);
   }
 
   // ---- persistence ----------------------------------------------------------------
@@ -1407,6 +1559,11 @@ export class OnchainCollector {
         auditEverySec: e ? Math.round(e.auditMs / 1000) : null,
         lastAuditOkAgoSec: e?.lastAuditOkAt ? Math.round((now - e.lastAuditOkAt) / 1000) : null,
         verifiedLagSec: e?.auditedTo ? Math.round((now - e.auditedTo) / 1000) : null,
+        repairsQueued: this.repairs.filter((r) => r.pool === a).length,
+        oldestRepairSec: (() => {
+          const q = this.repairs.filter((r) => r.pool === a);
+          return q.length > 0 ? Math.round((now - Math.min(...q.map((r) => r.queuedAt))) / 1000) : null;
+        })(),
         quote: e?.quote ?? null,
         subscribed: e?.subId != null,
         observedSinceSec: (() => {
@@ -1454,6 +1611,19 @@ export class OnchainCollector {
       pendingPricing: this.pending.length,
       gapsQueued: this.gaps.length,
       fallbacksQueued: this.fallbacks.length,
+      uptimeSec: Math.round((now - this.startedAt) / 1000),
+      repairQueue: {
+        total: this.repairs.length,
+        oldestSec: this.repairs.length > 0 ? Math.round((now - Math.min(...this.repairs.map((r) => r.queuedAt))) / 1000) : null,
+        maxAttempts: this.repairs.reduce((m, r) => Math.max(m, r.attempts), 0),
+        errors: [...new Set(this.repairs.map((r) => r.lastError).filter(Boolean))].slice(0, 5),
+      },
+      lane: this.laneStats,
+      // Restart-relative event log (seconds since this instance started); filtered to the requested pools when given.
+      repairLog: this.repairLog
+        .filter((ev) => addresses.length === 0 || addresses.includes(ev.pool))
+        .slice(-150)
+        .map((ev) => ({ ...ev, t: Math.round((ev.t - this.startedAt) / 1000) })),
       unrecovered: this.unrecovered.slice(-20),
       stats: { ...this.stats },
       rpc: this.deps.rpc.health(),

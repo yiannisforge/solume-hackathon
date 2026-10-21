@@ -38,14 +38,16 @@ export function CandidatesPage() {
 
   return (
     <div className="page">
-      <section className="panel">
-        <h2>Candidates</h2>
-        <p className="muted small">
+      <div className="page-head">
+        <h1>Candidates</h1>
+        <span className="muted">Possible tokenized assets awaiting proof of identity — never shown in Markets</span>
+      </div>
+      <p className="intro">
           Mints that might be tokenized assets — seen in new pools or listed by a single independent registry — but whose identity is not yet proven. Candidates never
           appear in Markets. A candidate is admitted only when an issuer source lists the exact mint (Verified) or enough trusted independent registries do (Verified (independent));
           naming heuristics alone can never admit one.
         </p>
-        <div className="filters">
+        <div className="market-toolbar">
           <input type="search" placeholder="Search symbol, name or mint" value={search} onChange={(e) => setSearch(e.target.value)} maxLength={64} aria-label="Search candidates" />
           <select value={status} onChange={(e) => setStatus(e.target.value)} aria-label="Candidate status">
             {STATUS_OPTIONS.map((o) => (
@@ -54,11 +56,17 @@ export function CandidatesPage() {
               </option>
             ))}
           </select>
-          {res.data ? <span className="muted">{res.data.total} total</span> : null}
+          {res.data ? (
+            <div className="market-stats">
+              <span>
+                <b>{res.data.total}</b> total
+              </span>
+            </div>
+          ) : null}
         </div>
         {res.error ? <ErrorBanner message={res.error} onRetry={res.reload} /> : null}
         <div className="table-scroll">
-          <table className="candidate-table">
+          <table className="grid candidate-table">
             <thead>
               <tr>
                 <th>Symbol</th>
@@ -99,7 +107,6 @@ export function CandidatesPage() {
           </table>
         </div>
         {res.data && res.data.items.length === 0 ? <EmptyState title="No candidates in this view" /> : null}
-      </section>
     </div>
   );
 }

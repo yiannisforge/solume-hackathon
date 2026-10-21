@@ -106,7 +106,7 @@ export function AssetTable(props: Props) {
 
   return (
     <div className="table-scroll main">
-      <table className="asset-table">
+      <table className="grid asset-table">
         <thead>
           <tr>
             <SortHeader field="symbol" label="Token" props={props} />
@@ -158,18 +158,17 @@ export function AssetTable(props: Props) {
                     <div className="token-cell">
                       <span className="chevron">{open ? '▾' : '▸'}</span>
                       <TokenIcon url={a.logoUrl} symbol={a.symbol} />
-                      <span className="token-text">
-                        <span className="symbol">
-                          {a.symbol}
-                          {a.status === 'corroborated' ? (
-                            <span className="corroborated-mark" title="Verified (independent): exact mint confirmed by sufficient trusted independent evidence; no issuer source">
-                              ◇
-                            </span>
-                          ) : null}
+                      <span className="symbol">{a.symbol}</span>
+                      {a.status === 'corroborated' ? (
+                        <span
+                          className="corroborated-mark"
+                          title="Verified (independent): exact mint confirmed by sufficient trusted independent evidence; no issuer source"
+                        >
+                          ◇
                         </span>
-                        <span className="token-name" title={a.name}>
-                          {a.underlyingName ?? a.name}
-                        </span>
+                      ) : null}
+                      <span className="token-name" title={a.name}>
+                        {a.underlyingName ?? a.name}
                       </span>
                       {a.isNew ? (
                         <Badge>NEW ASSET</Badge>
@@ -198,7 +197,7 @@ export function AssetTable(props: Props) {
                     <TransferFeeBadge fee={a.transferFee} />
                   </td>
                   <td className="hide-sm">
-                    <Sparkline points={a.sparkline} />
+                    <Sparkline points={a.sparkline} width={76} height={18} />
                   </td>
                 </tr>
                 {open ? (

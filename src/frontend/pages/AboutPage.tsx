@@ -3,8 +3,10 @@ import { StatusBadge } from '../components/common';
 export function AboutPage() {
   return (
     <div className="page narrow">
-      <section className="panel prose">
-        <h2>About Solume</h2>
+      <article className="prose">
+        <div className="page-head">
+          <h1>About Solume</h1>
+        </div>
         <p>
           Solume (SOL + volume) is a live screener for genuine tokenized assets trading on Solana — tokenized stocks, ETFs, pre-IPO equity, treasuries, commodities,
           funds and credit. It answers one question quickly: <em>what is trading right now, how much, and where?</em>
@@ -58,15 +60,15 @@ export function AboutPage() {
         </p>
         <p>
           <strong>Fees</strong> are the trading fees the DEX reports for the timeframe. ≈ marks an estimate, made only for fixed-fee pools (fixed rate × live
-          volume). Dynamic or adaptive fees are never estimated; without a reliable figure Solume shows —. <strong>DEX info</strong> shows the pool type and
+          volume). Dynamic or adaptive fees are never estimated; without a reliable figure Solume shows —. <strong>Pool info</strong> shows the pool type and
           configured fee, e.g. “DLMM · Bin 10 · 0.10%” or “CLMM · Tick 60 · 0.25%”.
         </p>
         <p>
           <strong>Transfer fee</strong> is read directly from the token’s mint account. Some Token-2022 assets charge a fee on every transfer — including swaps and
           adding or removing liquidity — so repeated LP actions compound the cost. “0% · mutable” means the fee is zero today but an authority can change it.
         </p>
-        <p className="muted small">Solume is a read-only discovery tool using only free data sources. Nothing here is investment advice.</p>
-      </section>
+        <p className="footnote">Solume is a read-only discovery tool using only free data sources. Nothing here is investment advice.</p>
+      </article>
     </div>
   );
 }
