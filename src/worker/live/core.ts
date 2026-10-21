@@ -21,7 +21,7 @@
  */
 import { LIVE_MAX_AGE_MS, type Timeframe } from '../../shared/domain';
 import { USDC_MINT, WSOL_MINT, dexFamily } from '../../shared/eligibility';
-import { bestByAsset, scoreUniverse, type LpInput, type LpScore } from '../../shared/lp-score';
+import { LP_WINDOWS, bestByAsset, scoreUniverse, type LpInput, type LpScore, type LpWindow } from '../../shared/lp-score';
 import type { FeeValue } from '../../shared/pools';
 import type { HttpClient } from '../lib/http';
 import type { Logger } from '../lib/log';
@@ -120,10 +120,10 @@ export interface LiveResponse {
   /** Eligible pools a source listed that the request did not (to store as structure). */
   discovered: NormalizedPool[];
   /** LP Opportunity Score of the requested pools, ranked against every scoreable live pool (request.tf). */
-  lp: Record<string, LpScore>;
-  /** Best LP score per asset across the same universe (for the Markets BEST LP column and sort). */
-  bestLp: Record<string, { address: string; dexId: string; score: LpScore }>;
-  /** The universe is live enough to rank (otherwise lp / bestLp are empty: scores warming up). */
+  lp: Record<LpWindow, Record<string, LpScore>>;
+  /** Best LP score per asset and window (1h, 24h) across the same universe. */
+  bestLp: Record<LpWindow, Record<string, { address: string; dexId: string; score: LpScore }>>;
+  /** Both LP universes are live enough to rank (otherwise lp / bestLp are empty: scores warming up). */
   lpReady: boolean;
 }
 
@@ -562,13 +562,21 @@ export class LiveMarketCore {
       if (s && now - s.at <= LIVE_MAX_AGE_MS) pools[p.address] = s;
     }
     // LP scores: ranked against the whole live universe for the timeframe (not this request's subset).
-    const universe = this.lpUniverse(req.tf, now);
-    const lp: Record<string, LpScore> = {};
-    for (const a of Object.keys(pools)) {
-      const sc = universe.scores.get(a);
-      if (sc) lp[a] = sc;
+    // Fixed windows (1h, 24h), whatever timeframe is on screen.
+    const lp = {} as LiveResponse['lp'];
+    const bestLp = {} as LiveResponse['bestLp'];
+    let lpReady = true;
+    for (const w of LP_WINDOWS) {
+      const universe = this.lpUniverse(w, now);
+      lpReady &&= universe.ready;
+      lp[w] = {};
+      for (const a of Object.keys(pools)) {
+        const sc = universe.scores.get(a);
+        if (sc) lp[w][a] = sc;
+      }
+      bestLp[w] = universe.best;
     }
-    return { now, tokens, pools, discovered, lp, bestLp: universe.best, lpReady: universe.ready };
+    return { now, tokens, pools, discovered, lp, bestLp, lpReady };
   }
 
   /**
@@ -598,8 +606,8 @@ export class LiveMarketCore {
   private lpCache = new Map<Timeframe, LpUniverse>();
 
   /**
-   * Every live (≤ 60 s), displayable eligible pool with valid inputs for the
-   * timeframe, scored together — whatever page, filter or asset is on screen.
+   * Every live (≤ 60 s), displayable eligible Meteora pool with valid inputs for
+   * the timeframe, scored together — whatever page, filter or asset is on screen.
    * Served only once the universe is live enough (≥ 90 % of its pools, with the
    * timeframe's window); otherwise no score at all, never a partial ranking.
    * Cached for 1 s (and dropped whenever a pool snapshot changes) so concurrent requests see one ranking.
@@ -613,6 +621,8 @@ export class LiveMarketCore {
     if (ready) {
       for (const p of this.pools.values()) {
         if (p.missing || now - p.at > LIVE_MAX_AGE_MS) continue;
+        // Meteora-focused product: the percentile population is Meteora pools only.
+        if (dexFamily(p.dexId) !== LP_UNIVERSE_FAMILY) continue;
         // Same rule as the pool list: dust with no volume is not displayed, so not ranked.
         if ((p.liquidityUsd ?? 0) < 100 && !((p.volume['24h'] ?? 0) > 0) && !((p.volume[tf] ?? 0) > 0)) continue;
         const input = lpInputFor(this.withWindows(p, now), tf);
@@ -664,6 +674,9 @@ export class LiveMarketCore {
     };
   }
 }
+
+/** DEX family whose pools form the LP score universe (Solume is Meteora-focused). */
+export const LP_UNIVERSE_FAMILY = 'meteora';
 
 interface LpUniverse {
   at: number;

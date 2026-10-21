@@ -26,6 +26,8 @@ export interface TokenMarketStats {
   liquidityUsd: number | null;
   volume: Record<Timeframe, number | null>;
   priceChange: Record<Timeframe, number | null>;
+  /** Token icon Jupiter lists (https only); a logo fallback for assets whose catalogue has none. */
+  iconUrl?: string | null;
 }
 
 const windowSchema = z
@@ -38,6 +40,7 @@ const windowSchema = z
 
 const tokenSchema = z.object({
   id: z.string(),
+  icon: z.string().nullish(),
   usdPrice: z.number().nullish(),
   liquidity: z.number().nullish(),
   updatedAt: z.string().nullish(),
@@ -74,6 +77,7 @@ export function normalizeJupiterStats(raw: unknown, capturedAt: number): TokenMa
     liquidityUsd: num(t.liquidity),
     volume,
     priceChange,
+    iconUrl: t.icon && /^https:\/\/\S+$/.test(t.icon) ? t.icon : null,
   };
 }
 

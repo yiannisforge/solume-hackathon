@@ -77,11 +77,47 @@ export function Links({ links }: { links: ExternalLink[] }) {
   );
 }
 
-export function TokenIcon({ url, symbol }: { url: string | null; symbol: string }) {
-  const [failed, setFailed] = useState(false);
+/** Up to two letters for the fallback badge: "NVDAx" → "NV", "tSpaceX" → "TS", "$WIF" → "WI". */
+export function tokenInitials(symbol: string): string {
+  const s = symbol.replace(/[^A-Za-z0-9]/g, '');
+  return (s.slice(0, 2) || '?').toUpperCase();
+}
+
+/** Stable palette slot (0–5) per symbol, so a token's badge colour never changes. */
+function badgeTone(symbol: string): number {
+  let h = 0;
+  for (const c of symbol) h = (h * 31 + c.charCodeAt(0)) >>> 0;
+  return h % 6;
+}
+
+/**
+ * Token logo with a guaranteed visual: the image when it loads with real content, otherwise
+ * (no URL, an error, or a blank / tracking-pixel image) a badge with the symbol's initials.
+ */
+export function TokenIcon({ url, symbol, size = 'md' }: { url: string | null; symbol: string; size?: 'sm' | 'md' | 'lg' }) {
   const href = safeHref(url);
-  if (!href || failed) return <span className="token-icon fallback">{symbol.slice(0, 1).toUpperCase()}</span>;
-  return <img className="token-icon" src={href} alt="" loading="lazy" referrerPolicy="no-referrer" onError={() => setFailed(true)} />;
+  const [failedFor, setFailedFor] = useState<string | null>(null);
+  if (!href || failedFor === href) {
+    return (
+      <span className={`token-icon token-icon-${size} fallback tone-${badgeTone(symbol)}`} aria-hidden="true">
+        {tokenInitials(symbol)}
+      </span>
+    );
+  }
+  return (
+    <img
+      className={`token-icon token-icon-${size}`}
+      src={href}
+      alt=""
+      loading="lazy"
+      decoding="async"
+      referrerPolicy="no-referrer"
+      onError={() => setFailedFor(href)}
+      onLoad={(e) => {
+        if (e.currentTarget.naturalWidth < 8) setFailedFor(href);
+      }}
+    />
+  );
 }
 
 export function EmptyState({ title, children }: { title: string; children?: ReactNode }) {
@@ -117,6 +153,20 @@ export function SkeletonRows({ rows = 8, cols = 10 }: { rows?: number; cols?: nu
             </td>
           ))}
         </tr>
+      ))}
+    </>
+  );
+}
+
+/** Placeholder cards while the first page loads. */
+export function SkeletonCards({ count = 6 }: { count?: number }) {
+  return (
+    <>
+      {Array.from({ length: count }, (_, i) => (
+        <div key={i} className="card card-skeleton" aria-hidden="true">
+          <span className="skeleton" />
+          <span className="skeleton" />
+        </div>
       ))}
     </>
   );

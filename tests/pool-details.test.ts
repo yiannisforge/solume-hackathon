@@ -6,7 +6,7 @@ import type { AssetListResponse, AssetPoolsResponse, PoolView } from '../src/sha
 import type { Timeframe } from '../src/shared/domain';
 import { displayPair } from '../src/shared/eligibility';
 import { dexInfoSummary, nativePoolLink, poolFees, poolLinks } from '../src/shared/pools';
-import { PoolTable } from '../src/frontend/components/PoolTable';
+import { PoolHead, PoolRow } from '../src/frontend/components/PoolRows';
 import { StatusBadge } from '../src/frontend/components/common';
 import { poolIdentityStatement } from '../src/worker/db/pools';
 import { meteoraFees, normalizeMeteoraPool } from '../src/worker/providers/pools/meteora-pools';
@@ -278,7 +278,8 @@ const basePool: PoolView = {
   warming: [],
   unverified: [],
   feeModel: { kind: 'fixed', ratePct: 0.25 },
-  lp: null,
+  lp1h: null,
+  lp24h: null,
   priceUsd: 530,
   liquidityUsd: 40_000,
   poolCreatedAt: Date.now() - 86_400_000,
@@ -287,13 +288,17 @@ const basePool: PoolView = {
   links: poolLinks('raydium-clmm', 'CLu4kFM4nb67xrdN7vJnMxXXir8Z5hA4HJUzPFccXjsL', MSFTX),
 };
 
+/** A pool block as the cards render it: column labels, then one row per pool. */
+const PoolTable = ({ pools, timeframe, now }: { pools: PoolView[]; timeframe: Timeframe; now: number }) =>
+  createElement('div', null, createElement(PoolHead, { timeframe }), ...pools.map((pool) => createElement(PoolRow, { key: pool.address, pool, timeframe, now })));
+
 describe('pool table and labels', () => {
   it('shows FEES beside VOLUME for the timeframe, Updated age, no First seen column, native link first', () => {
     const now = Date.now();
     const html = (tf: '5m' | '1h' | '24h', p: PoolView = { ...basePool, liveAt: now - 43_000 }) => renderToStaticMarkup(createElement(PoolTable, { pools: [p], timeframe: tf, now }));
     const h24 = html('24h');
-    const headers = [...h24.matchAll(/<th[^>]*>([^<]+)<\/th>/g)].map((m) => m[1]);
-    expect(headers).toEqual(['DEX', 'Pair', 'Volume', 'Fees', 'Liquidity', 'LP Score', 'LP Yield', 'Vol/TVL', 'Pool info', 'Created', 'Updated', 'Pool', 'Links']);
+    const headers = [...h24.matchAll(/role="columnheader"[^>]*>([^<]+)</g)].map((m) => m[1]);
+    expect(headers).toEqual(['Pool', 'Volume', 'Fees', 'Liquidity', '1H LP', '24H LP', 'LP Yield', 'Vol/TVL', 'Pool info', 'Updated', 'Links']);
     expect(h24).not.toContain('First seen');
     expect(h24).toContain('$50'); // reported
     expect(html('5m')).toContain('≈&lt;$1'); // fixed-fee estimate, labelled

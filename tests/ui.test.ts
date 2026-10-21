@@ -1,27 +1,68 @@
 import { createElement } from 'react';
 import { renderToStaticMarkup } from 'react-dom/server';
 import { describe, expect, it } from 'vitest';
-import type { AssetListItem, VolumeSplitView } from '../src/shared/api-types';
-import { AssetTable, MeteoraShareCell, TopDexCell } from '../src/frontend/components/AssetTable';
+import type { AssetListItem, BestLpView, PoolView } from '../src/shared/api-types';
+import type { LpScore } from '../src/shared/lp-score';
+import { AssetCard } from '../src/frontend/components/AssetCard';
+import { TokenIcon, tokenInitials } from '../src/frontend/components/common';
 import { TimeframeSelect } from '../src/frontend/components/TimeframeSelect';
 import { TransferFeeBadge } from '../src/frontend/components/TransferFee';
 import { liveLabel } from '../src/frontend/lib/live';
 
-const split = (over: Partial<VolumeSplitView> = {}): VolumeSplitView => ({
-  status: 'ok',
-  reason: null,
-  refreshing: false,
-  total: 100_000,
-  shares: [
-    { family: 'raydium', name: 'Raydium', volume: 55_000, share: 0.55 },
-    { family: 'meteora', name: 'Meteora', volume: 45_000, share: 0.45 },
-  ],
-  meteoraShare: 0.45,
-  top: { family: 'raydium', name: 'Raydium', volume: 55_000, share: 0.55 },
-  unmeasured: [],
-  asOf: Date.now() - 5_000,
+const USDC = 'EPjFWdd5AufqSSqeM2qN1xzybapC8G4wEGGkZwyTDt1v';
+
+const lp = (score: number, over: Partial<LpScore> = {}): LpScore => ({
+  score,
+  estimated: false,
+  feeSource: 'native',
+  feeYield: 0.002,
+  turnover: 2,
+  volumeUsd: 10_000,
+  lpFeesUsd: 20,
+  liquidityUsd: 5_000,
+  percentiles: { feeYield: 90, turnover: 80, volume: 70 },
+  universe: 120,
+  thin: false,
   ...over,
 });
+
+const pool = (address: string, pair: string, over: Partial<PoolView> = {}): PoolView =>
+  ({
+    network: 'solana',
+    address,
+    dexId: 'meteora',
+    dexName: 'Meteora (DLMM)',
+    family: 'meteora',
+    familyName: 'Meteora',
+    baseMint: 'TTWO',
+    quoteMint: USDC,
+    pair,
+    quoteKind: 'USDC',
+    measured: true,
+    liveAt: Date.now() - 4_000,
+    volumes: { '5m': 900, '1h': 20_000, '6h': 70_000, '24h': 200_000 },
+    fees: { '5m': null, '1h': { usd: 40, estimated: false }, '6h': null, '24h': { usd: 400, estimated: false } },
+    onchain: [],
+    warming: [],
+    unverified: [],
+    feeModel: { kind: 'dynamic', ratePct: 0.1 },
+    lp1h: lp(97),
+    lp24h: lp(88),
+    priceUsd: 205,
+    liquidityUsd: 50_000,
+    poolCreatedAt: Date.now() - 90 * 86_400_000,
+    isNew: false,
+    enrichment: { source: 'pools:meteora', poolType: 'DLMM', binStep: 10, tickSpacing: null, feeRatePct: 0.1, variableFee: 'dynamic', summary: 'DLMM · Bin 10 · 0.10%' },
+    links: [
+      { label: 'Meteora', url: `https://app.meteora.ag/dlmm/${address}`, native: true },
+      { label: 'GMGN', url: 'https://gmgn.ai/sol/token/TTWO' },
+      { label: 'DEX Screener', url: `https://dexscreener.com/solana/${address}` },
+      { label: 'Solscan', url: `https://solscan.io/account/${address}` },
+    ],
+    ...over,
+  }) as PoolView;
+
+const best = (address: string, pair: string, score: number, estimated = false): BestLpView => ({ address, dexName: 'Meteora', pair, lp: lp(score, { estimated, feeSource: estimated ? 'estimate' : 'native' }) });
 
 const asset = (overrides: Partial<AssetListItem> = {}): AssetListItem => ({
   mint: 'TTWofwAge91oFhZs7kpQdyrVRkmevgM88xijGvQFbKo',
@@ -41,56 +82,105 @@ const asset = (overrides: Partial<AssetListItem> = {}): AssetListItem => ({
   volume: 1_450_000,
   poolCount: 2,
   dexes: [{ dexId: 'meteora', dexName: 'Meteora', poolCount: 1 }],
-  split: split(),
+  split: null,
   sparkline: [],
   transferFee: { tokenProgram: 'token-2022', hasTransferFee: false, currentBps: 0, maxFee: null, pendingBps: null, pendingEpoch: null, mutable: false, extensions: [], checkedAt: Date.now() },
-  bestLp: null,
+  bestLp1h: best('P-USDC', 'TTWO / USDC', 97),
+  bestLp24h: best('P-OTHER', 'TTWO / SOL', 91, true),
+  meteora: { usdc: pool('P-USDC', 'TTWO / USDC'), sol: pool('P-SOL', 'TTWO / SOL', { quoteKind: 'SOL', lp1h: lp(60), lp24h: lp(70) }), otherCount: 4 },
+  links: [
+    { label: 'Solscan', url: 'https://solscan.io/token/TTWofwAge91oFhZs7kpQdyrVRkmevgM88xijGvQFbKo' },
+    { label: 'GMGN', url: 'https://gmgn.ai/sol/token/TTWofwAge91oFhZs7kpQdyrVRkmevgM88xijGvQFbKo' },
+  ],
   isNew: false,
   hasNewPool: false,
   ...overrides,
 });
 
-const table = (tf: '5m' | '1h' | '24h', a: AssetListItem) => renderToStaticMarkup(createElement(AssetTable, { items: [a], timeframe: tf, sort: 'volume', direction: 'desc' }));
+const card = (tf: '5m' | '1h' | '6h' | '24h', a: AssetListItem) =>
+  renderToStaticMarkup(createElement(AssetCard, { a, timeframe: tf, lpReady: true, othersOpen: false, onToggleOthers: () => undefined }));
 
-describe('Markets UI', () => {
-  it('10. the global timeframe control offers 5M/1H/6H/24H and the table shows that timeframe’s values', () => {
+describe('Markets UI (cards)', () => {
+  it('10. the global timeframe control offers 5M/1H/6H/24H; the card shows that timeframe’s change and volume', () => {
     const select = renderToStaticMarkup(createElement(TimeframeSelect, { value: '1h', onChange: () => undefined }));
     expect(select).toContain('role="group" aria-label="Timeframe"');
     expect([...select.matchAll(/<button[^>]*>([^<]+)<\/button>/g)].map((m) => m[1])).toEqual(['5M', '1H', '6H', '24H']);
-    expect(select).toMatch(/class="active" aria-pressed="true" title="1 hour"/);
     expect(select.match(/aria-pressed="true"/g)).toHaveLength(1);
-    for (const label of ['5 minutes', '6 hours', '24 hours']) expect(select).toContain(label);
 
-    const m5 = table('5m', asset({ volume: 51_000, priceChange: -0.01 }));
+    const m5 = card('5m', asset({ volume: 51_000, priceChange: -0.01 }));
     expect(m5).toContain('$51.0k');
     expect(m5).toContain('-0.01%');
-    const d24 = table('24h', asset({ volume: 14_250_000, priceChange: 1.2 }));
+    expect(m5).toContain('>5M change<');
+    expect(m5).toContain('>5M volume<');
+    const d24 = card('24h', asset({ volume: 14_250_000, priceChange: 1.2 }));
     expect(d24).toContain('$14.3m');
     expect(d24).toContain('+1.20%');
-    for (const h of ['Token', 'Issuer', 'Type', 'Price', 'Change', 'Volume', 'Meteora share', 'Top DEX', 'Transfer fee', 'Trend']) expect(d24).toContain(h);
-    expect(d24).not.toMatch(/gecko/i);
+    // Visible pools follow the timeframe too (pool volume 900 at 5m, 200k at 24h).
+    expect(m5).toContain('>$900<');
+    expect(d24).toContain('>$200k<');
+    expect(d24).not.toMatch(/Meteora share|Top DEX|gecko/i);
   });
 
-  it('METEORA SHARE and TOP DEX: compact, from the live split; — with a reason when unavailable', () => {
-    const html = table('1h', asset());
-    expect(html).toContain('45%');
-    expect(html).toContain('Raydium <span class="muted tabular">55%</span>');
-    const meteoraLeads = renderToStaticMarkup(createElement(TopDexCell, { split: split({ top: { family: 'meteora', name: 'Meteora', volume: 9, share: 0.9 } }), tf: '1H' }));
-    expect(meteoraLeads).toContain('is-meteora');
-    const unavailable = renderToStaticMarkup(
-      createElement(MeteoraShareCell, { split: split({ status: 'unavailable', reason: 'Raydium does not publish 1H pool volume', meteoraShare: null, top: null }), tf: '1H' }),
-    );
-    expect(unavailable).toContain('>—<');
-    expect(unavailable).toContain('Volume split unavailable: Raydium does not publish 1H pool volume');
+  it('1H and 24H LP scores are shown whatever the timeframe (also 5M and 6H), with their source pool', () => {
+    for (const tf of ['5m', '1h', '6h', '24h'] as const) {
+      const html = card(tf, asset());
+      expect(html).toContain('>1H LP<');
+      expect(html).toContain('>24H LP<');
+      expect(html).toMatch(/class="lp-score lp-t1 ">97</);
+      expect(html).toContain('≈ 91'); // estimated 24H best keeps ≈
+      expect(html).toContain('title="TTWO / USDC · Meteora');
+    }
+    const none = card('1h', asset({ bestLp1h: null, bestLp24h: null }));
+    expect((none.match(/class="lp-head-score"><span class="muted"[^>]*>—</g) ?? []).length).toBe(2);
   });
 
-  it('15. a headline or split older than 60 s is never shown as current', () => {
+  it('Top USDC / Top SOL rows, BEST tags, and a note when the best-scoring pool is in other pools', () => {
+    const html = card('1h', asset());
+    expect(html).toContain('>Top USDC<');
+    expect(html).toContain('>Top SOL<');
+    expect(html).toContain('>BEST 1H<'); // the USDC pool holds the best 1H score
+    expect(html).not.toContain('>BEST 24H<'); // the best 24H pool is not visible…
+    expect(html).toContain('Best 24H score: TTWO / SOL, in other pools'); // …so the card says where it is
+    expect(html).toContain('View other pools (4)');
+    for (const h of ['Pool', 'Volume', 'Fees', 'Liquidity', '1H LP', '24H LP', 'LP Yield', 'Vol/TVL', 'Pool info', 'Updated', 'Links']) expect(html).toContain(`>${h}<`);
+    expect(html).toContain('Meteora ↗');
+    expect(html).toContain('>DEX Screener<');
+    // One pool holding both best scores gets one combined tag (and no note).
+    const both = card('1h', asset({ bestLp24h: best('P-USDC', 'TTWO / USDC', 91) }));
+    expect(both).toContain('>BEST 1H · 24H<');
+    expect(both).not.toContain('in other pools');
+    // Only one pool: only that row.
+    const one = card('1h', asset({ meteora: { usdc: pool('P-USDC', 'TTWO / USDC'), sol: null, otherCount: 0 } }));
+    expect(one).toContain('>Top USDC<');
+    expect(one).not.toContain('>Top SOL<');
+    expect(one).not.toContain('View other pools');
+  });
+
+  it('token details and a collapsed verification toggle', () => {
+    const html = card('1h', asset());
+    for (const k of ['Issuer', 'Type', 'Mint', 'Verified', 'Transfer fee', 'Links']) expect(html).toContain(`<dt>${k}</dt>`);
+    expect(html).toContain('Backpack Securities');
+    expect(html).toMatch(/aria-expanded="false"[^>]*>Verification details/);
+    expect(html).not.toContain('evidence-table');
+  });
+
+  it('logos: the image when there is one; otherwise an initials badge with a stable tone', () => {
+    expect(card('1h', asset())).toMatch(/class="token-icon token-icon-lg fallback tone-\d"[^>]*>TT</);
+    expect(card('1h', asset({ logoUrl: 'https://example.org/ttwo.png' }))).toContain('src="https://example.org/ttwo.png"');
+    expect(tokenInitials('NVDAx')).toBe('NV');
+    expect(tokenInitials('$WIF')).toBe('WI');
+    expect(tokenInitials('')).toBe('?');
+    const a = renderToStaticMarkup(createElement(TokenIcon, { url: null, symbol: 'SPCX' }));
+    expect(renderToStaticMarkup(createElement(TokenIcon, { url: null, symbol: 'SPCX' }))).toBe(a);
+    expect(renderToStaticMarkup(createElement(TokenIcon, { url: 'javascript:alert(1)', symbol: 'X' }))).toContain('fallback');
+  });
+
+  it('15. a headline or pool value older than 60 s is never shown as current', () => {
     const old = Date.now() - 61_000;
-    const html = table('1h', asset({ headlineAt: old, split: split({ asOf: old }) }));
+    const html = card('1h', asset({ headlineAt: old, meteora: { usdc: pool('P-USDC', 'TTWO / USDC', { liveAt: old }), sol: null, otherCount: 0 } }));
     expect(html).not.toContain('$205');
     expect(html).not.toContain('$1.45m');
-    expect(html).not.toContain('45%');
-    expect(html).toContain('Pool data refreshing');
+    expect(html).not.toContain('>$20.0k<'); // the pool's 1H volume
   });
 
   it('header indicator: "Live · 23s" only while every visible part is ≤ 60 s; otherwise "Refreshing…"', () => {

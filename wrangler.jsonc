@@ -47,11 +47,14 @@
     "LOG_LEVEL": "info",
     "NEW_BADGE_HOURS": "24",
     // On-chain 5m/1h/6h volume for Raydium/Orca (free Solana WebSocket, inside LiveMarket):
-    // off | shadow (collected, diagnostics only) | on (shown).
-    "ONCHAIN_WINDOWS": "on",
+    // off | shadow (collected, diagnostics only) | on (shown). Off: the Meteora-focused product shows no Raydium/Orca data.
+    "ONCHAIN_WINDOWS": "off",
     // Helius Free HTTP lane (key: secret HELIUS_API_KEY_1, one budget):
     // off | probe (validate the key only) | on (expanded-asset audits, gap/missing-swap repair, restart recovery).
-    "HELIUS_LANE": "on"
+    // Off: only the on-chain collector uses it (the secret stays configured).
+    "HELIUS_LANE": "off",
+    // Meteora-focused product: only Meteora pools are refreshed live and returned (all = every live source).
+    "LIVE_DEX_SCOPE": "meteora"
   },
 
   "observability": {

@@ -1,6 +1,6 @@
 /**
- * LP score universe: every displayable eligible SOL/USDC pool of a live source
- * (Meteora DLMM / DAMM v2, Raydium, Orca) of every listed asset, from D1. The
+ * LP score universe: every displayable eligible SOL/USDC Meteora pool (DLMM /
+ * DAMM v2) of every listed asset, from D1. The
  * live service keeps these pools live in the background while Solume is in use,
  * so LP Opportunity Scores are ranked against all of them rather than whatever
  * page, filter or asset is on screen.
@@ -9,8 +9,8 @@
  * (liquidity ≥ $100 or 24 h volume > 0 in the last stored refresh); dust pools
  * never shown are not refreshed.
  */
-import { isEligiblePool } from '../../shared/eligibility';
-import { liveSourceFor, type LiveAssetRequest } from './core';
+import { dexFamily, isEligiblePool } from '../../shared/eligibility';
+import { LP_UNIVERSE_FAMILY, liveSourceFor, type LiveAssetRequest } from './core';
 
 interface Row {
   address: string;
@@ -34,7 +34,7 @@ export async function loadLiveUniverse(db: D1Database): Promise<LiveAssetRequest
   const byAsset = new Map<string, LiveAssetRequest>();
   for (const r of res.results ?? []) {
     const mint = r.rwa_mint;
-    if (!mint || liveSourceFor(r.dex_id) === null) continue;
+    if (!mint || liveSourceFor(r.dex_id) === null || dexFamily(r.dex_id) !== LP_UNIVERSE_FAMILY) continue;
     if (!isEligiblePool({ baseMint: r.base_mint, quoteMint: r.quote_mint, dexId: r.dex_id }, mint)) continue;
     const a = byAsset.get(mint) ?? { mint, pools: [] };
     a.pools.push({ address: r.address, dexId: r.dex_id, baseMint: r.base_mint, quoteMint: r.quote_mint, poolCreatedAt: r.pool_created_at });

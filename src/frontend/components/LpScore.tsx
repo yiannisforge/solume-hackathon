@@ -130,18 +130,7 @@ export function LpScoreCell({
   );
 }
 
-/** Timeframe LP fee yield and Volume / TVL as plain numeric cells (the score's two main inputs). */
-export function LpYieldCell({ lp, timeframe }: { lp: LpScore | null; timeframe: Timeframe }) {
-  if (!lp) return <span className="muted">—</span>;
-  return <span title={`${TIMEFRAME_LABEL_SHORT[timeframe]} LP fees / liquidity (not annualised)`}>{formatYield(lp.feeYield)}</span>;
-}
-
-export function LpTurnoverCell({ lp, timeframe }: { lp: LpScore | null; timeframe: Timeframe }) {
-  if (!lp) return <span className="muted">—</span>;
-  return <span title={`${TIMEFRAME_LABEL_SHORT[timeframe]} volume / liquidity`}>{formatTurnover(lp.turnover)}</span>;
-}
-
-/** Markets BEST LP cell: the asset's highest pool score; tooltip names the pool ("Meteora · TTWO/USDC"). */
+/** Markets LP SCORE cell: the asset's best Meteora pool score; tooltip names the pool ("TTWO / USDC · Meteora"). */
 export function BestLpCell({ best, timeframe, ready, transferFee }: { best: BestLpView | null; timeframe: Timeframe; ready: boolean; transferFee?: TransferFeeView | null }) {
   if (!best) {
     return (
@@ -150,7 +139,7 @@ export function BestLpCell({ best, timeframe, ready, transferFee }: { best: Best
       </span>
     );
   }
-  const where = `${best.dexName}${best.pair ? ` · ${best.pair}` : ''}`;
+  const where = best.pair ? `${best.pair} · ${best.dexName}` : best.dexName;
   return (
     <span className="lp-cell" title={`${where}\n\n${lpTitle(best.lp, timeframe, transferFee)}`}>
       <TaxMark fee={transferFee} />

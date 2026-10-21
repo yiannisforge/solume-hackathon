@@ -15,6 +15,7 @@ import { dexDisplayName, dexFamily, dexFamilyName, displayPair, isEligiblePool }
 import { computeVolumeSplit, selectMeteoraPools, type SplitPoolInput } from '../../shared/markets';
 import { dexInfoSummary, poolFees, poolLinks, type FeeModel } from '../../shared/pools';
 import type { AppConfig } from '../config';
+import { tokenLinks } from './links';
 import { poolsForMints, presentFeeInfo, sourceEnrichmentStatement, type PoolWithStateRow } from '../db/pools';
 import { runBatched } from '../db/events';
 import type { JobContext } from '../jobs/context';
@@ -59,11 +60,14 @@ async function eligiblePoolsByAsset(db: D1Database, mints: string[]): Promise<Ma
   return out;
 }
 
-function liveRequestAsset(mint: string, pools: PoolWithStateRow[]): LiveAssetRequest {
+/** Pools in the product's scope: Meteora only, or every DEX (LIVE_DEX_SCOPE=all). */
+const inScope = (dexId: string, scope: AppConfig['liveDexScope']) => scope === 'all' || dexFamily(dexId) === 'meteora';
+
+function liveRequestAsset(mint: string, pools: PoolWithStateRow[], scope: AppConfig['liveDexScope']): LiveAssetRequest {
   return {
     mint,
     pools: pools
-      .filter((p) => liveSourceFor(p.dex_id) !== null)
+      .filter((p) => liveSourceFor(p.dex_id) !== null && inScope(p.dex_id, scope))
       .map((p) => ({ address: p.address, dexId: p.dex_id, baseMint: p.base_mint, quoteMint: p.quote_mint, poolCreatedAt: p.pool_created_at })),
   };
 }
@@ -128,7 +132,8 @@ function poolView(r: PoolWithStateRow, mint: string, symbol: string, liveRaw: Li
     warming: live ? TIMEFRAMES.filter((t) => live.windowStatus?.[t] === 'warming') : [],
     unverified: live ? TIMEFRAMES.filter((t) => live.windowStatus?.[t] === 'unverified') : [],
     feeModel: model,
-    lp: live ? (lp[r.address] ?? null) : null,
+    lp1h: live ? (lp['1h'][r.address] ?? null) : null,
+    lp24h: live ? (lp['24h'][r.address] ?? null) : null,
     priceUsd: live ? (assetIsLiveBase ? live.basePriceUsd : live.quotePriceUsd) : null,
     liquidityUsd: live?.liquidityUsd ?? null,
     poolCreatedAt: r.pool_created_at,
@@ -218,8 +223,11 @@ function rankValue(r: AssetWithRanking, live: LiveResponse, q: AssetListQuery): 
       return r.name.toLowerCase();
     case 'first_seen':
       return r.first_seen;
+    case 'lp_1h':
     case 'best_lp':
-      return live.lpReady ? (live.bestLp[r.mint]?.score.score ?? null) : null;
+      return live.lpReady ? (live.bestLp['1h'][r.mint]?.score.score ?? null) : null;
+    case 'lp_24h':
+      return live.lpReady ? (live.bestLp['24h'][r.mint]?.score.score ?? null) : null;
   }
 }
 
@@ -231,15 +239,15 @@ function compareRanked(a: number | string | null, b: number | string | null, dir
   return dir === 'asc' ? c : -c;
 }
 
-/** The asset's best-scoring pool, labelled "Meteora · TTWO/USDC" from its stored row. */
-function bestLpFor(r: AssetWithRanking, live: LiveResponse, rows: PoolWithStateRow[] | undefined): BestLpView | null {
-  const best = live.lpReady ? live.bestLp[r.mint] : undefined;
+/** The asset's best-scoring Meteora pool for a fixed window, labelled "TTWO / USDC · Meteora" from its stored row. */
+function bestLpFor(r: AssetWithRanking, live: LiveResponse, rows: PoolWithStateRow[] | undefined, w: '1h' | '24h'): BestLpView | null {
+  const best = live.lpReady ? live.bestLp[w][r.mint] : undefined;
   if (!best) return null;
   const row = rows?.find((p) => p.address === best.address);
   return {
     address: best.address,
     dexName: dexFamilyName(dexFamily(best.dexId)),
-    pair: row ? displayPair({ baseMint: row.base_mint, quoteMint: row.quote_mint, baseSymbol: row.base_symbol, quoteSymbol: row.quote_symbol }, r.mint, r.symbol).replace(/ \/ /, '/') : null,
+    pair: row ? displayPair({ baseMint: row.base_mint, quoteMint: row.quote_mint, baseSymbol: row.base_symbol, quoteSymbol: row.quote_symbol }, r.mint, r.symbol) : null,
     lp: best.score,
   };
 }
@@ -252,6 +260,7 @@ function assetItem(
   config: AppConfig,
   now: number,
   rows?: PoolWithStateRow[],
+  meteora: AssetListItem['meteora'] = null,
 ): AssetListItem {
   const tok = live.tokens[r.mint];
   const stats = tok && isLive(tok.at, now) ? tok.stats : null;
@@ -265,7 +274,8 @@ function assetItem(
     underlyingSymbol: r.underlying_symbol,
     underlyingName: r.underlying_name,
     status: r.verification_status,
-    logoUrl: r.logo_url,
+    // The catalogue's logo, else the icon Jupiter lists for the mint (structural, not a market value).
+    logoUrl: r.logo_url ?? tok?.stats?.iconUrl ?? null,
     headlineAt: stats ? tok!.at : null,
     headlineStatus: stats ? 'live' : tok && isLive(tok.at, now) ? 'none' : 'refreshing',
     priceUsd: stats?.priceUsd ?? null,
@@ -276,7 +286,10 @@ function assetItem(
     split,
     sparkline: sparklineFor(r, tf),
     transferFee: mapTransferFee(r),
-    bestLp: bestLpFor(r, live, rows),
+    bestLp1h: bestLpFor(r, live, rows, '1h'),
+    bestLp24h: bestLpFor(r, live, rows, '24h'),
+    meteora,
+    links: tokenLinks(r.mint),
     isNew: r.is_backfill === 0 && now - r.first_seen <= config.newBadgeMs,
     hasNewPool: r.has_new_pool === 1,
   };
@@ -314,7 +327,7 @@ export async function listAssetsLive(
       ? await liveService.request({
           tf,
           tokens: page.map((r) => r.mint),
-          assets: withPools.map((m) => liveRequestAsset(m, rowsByAsset.get(m)!)),
+          assets: withPools.map((m) => liveRequestAsset(m, rowsByAsset.get(m)!, config.liveDexScope)),
           mode: 'visible',
         })
       : headline;
@@ -338,13 +351,33 @@ export async function listAssetsLive(
     total: rows.length,
     limit: q.limit,
     offset: q.offset,
-    items: page.map((r) =>
-      assetItem(r, tf, merged, rowsByAsset.has(r.mint) ? splitFor(rowsByAsset.get(r.mint)!, merged.pools, tf, t) : null, config, t, rowsByAsset.get(r.mint)),
-    ),
+    items: page.map((r) => {
+      const assetRows = rowsByAsset.get(r.mint);
+      return assetItem(
+        r,
+        tf,
+        merged,
+        assetRows ? splitFor(assetRows, merged.pools, tf, t) : null,
+        config,
+        t,
+        assetRows,
+        assetRows ? meteoraTop(assetRows, r.mint, r.symbol, merged, tf, t) : { usdc: null, sol: null, otherCount: 0 },
+      );
+    }),
     totalVolume,
     liveCount,
     lpReady: merged.lpReady,
   };
+}
+
+/** The asset's main Meteora pools for the selected timeframe (highest-volume USDC and SOL pool), and how many others it has. */
+function meteoraTop(rows: PoolWithStateRow[], mint: string, symbol: string, live: LiveResponse, tf: Timeframe, now: number): NonNullable<AssetListItem['meteora']> {
+  const met = rows.filter((r) => dexFamily(r.dex_id) === 'meteora' && isDisplayable(r, live.pools[r.address], tf));
+  const newPools = newPoolAddresses(rows, now);
+  const views = met.map((r) => poolView(r, mint, symbol, live.pools[r.address], newPools, now, live.lp));
+  const sel = selectMeteoraPools(views.map((p) => ({ ...p, volume: p.volumes[tf] })));
+  const byAddress = new Map(views.map((p) => [p.address, p]));
+  return { usdc: sel.usdc ? byAddress.get(sel.usdc.address)! : null, sol: sel.sol ? byAddress.get(sel.sol.address)! : null, otherCount: sel.others.length };
 }
 
 // ---- /api/assets/:mint and /pools ------------------------------------------------
@@ -362,18 +395,21 @@ export async function assetPoolsLive(
   symbol: string,
   tf: Timeframe,
   persist: (live: LiveResponse, rows: Map<string, PoolWithStateRow[]>) => void,
+  scope: AppConfig['liveDexScope'] = 'all',
 ): Promise<AssetPoolsResponse> {
   const rowsByAsset = await eligiblePoolsByAsset(db, [mint]);
-  const rows = rowsByAsset.get(mint)!;
+  // Meteora-focused: other DEXes' pools are neither refreshed nor returned.
+  const rows = rowsByAsset.get(mint)!.filter((r) => inScope(r.dex_id, scope));
+  rowsByAsset.set(mint, rows);
   // Expanded: the live service refreshes this asset's pools now (Meteora first) before answering.
-  const live = await liveService.request({ tf, tokens: [mint], assets: [liveRequestAsset(mint, rows)], mode: 'expanded' });
+  const live = await liveService.request({ tf, tokens: [mint], assets: [liveRequestAsset(mint, rows, scope)], mode: 'expanded' });
   persist(live, rowsByAsset);
   const now = live.now;
 
   // Pools a live source just discovered are not in D1 yet: show them from the snapshot.
   const known = new Set(rows.map((r) => r.address));
   const discoveredRows: PoolWithStateRow[] = live.discovered
-    .filter((p) => !known.has(p.address) && isEligiblePool({ baseMint: p.base.mint, quoteMint: p.quote.mint, dexId: p.dexId }, mint))
+    .filter((p) => !known.has(p.address) && inScope(p.dexId, scope) && isEligiblePool({ baseMint: p.base.mint, quoteMint: p.quote.mint, dexId: p.dexId }, mint))
     .map((p) => discoveredRow(p, mint, now));
   const all = [...rows, ...discoveredRows];
   const newPools = newPoolAddresses(all, now);

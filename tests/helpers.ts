@@ -205,11 +205,11 @@ export function liveCore(opts: { tokens?: FakeTokenProvider; fetchFn?: FetchFn; 
   });
 }
 
-/** The API app with an injected live service (the core, not the Durable Object). */
-export function testApp(core: LiveMarketCore) {
+/** The API app with an injected live service; `vars` override environment variables (e.g. LIVE_DEX_SCOPE). */
+export function testApp(core: LiveMarketCore, vars: Record<string, string> = {}) {
   const app = createApp({ live: () => core });
   return async <T>(path: string, expectStatus = 200): Promise<T> => {
-    const res = await app.request(path, {}, env);
+    const res = await app.request(path, {}, { ...env, ...vars });
     if (res.status !== expectStatus) throw new Error(`${path} -> ${res.status}: ${await res.text()}`);
     return (await res.json()) as T;
   };

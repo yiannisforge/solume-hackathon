@@ -63,7 +63,8 @@ export function liveOnly(p: PoolView, now: number): PoolView {
     liveAt: null,
     volumes: { '5m': null, '1h': null, '6h': null, '24h': null },
     fees: { '5m': null, '1h': null, '6h': null, '24h': null },
-    lp: null,
+    lp1h: null,
+    lp24h: null,
     priceUsd: null,
     liquidityUsd: null,
   };

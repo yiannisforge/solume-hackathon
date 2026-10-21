@@ -1,12 +1,12 @@
 #!/usr/bin/env node
 /**
  * Live validation of a running Solume against the free upstream sources:
- *   - every current value served is ≤ 60 s old (headline, pools, splits)
- *   - expanding an asset refreshes its pools immediately (Meteora first)
+ *   - every current value served is ≤ 60 s old (headline, Meteora pools)
+ *   - expanding an asset refreshes its Meteora pools immediately; no other DEX is served
  *   - top Meteora USDC / SOL pool by selected-timeframe volume; "other" list
- *   - Meteora share and top DEX recomputed from the pools served
+ *   - LP SCORE: Meteora-only, the asset's best Meteora pool, ≈ only for estimated fees
  *   - timeframe switching; fee stability across refreshes
- *   - values vs Jupiter, Meteora, Raydium and Orca APIs
+ *   - values vs Jupiter and Meteora APIs
  *   - GMGN / native / DEX Screener / Solscan links; no GeckoTerminal anywhere
  *   - NEW POOL semantics (first pool for asset + DEX, ≤ 24 h) via D1
  *
@@ -25,7 +25,6 @@ const log = (s = '') => { lines.push(s); console.log(s); };
 let failures = 0;
 const check = (ok, msg) => { if (!ok) failures++; log(`- ${ok ? '✅' : '❌'} ${msg}`); };
 const usd = (v) => (v === null || v === undefined ? '—' : `$${Number(v).toLocaleString('en-US', { maximumFractionDigits: 0 })}`);
-const pct = (x) => (x == null ? '—' : `${(x * 100).toFixed(1)}%`);
 const near = (a, b, tol) => a !== null && b !== null && Math.abs(a - b) <= Math.max(1, Math.abs(b) * tol);
 async function get(url) {
   const r = await fetch(url, { headers: { accept: 'application/json' } });
@@ -55,7 +54,7 @@ const csp = (await fetch(`${BASE}/`)).headers.get('content-security-policy') ?? 
 check(/connect-src 'self';/.test(csp), `CSP connect-src is 'self' only (${csp.match(/connect-src[^;]*/)?.[0]})`);
 log();
 
-// ---- Visible Markets page: headline + split ≤ 60 s, timeframe switching ----------------
+// ---- Visible Markets page: headline ≤ 60 s, fixed 1H / 24H LP scores (Meteora-only), timeframe switching ------
 log(`## Markets page (visible 50 rows)`);
 log();
 const pages = {};
@@ -63,14 +62,44 @@ for (const tf of TFS) pages[tf] = await get(`${BASE}/api/assets?timeframe=${tf}&
 for (const tf of TFS) {
   const d = pages[tf];
   const hAges = d.items.filter((a) => a.headlineAt).map((a) => age(d.generatedAt, a.headlineAt));
-  const sAges = d.items.filter((a) => a.split?.status === 'ok').map((a) => age(d.generatedAt, a.split.asOf));
-  const okSplits = d.items.filter((a) => a.split?.status === 'ok').length;
-  check(Math.max(0, ...hAges, ...sAges) <= LIVE_S, `${tf}: ${hAges.length}/${d.items.length} headlines live (oldest ${Math.max(0, ...hAges).toFixed(0)} s); ${okSplits} Meteora-share splits available (oldest ${Math.max(0, ...sAges).toFixed(0)} s); Σ live headline ${usd(d.totalVolume)}`);
+  check(Math.max(0, ...hAges) <= LIVE_S, `${tf}: ${hAges.length}/${d.items.length} headlines live (oldest ${Math.max(0, ...hAges).toFixed(0)} s); Σ live headline ${usd(d.totalVolume)}`);
+  for (const w of ['1h', '24h']) {
+    const key = w === '1h' ? 'bestLp1h' : 'bestLp24h';
+    const scored = d.items.filter((a) => a[key]);
+    const universes = new Set(scored.map((a) => a[key].lp.universe));
+    check(
+      d.lpReady && scored.every((a) => a[key].dexName === 'Meteora' && a[key].lp.score >= 0 && a[key].lp.score <= 100 && a[key].lp.estimated === (a[key].lp.feeSource === 'estimate')),
+      `${tf}: ${w.toUpperCase()} LP on ${scored.length}/${d.items.length} cards, every one a Meteora pool (universe ${[...universes].join('/')} Meteora pools); ≈ only for estimated fees`,
+    );
+  }
+  // Card pools: the top USDC / SOL rows are Meteora pools of that quote, live, and never the same pool twice.
+  const cards = d.items.filter((a) => a.meteora && (a.meteora.usdc || a.meteora.sol));
+  check(
+    cards.every((a) => (!a.meteora.usdc || (a.meteora.usdc.family === 'meteora' && a.meteora.usdc.quoteKind === 'USDC')) && (!a.meteora.sol || (a.meteora.sol.family === 'meteora' && a.meteora.sol.quoteKind === 'SOL'))),
+    `${tf}: ${cards.length}/${d.items.length} cards carry their top Meteora pools (USDC row is a USDC pool, SOL row a SOL pool)`,
+  );
+  check(d.items.every((a) => a.logoUrl === null || /^https:\/\//.test(a.logoUrl)), `${tf}: ${d.items.filter((a) => a.logoUrl).length}/${d.items.length} logos are https URLs (the rest get an initials badge)`);
+  check(d.items.every((a) => !('split' in a) || a.split === null || a.split.shares.every((x) => x.family === 'meteora')), `${tf}: no other DEX in any served volume split`);
 }
 check(new Set(TFS.map((tf) => Math.round(pages[tf].totalVolume))).size === 4, 'timeframe switch changes the headline totals (4 distinct values)');
-const reasons = {};
-for (const a of pages['1h'].items) if (a.split && a.split.status !== 'ok') reasons[a.split.reason] = (reasons[a.split.reason] ?? 0) + 1;
-log(`- 1H split unavailable reasons: ${Object.entries(reasons).map(([r, n]) => `${n}× "${r}"`).join('; ') || 'none'}`);
+// 1H / 24H LP are fixed windows: the same asset has the same scores whichever timeframe is selected (scores can move between requests: compare loosely).
+{
+  const base = new Map(pages['24h'].items.map((a) => [a.mint, a]));
+  let same = 0;
+  let compared = 0;
+  for (const tf of TFS) {
+    for (const a of pages[tf].items) {
+      const b = base.get(a.mint);
+      if (!b) continue;
+      for (const key of ['bestLp1h', 'bestLp24h']) {
+        if (!a[key] || !b[key]) continue;
+        compared++;
+        if (Math.abs(a[key].lp.score - b[key].lp.score) <= 3) same++;
+      }
+    }
+  }
+  check(compared > 0 && same / compared >= 0.95, `1H / 24H LP scores agree across 5M/1H/6H/24H (${same}/${compared} within 3 points)`);
+}
 log();
 
 // ---- Per-asset expanded checks ------------------------------------------------------
@@ -92,9 +121,7 @@ for (const symbol of ASSETS) {
   const measured = d.pools.filter((p) => p.measured);
   const ages = measured.map((p) => age(d.generatedAt, p.liveAt));
   check(measured.length > 0 && ages.every((a) => a !== null && a <= LIVE_S), `expanded: ${measured.length} measured pools all live (oldest ${Math.max(...ages.map((a) => a ?? 999)).toFixed(0)} s; 4 timeframes answered in ${Date.now() - t0} ms)`);
-  const families = [...new Set(d.pools.map((p) => p.familyName))];
-  log(`- DEXes: ${families.join(', ')}${d.split.unmeasured.length ? ` (not measured: ${d.split.unmeasured.join(', ')})` : ''}`);
-  check(d.pools.length === 0 || d.pools[0].family === 'meteora' || !d.pools.some((p) => p.family === 'meteora'), 'Meteora pools come first');
+  check(d.pools.every((p) => p.family === 'meteora'), `expanded: Meteora pools only (${d.pools.length}: ${[...new Set(d.pools.map((p) => p.dexName))].join(', ') || 'none'})`);
 
   for (const tf of TFS) {
     const e = exp[tf];
@@ -104,19 +131,37 @@ for (const symbol of ASSETS) {
     const ok = e.meteora.usdc === best('USDC') && e.meteora.sol === best('SOL') && JSON.stringify([...others].sort()) === JSON.stringify([...e.meteora.others].sort()) && !e.meteora.others.includes(e.meteora.usdc) && !e.meteora.others.includes(e.meteora.sol);
     const show = (a) => { const p = met.find((x) => x.address === a); return p ? `${p.pair} ${usd(p.volumes[tf])}` : 'none'; };
     check(ok, `${tf}: top Meteora USDC = ${show(e.meteora.usdc)}, top SOL = ${show(e.meteora.sol)}, ${e.meteora.others.length} other Meteora pools (no duplicates)`);
-    // Meteora share / top DEX recomputed from the served pools.
-    if (e.split.status === 'ok') {
-      const live = e.pools.filter((p) => p.measured && p.liveAt !== null && p.volumes[tf] !== null);
-      const by = {};
-      for (const p of live) by[p.familyName] = (by[p.familyName] ?? 0) + p.volumes[tf];
-      const total = Object.values(by).reduce((a, b) => a + b, 0);
-      const top = Object.entries(by).sort((a, b) => b[1] - a[1])[0];
+    const row = pages[tf].items.find((a) => a.mint === asset.mint) ?? null;
+    // The card's top pools are the same ones the pool endpoint picks. Fetched back to back (5m volumes roll every
+    // 5 minutes and close ranks can flip between requests far apart), with one retry.
+    if (row?.meteora) {
+      let card = null;
+      let pools = null;
+      for (let attempt = 0; attempt < 2; attempt++) {
+        pools = await get(`${BASE}/api/assets/${asset.mint}/pools?timeframe=${tf}`);
+        card = (await get(`${BASE}/api/assets?search=${encodeURIComponent(asset.symbol)}&limit=5&timeframe=${tf}`)).items.find((a) => a.mint === asset.mint)?.meteora ?? null;
+        if (card && (card.usdc?.address ?? null) === pools.meteora.usdc && (card.sol?.address ?? null) === pools.meteora.sol) break;
+      }
+      const vol = (addr) => {
+        const p = pools.pools.find((x) => x.address === addr);
+        return p ? `${p.pair} ${usd(p.volumes[tf])}` : 'none';
+      };
       check(
-        near(e.split.total, total, 0.02) && Math.abs((e.split.meteoraShare ?? 0) - (by.Meteora ?? 0) / total) < 0.02 && e.split.top?.name === top?.[0],
-        `${tf}: Meteora share ${pct(e.split.meteoraShare)} of ${usd(e.split.total)} live eligible pool volume; top DEX ${e.split.top?.name} — recomputed ${pct((by.Meteora ?? 0) / total)}, top ${top?.[0]}`,
+        card !== null && (card.usdc?.address ?? null) === pools.meteora.usdc && (card.sol?.address ?? null) === pools.meteora.sol,
+        `${tf}: card top pools = pool endpoint's (USDC ${vol(card?.usdc?.address)}, SOL ${vol(card?.sol?.address)}, ${card?.otherCount} others)`,
       );
-    } else {
-      log(`- ${tf}: volume split unavailable — ${e.split.reason}`);
+    }
+    // The asset's 1H / 24H LP is its best Meteora pool for that window (scores can move between the two requests: compare loosely).
+    for (const [w, key, pk] of [['1H', 'bestLp1h', 'lp1h'], ['24H', 'bestLp24h', 'lp24h']]) {
+      const scoredPools = met.filter((p) => p[pk]).sort((a, b) => b[pk].score - a[pk].score);
+      if (row && row[key] && scoredPools.length) {
+        check(
+          Math.abs(row[key].lp.score - scoredPools[0][pk].score) <= 3 && scoredPools.some((p) => p.address === row[key].address),
+          `${tf}: asset ${w} LP ${row[key].lp.estimated ? '≈' : ''}${row[key].lp.score} (${row[key].pair}) = best Meteora pool ${scoredPools[0].pair} ${scoredPools[0][pk].score}`,
+        );
+      } else {
+        log(`- ${tf}: ${w} LP ${row?.[key] ? row[key].lp.score : '—'}; ${scoredPools.length} scoreable Meteora pools`);
+      }
     }
   }
 
@@ -130,34 +175,6 @@ for (const symbol of ASSETS) {
   for (const p of d.pools.filter((x) => x.family === 'meteora' && x.liveAt).slice(0, 2)) {
     const m = await get(`${meteoraApi[p.dexId]}/pools/${p.address}`);
     check(near(p.volumes['24h'], m.volume['24h'], 0.05) && near(p.fees['24h']?.usd ?? null, m.fees['24h'], 0.05), `Meteora ${p.pair} \`${p.address.slice(0, 8)}…\`: 24H vol ${usd(p.volumes['24h'])} fees ${usd(p.fees['24h']?.usd)} — Meteora API ${usd(m.volume['24h'])} / ${usd(m.fees['24h'])}`);
-  }
-  // Raydium / Orca 1h comes from the on-chain layer: a value with exact (event) fees, or explicitly warming — never an estimate.
-  const onchain1h = (p) => {
-    const h = exp['1h'].pools.find((x) => x.address === p.address);
-    if (!h) return { ok: false, text: 'missing at 1H' };
-    if (!h.onchain?.includes('1h')) return { ok: h.volumes['1h'] === null, text: '1H not on-chain (—)' };
-    if (h.warming.includes('1h')) return { ok: h.volumes['1h'] === null && h.fees['1h'] === null, text: '1H on-chain, warming up' };
-    return { ok: h.volumes['1h'] !== null && (h.fees['1h'] === null || h.volumes['1h'] === 0 || h.fees['1h'].usd > 0), text: `1H on-chain ${usd(h.volumes['1h'])} fees ${h.fees['1h'] ? (h.fees['1h'].estimated ? '≈' : '') + usd(h.fees['1h'].usd) : '—'}` };
-  };
-  const ray = d.pools.filter((p) => p.family === 'raydium' && p.liveAt).slice(0, 2);
-  if (ray.length) {
-    const rj = await get(`https://api-v3.raydium.io/pools/info/ids?ids=${ray.map((p) => p.address).join(',')}`);
-    for (const p of ray) {
-      const r = rj.data.find((x) => x?.id === p.address);
-      const h1 = onchain1h(p);
-      check(near(p.volumes['24h'], r.day.volume, 0.05) && near(p.fees['24h']?.usd ?? null, r.day.volumeFee, 0.05) && h1.ok,
-        `Raydium ${p.pair} "${p.enrichment?.summary}": 24H vol ${usd(p.volumes['24h'])} fees ${usd(p.fees['24h']?.usd)} — Raydium API ${usd(r.day.volume)} / ${usd(r.day.volumeFee)}; ${h1.text}`);
-    }
-  }
-  const orc = d.pools.filter((p) => p.family === 'orca' && p.liveAt).slice(0, 2);
-  if (orc.length) {
-    const oj = await get(`https://api.orca.so/v2/solana/pools?addresses=${orc.map((p) => p.address).join(',')}`);
-    for (const p of orc) {
-      const o = oj.data.find((x) => x.address === p.address);
-      const v = o.stats['24h'].volume === null ? 0 : Number(o.stats['24h'].volume);
-      const h1 = onchain1h(p);
-      check(near(p.volumes['24h'], v, 0.05) && h1.ok, `Orca ${p.pair} "${p.enrichment?.summary}": 24H vol ${usd(p.volumes['24h'])} — Orca API ${usd(v)}; ${h1.text}`);
-    }
   }
   const jup = (await get(`https://lite-api.jup.ag/tokens/v2/search?query=${asset.mint}`))[0];
   const jv = (jup.stats24h?.buyVolume ?? 0) + (jup.stats24h?.sellVolume ?? 0);

@@ -605,63 +605,58 @@ main {
   color: var(--accent);
 }
 
-/* ---------- Markets grid ---------- */
-.asset-table > thead > tr > th {
-  position: sticky;
-  top: var(--h-header);
-  z-index: 10;
-}
-.asset-table > tbody > tr.asset-row {
-  cursor: pointer;
-}
-.asset-table > tbody > tr.asset-row > td {
-  height: 30px;
-}
-.asset-table > tbody > tr.asset-row:focus-visible {
-  outline: 1px solid var(--accent);
-  outline-offset: -1px;
-}
-.asset-table > tbody > tr.asset-row.open > td {
-  background: var(--hover);
-  border-bottom-color: transparent;
-}
-.asset-table > tbody > tr.asset-row.open > td:first-child {
-  box-shadow: inset 2px 0 0 var(--accent);
-}
-.asset-table td.num.strong {
-  color: var(--text);
-}
-
-.token-cell {
-  display: flex;
-  align-items: center;
-  gap: 7px;
-  min-width: 0;
-  white-space: nowrap;
-}
+/* ---------- Token basics ---------- */
 .chevron {
   width: 8px;
-  color: var(--faint);
+  color: inherit;
   font-size: 9px;
 }
-.asset-row.open .chevron,
-.asset-row:hover .chevron {
-  color: var(--accent);
-}
 .token-icon {
-  width: 16px;
-  height: 16px;
+  width: 18px;
+  height: 18px;
   border-radius: 50%;
   flex: none;
   object-fit: cover;
   background: var(--line);
 }
+.token-icon-sm {
+  width: 14px;
+  height: 14px;
+}
+.token-icon-lg {
+  width: 34px;
+  height: 34px;
+}
+/* Fallback badge: the symbol's initials on one of six muted tones (stable per symbol). */
 .token-icon.fallback {
   display: inline-grid;
   place-items: center;
   font-size: 9px;
   font-weight: 700;
-  color: var(--muted);
+  letter-spacing: 0.02em;
+  color: #e9e3ff;
+  border: 1px solid rgba(255, 255, 255, 0.08);
+}
+.token-icon-lg.fallback {
+  font-size: 12.5px;
+}
+.tone-0 {
+  background: #3b2a6e;
+}
+.tone-1 {
+  background: #1f4a5e;
+}
+.tone-2 {
+  background: #4a2a5e;
+}
+.tone-3 {
+  background: #234e45;
+}
+.tone-4 {
+  background: #2f3a6e;
+}
+.tone-5 {
+  background: #533049;
 }
 .symbol {
   font-weight: 650;
@@ -673,48 +668,6 @@ main {
   margin-left: -3px;
   color: var(--accent-soft);
   font-size: 10px;
-}
-.token-name {
-  min-width: 0;
-  max-width: 240px;
-  overflow: hidden;
-  text-overflow: ellipsis;
-  color: var(--muted);
-  font-size: 12px;
-}
-
-/* Meteora share: a hairline bar and a number. */
-.share {
-  display: inline-flex;
-  align-items: center;
-  justify-content: flex-end;
-  gap: 8px;
-}
-.share-bar {
-  position: relative;
-  width: 44px;
-  height: 2px;
-  background: var(--line-2);
-}
-.share-bar > span {
-  position: absolute;
-  inset: 0 auto 0 0;
-  background: var(--accent);
-}
-.share .tabular {
-  min-width: 32px;
-  text-align: right;
-}
-.top-dex {
-  white-space: nowrap;
-  color: var(--text-2);
-}
-.top-dex.is-meteora {
-  color: var(--accent-text);
-}
-.top-dex .muted {
-  margin-left: 2px;
-  font-variant-numeric: tabular-nums;
 }
 
 /* Badges: tiny uppercase text with a hairline, never filled. */
@@ -834,189 +787,267 @@ main {
 .fee-est {
   color: var(--text-2);
 }
-.fee-details {
-  padding: 6px 0 0 10px;
-  border-left: 1px solid var(--line-2);
-  font-size: 12.5px;
-  color: var(--text-2);
-}
-.fee-details.warn {
-  border-left-color: var(--warn);
-}
-.fee-details p {
-  margin: 0 0 4px;
-}
 
-/* ---------- Expanded asset (nested terminal panel) ---------- */
-.asset-table > tbody > tr.expansion-row > td {
-  padding: 0;
-  height: auto;
-  background: var(--recess);
-  border-bottom: 1px solid var(--line-2);
-  box-shadow: inset 2px 0 0 var(--accent);
-}
-.asset-table > tbody > tr.expansion-row:hover > td {
-  background: var(--recess);
-}
-.expansion {
-  padding: 4px 12px 14px 16px;
-}
-.xp-bar {
+/* ---------- Scanner cards ---------- */
+.card-list {
   display: flex;
-  flex-wrap: wrap;
+  flex-direction: column;
+  gap: 8px;
+  padding-top: 10px;
+}
+.card {
+  background: var(--surface);
+  border: 1px solid var(--line);
+  border-radius: var(--radius);
+  padding: 10px 12px 8px;
+  content-visibility: auto;
+  contain-intrinsic-size: auto 190px;
+}
+.card:hover {
+  border-color: var(--line-2);
+}
+.card-skeleton {
+  display: grid;
+  gap: 10px;
+  height: 150px;
+  align-content: center;
+}
+/* Head: identity · market figures · trend · fixed LP scores. */
+.card-head {
+  display: grid;
+  grid-template-columns: 34px minmax(170px, 270px) minmax(330px, 1fr) 100px auto;
   align-items: center;
-  gap: 6px 16px;
-  min-height: 34px;
-  border-bottom: 1px solid var(--line);
+  gap: 0 16px;
 }
-.split-line {
+.card-id {
+  min-width: 0;
+}
+.card-title {
   display: flex;
-  flex-wrap: wrap;
-  align-items: baseline;
-  gap: 4px 0;
-  font-size: 12.5px;
-  color: var(--text-2);
+  align-items: center;
+  gap: 7px;
+  min-width: 0;
 }
-.split-label {
-  margin-right: 14px;
-  font-size: 10.5px;
+.card-title .symbol {
+  font-size: 14.5px;
+  font-weight: 700;
+}
+.card-name {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  color: var(--muted);
+  font-size: 12px;
+}
+.card-market {
+  display: grid;
+  grid-template-columns: repeat(4, minmax(64px, auto));
+  justify-content: start;
+  gap: 0 24px;
+  margin: 0;
+}
+.card-market dt,
+.lp-head-label,
+.card-details dt {
+  font-size: 9.5px;
   font-weight: 700;
   letter-spacing: 0.08em;
   text-transform: uppercase;
   color: var(--muted);
 }
-.split-part .num {
-  margin-left: 3px;
+.card-market dd {
+  margin: 1px 0 0;
+  font-size: 13px;
   color: var(--text);
+  white-space: nowrap;
 }
-.split-part.is-meteora {
-  color: var(--accent-text);
+.card-spark .spark,
+.card-spark .spark-empty {
+  display: block;
 }
-.split-part.is-meteora .num {
-  color: var(--accent-text);
-}
-.split-unmeasured {
-  margin-left: 14px;
-  font-size: 11.5px;
-}
-.xp-tools {
-  margin-left: auto;
+.card-lp {
   display: flex;
-  align-items: center;
-  gap: 16px;
+  gap: 6px;
 }
-.xp-section .section-head {
-  padding-top: 12px;
+.lp-head {
+  display: grid;
+  min-width: 100px;
+  padding: 3px 10px 4px;
+  background: var(--recess);
+  border: 1px solid var(--line);
+  border-radius: var(--radius);
 }
-.xp-empty {
-  margin: 12px 0 0;
+.lp-head-score {
+  line-height: 1.2;
 }
-
-/* Nested pool grid: fixed columns so Meteora and Other DEXes align. */
-/* Nested grids scroll inside the panel; they never widen the page. */
-.expansion .table-scroll {
-  max-width: calc(100vw - 2 * var(--gutter) - 32px);
+.lp-head-score .lp-score {
+  font-size: 18px;
 }
-.pool-table {
-  table-layout: fixed;
-  min-width: 1260px;
+.lp-head-score .lp-cell {
+  justify-content: flex-start;
 }
-.pool-table th {
-  height: 24px;
-  background: transparent;
-  border-bottom-color: var(--line-2);
-}
-.pool-table td {
-  height: 27px;
+.lp-head-src {
+  max-width: 120px;
   overflow: hidden;
   text-overflow: ellipsis;
   white-space: nowrap;
-}
-.pool-table col.c-lead {
-  width: 120px;
-}
-.pool-table col.c-pair {
-  width: 128px;
-}
-.pool-table col.c-num {
-  width: 82px;
-}
-.pool-table col.c-score {
-  width: 80px;
-}
-.pool-table col.c-num-s {
-  width: 66px;
-}
-.pool-table col.c-age {
-  width: 58px;
-}
-.pool-table col.c-addr {
-  width: 112px;
-}
-.pool-table col.c-created {
-  width: 72px;
-}
-.pool-table col.c-links {
-  width: 224px;
-}
-.pool-table tr.is-primary > td {
-  background: rgba(155, 108, 255, 0.035);
-}
-.pool-table td.lead {
-  color: var(--text-2);
-}
-.pool-table .role {
   font-size: 10.5px;
+  color: var(--muted);
+  min-height: 14px;
+}
+/* Pools: one grid shared by every card, so columns line up across the list. */
+.card-pools {
+  margin-top: 8px;
+}
+.pool-row {
+  display: grid;
+  grid-template-columns: minmax(230px, 2fr) 76px 64px 76px 54px 54px 68px 60px minmax(120px, 1fr) 44px 236px;
+  align-items: center;
+  gap: 0 10px;
+  min-height: 26px;
+  padding: 0 4px;
+  border-bottom: 1px solid var(--line);
+  font-size: 12.5px;
+}
+.pool-row .num {
+  text-align: right;
+}
+.pool-head {
+  min-height: 22px;
+  border-bottom-color: var(--line-2);
+  font-size: 9.5px;
+  font-weight: 600;
+  letter-spacing: 0.08em;
+  text-transform: uppercase;
+  color: var(--muted);
+}
+.pool-head [title] {
+  cursor: help;
+}
+.pool-row.is-primary {
+  background: rgba(155, 108, 255, 0.03);
+}
+.pool-pair {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  min-width: 0;
+  overflow: hidden;
+  white-space: nowrap;
+  color: var(--text);
+}
+.pool-row .role {
+  font-size: 9.5px;
   font-weight: 700;
-  letter-spacing: 0.06em;
+  letter-spacing: 0.08em;
   text-transform: uppercase;
   color: var(--accent-text);
 }
-.pool-table .role.muted {
-  color: var(--muted);
-  font-weight: 500;
-  letter-spacing: 0.02em;
-  text-transform: none;
-  font-size: 12px;
+.best-tag {
+  font-size: 9px;
+  font-weight: 700;
+  letter-spacing: 0.06em;
+  line-height: 13px;
+  padding: 0 4px;
+  color: #8fe9c6;
+  border: 1px solid rgba(43, 209, 147, 0.4);
+  border-radius: var(--radius);
 }
-.pool-table .lead .badge {
-  margin-left: 6px;
-}
-.dex-name {
-  color: var(--text);
-}
-.pool-table td.pair {
-  color: var(--text);
-}
-.pool-table td.info {
+.pool-info {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
   font-family: var(--mono);
   font-size: 11px;
   color: var(--text-2);
 }
-.pool-table td.links-cell {
-  overflow: visible;
+.pool-links {
+  white-space: nowrap;
 }
-.insert-row > td,
-.pool-table tbody tr.insert-row:hover > td {
-  height: 26px;
-  background: transparent;
+.card-others {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 4px 16px;
+  min-height: 26px;
+  padding: 0 4px;
 }
-.row-toggle {
+.best-note {
+  font-size: 11.5px;
+  color: var(--muted);
+}
+.other-pools {
+  margin-bottom: 2px;
+}
+.other-sort {
+  padding: 2px 4px 4px;
+}
+.card-empty {
+  margin: 8px 0 0;
+  font-size: 12px;
+}
+/* Token details: one compact line; verification evidence on demand. */
+.card-foot {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 6px 18px;
+  margin-top: 6px;
+  padding-top: 6px;
+  border-top: 1px solid var(--line);
+}
+.card-details {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 4px 18px;
+  margin: 0;
+  font-size: 12px;
+}
+.card-details > div {
+  display: flex;
+  align-items: baseline;
+  gap: 6px;
+}
+.card-details dd {
+  margin: 0;
+  color: var(--text-2);
+}
+.ver-toggle {
+  margin-left: auto;
+  font-size: 11.5px;
+}
+.verification {
+  margin-top: 6px;
+}
+.verification-sum {
+  margin: 0 0 4px;
+  font-size: 12px;
+  color: var(--text-2);
+}
+.skeleton.block.small {
+  height: 40px;
+  margin: 6px 0;
+}
+/* Sort control in the toolbar. */
+.sort-ctl {
   display: inline-flex;
   align-items: center;
-  gap: 6px;
-  padding: 0;
-  background: none;
-  border: 0;
+  gap: 2px;
+}
+.dir-btn {
+  height: var(--h-ctl);
+  width: 26px;
+  background: var(--bg);
+  border: 1px solid var(--line-2);
+  border-radius: var(--radius);
   color: var(--accent-text);
-  font-size: 12px;
   cursor: pointer;
 }
-.row-toggle:hover {
-  color: var(--text);
+.dir-btn:hover {
+  border-color: var(--accent);
 }
-.row-toggle .chevron {
-  color: inherit;
+.market-toolbar select[aria-label='Sort by'] {
+  width: 160px;
 }
 
 /* Links: understated text; the native DEX first. */
@@ -1058,37 +1089,7 @@ main {
   color: var(--accent-text);
 }
 
-/* Transfer fee + identity + evidence. */
-.xp-meta {
-  display: grid;
-  grid-template-columns: minmax(0, 1fr) minmax(0, 1fr);
-  gap: 0 32px;
-  margin-top: 14px;
-  border-top: 1px solid var(--line);
-}
-.xp-meta-wide {
-  grid-column: 1 / -1;
-  margin-top: 10px;
-}
-.xp-meta .section-head .status {
-  margin-left: auto;
-}
-.kv {
-  display: grid;
-  grid-template-columns: 72px minmax(0, 1fr);
-  gap: 3px 12px;
-  margin: 0;
-  font-size: 12.5px;
-}
-.kv dt {
-  color: var(--muted);
-  font-size: 11.5px;
-}
-.kv dd {
-  margin: 0;
-  min-width: 0;
-  overflow-wrap: anywhere;
-}
+/* Verification evidence. */
 .evidence-table th {
   background: transparent;
 }
@@ -1333,31 +1334,77 @@ main {
   .hide-md {
     display: none;
   }
-  .table-scroll.main {
-    overflow-x: auto;
+  .card-head {
+    grid-template-columns: 34px minmax(0, 1fr) auto;
+    row-gap: 8px;
   }
-  .asset-table > thead > tr > th {
-    position: static;
+  .card-market {
+    grid-column: 1 / -1;
+    grid-row: 2;
+  }
+  .card-spark {
+    grid-column: 3;
+    grid-row: 2;
+  }
+  .card-lp {
+    grid-column: 3;
+    grid-row: 1;
+  }
+  .pool-row {
+    grid-template-columns: minmax(180px, 1.4fr) 72px 60px 72px 52px 52px 64px 56px 40px minmax(200px, 1fr);
+  }
+  .pool-row .pool-info,
+  .pool-head .pool-info-head {
+    display: none;
+  }
+  /* Narrow pool column: role and BEST tags wrap under the pair instead of being cut off. */
+  .pool-pair {
+    flex-wrap: wrap;
+    row-gap: 2px;
+    padding: 3px 0;
   }
   .market-stats {
     margin-left: 0;
     width: 100%;
   }
 }
+@media (max-width: 960px) {
+  /* Pool rows become labelled stacks. */
+  .pool-row.pool-head {
+    display: none;
+  }
+  .pool-row {
+    display: flex;
+    flex-wrap: wrap;
+    gap: 2px 0;
+    padding: 6px 2px;
+  }
+  .pool-row > * {
+    flex: 0 0 25%;
+    text-align: left !important;
+  }
+  .pool-row > .pool-pair,
+  .pool-row > .pool-links {
+    flex-basis: 100%;
+  }
+  .pool-row > [data-label]::before {
+    content: attr(data-label) ' ';
+    font-size: 9.5px;
+    letter-spacing: 0.06em;
+    text-transform: uppercase;
+    color: var(--muted);
+  }
+  .pool-row > .pool-info {
+    display: none;
+  }
+}
+
 @media (max-width: 760px) {
   :root {
     --gutter: 10px;
   }
   .hide-sm {
     display: none;
-  }
-  .show-sm.mobile-meta {
-    display: flex;
-    flex-wrap: wrap;
-    gap: 4px 12px;
-    padding: 8px 12px 0 16px;
-    color: var(--muted);
-    font-size: 12px;
   }
   .header {
     gap: 12px;
@@ -1373,17 +1420,34 @@ main {
     flex: 1 1 calc(50% - 6px);
     max-width: none;
   }
-  .token-name {
+  .card {
+    padding: 8px 8px 6px;
+  }
+  .card-head {
+    grid-template-columns: 34px minmax(0, 1fr);
+  }
+  .card-lp {
+    grid-column: 1 / -1;
+    grid-row: 3;
+  }
+  .lp-head {
+    flex: 1;
+  }
+  .card-market {
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+    gap: 4px 12px;
+  }
+  .card-spark {
     display: none;
   }
-  .expansion {
-    padding: 4px 8px 12px 10px;
+  .pool-row > [data-label] {
+    flex-basis: 33.33%;
   }
-  .xp-tools {
+  .ver-toggle {
     margin-left: 0;
   }
-  .xp-meta {
-    grid-template-columns: minmax(0, 1fr);
+  .market-toolbar select[aria-label='Sort by'] {
+    width: auto;
   }
   .status-list li {
     grid-template-columns: minmax(0, 1fr);

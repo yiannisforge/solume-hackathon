@@ -15,6 +15,8 @@ export interface AppConfig {
   jupiterCallsPerMinute: number;
   /** On-chain short-window layer: off | shadow | on (see src/worker/onchain). */
   onchainWindows: 'off' | 'shadow' | 'on';
+  /** Live pools: Meteora only (the product) or every live source (Raydium / Orca kept available). */
+  liveDexScope: 'meteora' | 'all';
 }
 
 const optionalNumber = z
@@ -57,5 +59,6 @@ export function loadConfig(env: Env): AppConfig {
     ],
     jupiterCallsPerMinute: nonEmpty(env.JUPITER_API_KEY) ? 50 : 20,
     onchainWindows: env.ONCHAIN_WINDOWS === 'on' || env.ONCHAIN_WINDOWS === 'shadow' ? env.ONCHAIN_WINDOWS : 'off',
+    liveDexScope: env.LIVE_DEX_SCOPE === 'meteora' ? 'meteora' : 'all',
   };
 }

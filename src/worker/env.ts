@@ -18,6 +18,8 @@ export interface Env {
   SOLANA_WS_URL?: string;
   /** On-chain 5m/1h/6h layer for Raydium/Orca: off | shadow (collect + diagnostics only) | on (authoritative). */
   ONCHAIN_WINDOWS?: string;
+  /** meteora | all — which DEXes the live service refreshes and the pools endpoint returns. */
+  LIVE_DEX_SCOPE?: string;
   /** Helius Free HTTP lane: off | probe (validate the key only) | on. One key, one budget. */
   HELIUS_LANE?: string;
   /** Credit guards for the lane (defaults 30000 / 900000; Free = 1M credits/month per project). */

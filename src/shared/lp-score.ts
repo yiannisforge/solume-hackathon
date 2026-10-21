@@ -47,6 +47,10 @@ export interface LpScore {
 
 export const LP_WEIGHTS = { feeYield: 0.65, turnover: 0.25, volume: 0.1 } as const;
 
+/** The scanner shows two fixed LP scores, whatever timeframe is selected (Meteora reports 1h and 24h natively). */
+export const LP_WINDOWS = ['1h', '24h'] as const;
+export type LpWindow = (typeof LP_WINDOWS)[number];
+
 /**
  * "Thin liquidity" warning, kept outside the score. Derived from Solume's active eligible
  * pools of live sources (D1, 2026-10-21; 915 with 24h volume, 687 of them ≥ $100): among

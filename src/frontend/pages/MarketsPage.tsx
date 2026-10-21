@@ -1,8 +1,8 @@
-import { useEffect, useMemo, useState } from 'react';
+import { useCallback, useEffect, useMemo, useState } from 'react';
 import type { AssetListResponse, FiltersResponse } from '../../shared/api-types';
 import { ASSET_TYPE_LABELS, DEFAULT_TIMEFRAME, SORT_FIELDS, TIMEFRAMES, type AssetSortField, type SortDirection, type Timeframe } from '../../shared/domain';
-import { AssetTable } from '../components/AssetTable';
-import { EmptyState, ErrorBanner } from '../components/common';
+import { AssetCard } from '../components/AssetCard';
+import { EmptyState, ErrorBanner, SkeletonCards } from '../components/common';
 import { TIMEFRAME_SHORT, TimeframeSelect } from '../components/TimeframeSelect';
 import { useApi } from '../hooks/useApi';
 import { useQueryState } from '../hooks/useRouter';
@@ -25,7 +25,6 @@ export function MarketsPage() {
   const direction: SortDirection = qs.get('dir') === 'asc' ? 'asc' : 'desc';
   const type = qs.get('type') ?? '';
   const issuer = qs.get('issuer') ?? '';
-  const dex = qs.get('dex') ?? '';
   const status = qs.get('status') ?? '';
   const fee = pick(qs.get('fee'), ['all', 'none', 'bearing'] as const, 'all');
   const newOnly = qs.get('new') === '1';
@@ -42,7 +41,7 @@ export function MarketsPage() {
   }, [search, setQs]);
 
   // Any filter/sort change returns to the first page.
-  const filterKey = [timeframe, sort, direction, type, issuer, dex, status, fee, newOnly, includeAll, debounced].join('|');
+  const filterKey = [timeframe, sort, direction, type, issuer, status, fee, newOnly, includeAll, debounced].join('|');
   const [pageState, setPageState] = useState({ key: filterKey, page: 0 });
   const page = pageState.key === filterKey ? pageState.page : 0;
   const setPage = (fn: (p: number) => number) => setPageState({ key: filterKey, page: fn(page) });
@@ -54,7 +53,6 @@ export function MarketsPage() {
       direction,
       type,
       issuer,
-      dex,
       status,
       fee: fee === 'all' ? '' : fee,
       new: newOnly ? '1' : '',
@@ -63,14 +61,14 @@ export function MarketsPage() {
       limit: PAGE,
       offset: page * PAGE,
     }),
-    [timeframe, sort, direction, type, issuer, dex, status, fee, newOnly, debounced, includeAll, page],
+    [timeframe, sort, direction, type, issuer, status, fee, newOnly, debounced, includeAll, page],
   );
   const assets = useApi<AssetListResponse>('/api/assets', params, POLL_MS);
   const filters = useApi<FiltersResponse>('/api/filters', {}, 120_000);
   const data = assets.data;
 
-  // The table's contribution to the header indicator: oldest live value shown,
-  // or "refreshing" when a row's headline or volume split is being refreshed.
+  // The cards' contribution to the header indicator: oldest live value shown (headline and
+  // visible pools), or "refreshing" when a headline or a visible pool is being refreshed.
   useEffect(() => {
     if (!data) return reportLive('markets', { oldestAt: null, refreshing: true });
     let oldest: number | null = null;
@@ -81,18 +79,24 @@ export function MarketsPage() {
     for (const a of data.items) {
       if (a.headlineStatus === 'refreshing') refreshing = true;
       take(a.headlineAt);
-      if (a.split?.refreshing) refreshing = true;
-      if (a.split?.status === 'ok') take(a.split.asOf);
+      for (const p of [a.meteora?.usdc, a.meteora?.sol]) {
+        if (!p) continue;
+        if (p.liveAt === null) refreshing = true;
+        take(p.liveAt);
+      }
     }
     reportLive('markets', { oldestAt: oldest, refreshing });
   }, [data]);
   useEffect(() => () => reportLive('markets', null), []);
 
-  const onSort = (field: AssetSortField) => {
-    if (field === sort) setQs({ dir: direction === 'desc' ? 'asc' : 'desc' });
-    else setQs({ sort: field === 'volume' ? null : field, dir: field === 'symbol' || field === 'name' ? 'asc' : null });
-  };
-  const filtered = Boolean(type || issuer || dex || status || fee !== 'all' || newOnly || debounced || includeAll);
+  // Sort: a field (its natural direction first) and an explicit direction toggle.
+  const onSortField = (field: AssetSortField) => setQs({ sort: field === 'volume' ? null : field, dir: field === 'symbol' || field === 'name' ? 'asc' : null });
+  const toggleDirection = () => setQs({ dir: direction === 'desc' ? 'asc' : 'desc' });
+  const sortValue = sort === 'best_lp' ? 'lp_1h' : sort;
+  const openMint = qs.get('open');
+  // Stable, so memoised cards do not re-render when the page does.
+  const onToggleOthers = useCallback((mint: string, open: boolean) => setQs({ open: open ? mint : null }), [setQs]);
+  const filtered = Boolean(type || issuer || status || fee !== 'all' || newOnly || debounced || includeAll);
   const tf = TIMEFRAME_SHORT[timeframe];
 
   return (
@@ -124,14 +128,6 @@ export function MarketsPage() {
             </option>
           ))}
         </select>
-        <select className={dex ? 'is-set' : undefined} value={dex} onChange={(e) => setQs({ dex: e.target.value || null })} aria-label="DEX">
-          <option value="">All DEXes</option>
-          {(filters.data?.dexes ?? []).map((d) => (
-            <option key={d.id} value={d.id}>
-              {d.name} ({d.poolCount})
-            </option>
-          ))}
-        </select>
         <select
           className={fee !== 'all' ? 'is-set' : undefined}
           value={fee}
@@ -160,6 +156,21 @@ export function MarketsPage() {
           <input type="checkbox" checked={includeAll} onChange={(e) => setQs({ all: e.target.checked ? '1' : null })} />
           Include assets without pools
         </label>
+        <span className="sort-ctl">
+          <select className={sortValue !== 'volume' ? 'is-set' : undefined} value={sortValue} onChange={(e) => onSortField(e.target.value as AssetSortField)} aria-label="Sort by">
+            <option value="volume">Sort: {tf} volume</option>
+            <option value="lp_1h">Sort: 1H LP score</option>
+            <option value="lp_24h">Sort: 24H LP score</option>
+            <option value="change">Sort: {tf} change</option>
+            <option value="price">Sort: price</option>
+            <option value="liquidity">Sort: liquidity</option>
+            <option value="symbol">Sort: symbol</option>
+            <option value="first_seen">Sort: newest</option>
+          </select>
+          <button type="button" className="dir-btn" onClick={toggleDirection} aria-label={direction === 'desc' ? 'Descending (click for ascending)' : 'Ascending (click for descending)'} title={direction === 'desc' ? 'Descending' : 'Ascending'}>
+            {direction === 'desc' ? '↓' : '↑'}
+          </button>
+        </span>
         <div className="market-stats">
           {assets.refreshing ? <span className="spinner" aria-label="Refreshing" /> : null}
           {data ? (
@@ -177,17 +188,12 @@ export function MarketsPage() {
 
       {assets.error ? <ErrorBanner message={assets.error} onRetry={assets.reload} /> : null}
 
-      <AssetTable
-        items={data?.items ?? []}
-        timeframe={timeframe}
-        sort={sort}
-        direction={direction}
-        onSort={onSort}
-        loading={assets.loading}
-        lpReady={data?.lpReady ?? true}
-        expanded={qs.get('open')}
-        onToggle={(mint) => setQs({ open: mint })}
-      />
+      <div className="card-list">
+        {assets.loading && !data ? <SkeletonCards count={6} /> : null}
+        {(data?.items ?? []).map((a) => (
+          <AssetCard key={a.mint} a={a} timeframe={timeframe} lpReady={data?.lpReady ?? true} othersOpen={openMint === a.mint} onToggleOthers={onToggleOthers} />
+        ))}
+      </div>
 
       {data && data.items.length === 0 ? (
         <EmptyState title={filtered ? 'No assets match these filters' : 'No tokenized-asset markets discovered yet'}>
@@ -199,7 +205,6 @@ export function MarketsPage() {
                 setQs({
                   type: null,
                   issuer: null,
-                  dex: null,
                   status: null,
                   fee: null,
                   new: null,
@@ -231,8 +236,8 @@ export function MarketsPage() {
       ) : null}
 
       <p className="footnote">
-        Live = refreshed within the last 60 seconds; anything older shows —. Volume is Jupiter&apos;s token-level figure across all venues. Meteora share and
-        Top DEX use only live eligible pool volume (the exact verified mint against canonical USDC or SOL; Pump.fun excluded). Expand a row for its pools.
+        Live = refreshed within the last 60 seconds; anything older shows —. VOLUME is Jupiter&apos;s token-level volume across all of Solana. LP SCORE is the
+        asset&apos;s best Meteora pool, ranked against every scoreable Meteora pool for the timeframe. Expand a row for its Meteora pools.
       </p>
     </div>
   );

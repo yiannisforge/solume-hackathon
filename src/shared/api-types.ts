@@ -44,7 +44,7 @@ export interface DexPresence {
 export interface BestLpView {
   address: string;
   dexName: string;
-  /** "TTWO/USDC". */
+  /** "TTWO / USDC". */
   pair: string | null;
   lp: LpScore;
 }
@@ -81,8 +81,13 @@ export interface AssetListItem {
   split: VolumeSplitView | null;
   sparkline: SparkPoint[];
   transferFee: TransferFeeView | null;
-  /** Best LP Opportunity Score of the asset's pools for the timeframe; null = no pool can be scored now. */
-  bestLp: BestLpView | null;
+  /** Best LP Opportunity Score of the asset's Meteora pools over the last hour / 24 h (fixed, whatever timeframe is selected); null = none scoreable. */
+  bestLp1h: BestLpView | null;
+  bestLp24h: BestLpView | null;
+  /** The asset's main Meteora pools for the selected timeframe (by volume), and how many others it has; null = not requested (beyond the page). */
+  meteora: { usdc: PoolView | null; sol: PoolView | null; otherCount: number } | null;
+  /** Token links (explorers, GMGN). */
+  links: ExternalLink[];
   isNew: boolean;
   hasNewPool: boolean;
 }
@@ -141,8 +146,9 @@ export interface PoolView {
   /** On-chain timeframes observed in full but not currently verified against the chain (shown as —). */
   unverified: Timeframe[];
   feeModel: FeeModel | null;
-  /** LP Opportunity Score for the timeframe (relative to every scoreable eligible pool); null = not scoreable now. */
-  lp: LpScore | null;
+  /** LP Opportunity Score over the last hour / 24 h (fixed windows, relative to every scoreable Meteora pool); null = not scoreable now. */
+  lp1h: LpScore | null;
+  lp24h: LpScore | null;
   priceUsd: number | null;
   liquidityUsd: number | null;
   /** On-chain creation time (structural). */

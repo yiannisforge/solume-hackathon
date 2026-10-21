@@ -53,7 +53,8 @@ export type VerificationStatus = AssetStatus | 'candidate';
 export const CANDIDATE_STATUSES = ['candidate', 'review', 'rejected', 'promoted'] as const;
 export type CandidateStatus = (typeof CANDIDATE_STATUSES)[number];
 
-export const SORT_FIELDS = ['volume', 'price', 'change', 'liquidity', 'pools', 'symbol', 'name', 'first_seen', 'best_lp'] as const;
+/** best_lp: older alias of lp_1h. */
+export const SORT_FIELDS = ['volume', 'price', 'change', 'liquidity', 'pools', 'symbol', 'name', 'first_seen', 'lp_1h', 'lp_24h', 'best_lp'] as const;
 export type AssetSortField = (typeof SORT_FIELDS)[number];
 
 export type SortDirection = 'asc' | 'desc';
