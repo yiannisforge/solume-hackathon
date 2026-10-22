@@ -81,7 +81,7 @@ export function App() {
             <img className="brand-mark" src="/brand/solume-mark.svg" alt="" width={18} height={26} />
             <img className="brand-word" src="/brand/solume-wordmark.svg" alt="Solume" width={115} height={13} />
           </a>
-          <span className="tagline">Tokenized markets on Solana</span>
+          <span className="tagline">Tokenized markets on Meteora</span>
         </div>
         <nav className="nav" aria-label="Main">
           {NAV.map((n) => (
@@ -92,7 +92,7 @@ export function App() {
           <NavLink to="/support" active={path === '/support'} className="nav-support">
             <span className="heart" aria-hidden="true">
               ♥
-            </span>{' '}
+            </span>
             Buy me a coffee
           </NavLink>
         </nav>

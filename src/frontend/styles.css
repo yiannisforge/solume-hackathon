@@ -206,6 +206,7 @@ main {
 .nav a.nav-support .heart {
   color: var(--down);
   font-size: 11px;
+  margin-right: 5px;
 }
 .nav a.nav-support:hover,
 .nav a.nav-support.active {
@@ -1068,18 +1069,27 @@ main {
 .card-details {
   display: flex;
   flex-wrap: wrap;
-  gap: 4px 18px;
+  align-items: center;
+  gap: 4px 16px;
   margin: 0;
   font-size: 12px;
 }
+/* Every field is one "LABEL value" pair, vertically centred on one 22 px line (the logo links are 22 px tall). */
 .card-details > div {
   display: flex;
-  align-items: baseline;
+  align-items: center;
   gap: 6px;
+  min-height: 22px;
 }
 .card-details dd {
+  display: inline-flex;
+  align-items: center;
   margin: 0;
   color: var(--text-2);
+  line-height: 1;
+}
+.card-details dd .links {
+  gap: 4px;
 }
 .ver-toggle {
   margin-left: auto;

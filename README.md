@@ -39,7 +39,7 @@ No dependency requires a paid plan. Anything a free source cannot provide is sho
 ## What the Markets screen shows
 
 ```
-[mark] SOLUME   Tokenized markets on Solana      [Markets] [About] [♥ Buy me a coffee]        ● Live · 23s
+[mark] SOLUME   Tokenized markets on Meteora     [Markets] [About] [♥ Buy me a coffee]        ● Live · 23s
 [5M|1H|6H|24H] [search] [type] [issuer] [transfer fee] [verified] ☐ New only ☐ Include assets without Meteora pools   210 ASSETS  $20.4M 1H TOKEN VOLUME
 [Sort: 1H token volume ▾] [↓]
 ┌──────────────────────────────────────────────────────────────────────────────────────────────────────────┐
