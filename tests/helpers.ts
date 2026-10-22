@@ -17,6 +17,7 @@ import type { DiscoveredRwaAsset, RwaSourceAdapter } from '../src/worker/provide
 import type { TokenMarketProvider, TokenMarketStats } from '../src/worker/providers/market/jupiter-tokens';
 import type { PoolSource } from '../src/worker/providers/pools/types';
 import type { Timeframe } from '../src/shared/domain';
+import { dexFamily } from '../src/shared/eligibility';
 
 export const USDC = 'EPjFWdd5AufqSSqeM2qN1xzybapC8G4wEGGkZwyTDt1v';
 export const WSOL = 'So11111111111111111111111111111111111111112';
@@ -208,8 +209,8 @@ export function liveCore(opts: { tokens?: FakeTokenProvider; fetchFn?: FetchFn; 
 /** The API app with an injected live service; `vars` override environment variables (e.g. LIVE_DEX_SCOPE). */
 export function testApp(core: LiveMarketCore, vars: Record<string, string> = {}) {
   const app = createApp({ live: () => core });
-  return async <T>(path: string, expectStatus = 200): Promise<T> => {
-    const res = await app.request(path, {}, { ...env, ...vars });
+  return async <T>(path: string, expectStatus = 200, init: RequestInit = {}): Promise<T> => {
+    const res = await app.request(path, init, { ...env, ...vars });
     if (res.status !== expectStatus) throw new Error(`${path} -> ${res.status}: ${await res.text()}`);
     return (await res.json()) as T;
   };
@@ -303,14 +304,36 @@ export function orcaPoolJson(o: {
   };
 }
 
+export interface HistoryBucketJson {
+  timestamp: number;
+  volume: number;
+  fees: number;
+  protocol_fees: number;
+}
+
+/**
+ * A dense 6 h of 5-minute history buckets ending with the current partial bucket, as Meteora
+ * serves them for start_time = E - 6 h, end_time = E: 72 complete buckets plus the one at E.
+ */
+export function historyBuckets(nowMs: number, per: { volume: number; fees: number }, count = 73): HistoryBucketJson[] {
+  const end = Math.floor(nowMs / 1000 / 300) * 300;
+  return Array.from({ length: count }, (_, i) => {
+    const timestamp = end - (count - 1 - i) * 300;
+    const partial = timestamp === end;
+    return { timestamp, volume: partial ? 0 : per.volume, fees: partial ? 0 : per.fees, protocol_fees: partial ? 0 : per.fees / 9 };
+  });
+}
+
 export interface DexApiScript {
   /** Meteora DLMM list per asset mint. */
   dlmm?: Record<string, unknown[]>;
   damm?: Record<string, unknown[]>;
   raydium?: unknown[];
   orca?: unknown[];
-  /** 5-minute candles per pool address. */
-  candles?: Record<string, { timestamp: number; volume: number }[]>;
+  /** 5-minute history buckets per pool address (GET /pools/{address}/volume/history). */
+  history?: Record<string, HistoryBucketJson[]>;
+  /** Pools the LIST endpoint leaves out (search-index miss) although GET /pools/{address} still serves them. */
+  omitFromList?: string[];
   /** Make a host fail (HTTP 503) for the next N calls. */
   fail?: Partial<Record<'dlmm' | 'damm' | 'raydium' | 'orca', number>>;
 }
@@ -325,8 +348,11 @@ export function dexApis(script: DexApiScript, calls: string[] = []): FetchFn {
   };
   const meteora = (url: URL, key: 'dlmm' | 'damm', lists: Record<string, unknown[]> | undefined) => {
     if (fail(key)) return new Response('unavailable', { status: 503 });
-    const m = url.pathname.match(/^\/pools\/([^/]+)(\/ohlcv)?$/);
-    if (m?.[2]) return Response.json({ data: script.candles?.[m[1]!] ?? [] });
+    const m = url.pathname.match(/^\/pools\/([^/]+)(\/volume\/history)?$/);
+    if (m?.[2]) {
+      const data = script.history?.[m[1]!] ?? [];
+      return Response.json({ start_time: Number(url.searchParams.get('start_time')), end_time: Number(url.searchParams.get('end_time')), timeframe: '5m', data });
+    }
     if (m) {
       const p = Object.values(lists ?? {})
         .flat()
@@ -334,7 +360,8 @@ export function dexApis(script: DexApiScript, calls: string[] = []): FetchFn {
       return p ? Response.json(p) : new Response('not found', { status: 404 });
     }
     const q = url.searchParams.get('query') ?? '';
-    return Response.json({ total: 0, data: lists?.[q] ?? [] });
+    const omitted = new Set(script.omitFromList ?? []);
+    return Response.json({ total: 0, data: (lists?.[q] ?? []).filter((x) => !omitted.has((x as { address: string }).address)) });
   };
   return async (input) => {
     calls.push(input);
@@ -361,6 +388,7 @@ export function staticPoolSource(id: string, dexIds: string[], poolsByMint: Map<
   const src = {
     id,
     label: id,
+    family: dexFamily(dexIds[0] ?? id.replace(/^pools:/, '')),
     refreshPerTick: 100,
     calls: 0,
     refreshes: (p: { dexId: string }) => dexIds.includes(p.dexId),

@@ -15,9 +15,15 @@ export interface AppConfig {
   jupiterCallsPerMinute: number;
   /** On-chain short-window layer: off | shadow | on (see src/worker/onchain). */
   onchainWindows: 'off' | 'shadow' | 'on';
-  /** Live pools: Meteora only (the product) or every live source (Raydium / Orca kept available). */
+  /** Live pools and scheduled pool work: Meteora only (the product) or every free source (Raydium / Orca kept available). */
   liveDexScope: 'meteora' | 'all';
+  /** Public support configuration (no secrets): null = not configured, the UI shows a "not set up yet" state. */
+  support: { stripeUrl: string | null; solanaAddress: string | null };
 }
+
+/** A Stripe hosted Payment Link (the only kind of support URL the UI will send people to). */
+const STRIPE_PAYMENT_LINK = /^https:\/\/(buy|donate)\.stripe\.com\/[A-Za-z0-9_-]+$/;
+const SOLANA_ADDRESS = /^[1-9A-HJ-NP-Za-km-z]{32,44}$/;
 
 const optionalNumber = z
   .string()
@@ -60,5 +66,9 @@ export function loadConfig(env: Env): AppConfig {
     jupiterCallsPerMinute: nonEmpty(env.JUPITER_API_KEY) ? 50 : 20,
     onchainWindows: env.ONCHAIN_WINDOWS === 'on' || env.ONCHAIN_WINDOWS === 'shadow' ? env.ONCHAIN_WINDOWS : 'off',
     liveDexScope: env.LIVE_DEX_SCOPE === 'meteora' ? 'meteora' : 'all',
+    support: {
+      stripeUrl: STRIPE_PAYMENT_LINK.test(nonEmpty(env.SUPPORT_STRIPE_URL) ?? '') ? nonEmpty(env.SUPPORT_STRIPE_URL) : null,
+      solanaAddress: SOLANA_ADDRESS.test(nonEmpty(env.SUPPORT_SOLANA_ADDRESS) ?? '') ? nonEmpty(env.SUPPORT_SOLANA_ADDRESS) : null,
+    },
   };
 }

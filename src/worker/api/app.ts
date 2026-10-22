@@ -1,15 +1,20 @@
 /**
- * Public read-only API (GET /api/*) plus one authenticated maintenance route.
+ * Public read-only API (GET /api/*) plus authenticated owner routes.
  *
  *   collection (jobs/) ──► D1 ◄── read-model ◄── routes ◄── accessControl ◄── request
+ *
+ * Public:  /api/assets, /api/assets/:mint, /api/assets/:mint/pools, /api/filters, /api/support, /api/health.
+ * Owner (Bearer ADMIN_TOKEN; 404 when none is configured): /api/status (provider and job health),
+ * /api/candidates, /api/live/onchain (collector diagnostics), POST /api/admin/*.
  *
  * Authentication/entitlements for a future paid tier slot into `accessControl`
  * without touching collection code.
  */
 import { Hono, type Context } from 'hono';
 import type { z } from 'zod';
-import type { ApiErrorBody, AssetDetailResponse, StatusResponse } from '../../shared/api-types';
+import type { ApiErrorBody, AssetDetailResponse, StatusResponse, SupportConfigResponse } from '../../shared/api-types';
 import { LIVE_MAX_AGE_MS } from '../../shared/domain';
+import { USDC_MINT } from '../../shared/eligibility';
 import { loadConfig } from '../config';
 import type { Env } from '../env';
 import { createJobContext, JOB_NAMES, runJob, type JobName } from '../jobs/runner';
@@ -115,13 +120,32 @@ export function createApp(opts: AppOptions = {}) {
     return c.json(await assetPoolsLive(c.env.DB, liveFor(c.env), mint, asset.symbol, tf, persister(c), c.get('config').liveDexScope));
   });
 
+  /** Public support configuration: intentionally public values only (Payment Link, receiving address, USDC mint). */
+  app.get('/api/support', (c) => {
+    const s = c.get('config').support;
+    const body: SupportConfigResponse = { stripeUrl: s.stripeUrl, solanaAddress: s.solanaAddress, usdcMint: USDC_MINT, label: 'Solume support' };
+    c.header('cache-control', 'public, max-age=300');
+    return c.json(body);
+  });
+
+  // Owner routes: 404 unless ADMIN_TOKEN is configured, 401 without the bearer token.
+  const requireAdmin = (c: Context<AppEnv>) => {
+    const config = c.get('config');
+    if (!config.adminToken) throw new ApiError(404, 'not_found', 'Not found');
+    const auth = c.req.header('authorization') ?? '';
+    const token = auth.startsWith('Bearer ') ? auth.slice(7) : '';
+    if (!token || !tokensEqual(token, config.adminToken)) throw new ApiError(401, 'unauthorized', 'Unauthorized');
+  };
+
   app.get('/api/candidates', async (c) => {
+    requireAdmin(c);
     const q = parse(candidateListQuery, query(c));
     return c.json(await listCandidates(c.env.DB, q));
   });
 
-  // On-chain short-window layer diagnostics (read-only): stream health and per-pool windows.
+  // On-chain short-window layer diagnostics (owner-only): stream health and per-pool windows.
   app.get('/api/live/onchain', async (c) => {
+    requireAdmin(c);
     const pools = (c.req.query('pools') ?? '')
       .split(',')
       .map((s) => s.trim())
@@ -135,9 +159,11 @@ export function createApp(opts: AppOptions = {}) {
     return c.json(await c.env.LIVE.get(c.env.LIVE.idFromName(LIVE_OBJECT_NAME)).onchain(pools, series, watch));
   });
 
-  app.get('/api/filters', async (c) => c.json(await getFilters(c.env.DB)));
+  app.get('/api/filters', async (c) => c.json(await getFilters(c.env.DB, c.get('config').liveDexScope)));
 
+  // Provider / job health and counts: owner-only (not part of the public product).
   app.get('/api/status', async (c) => {
+    requireAdmin(c);
     const base = await getStatusBase(c.env.DB);
     // Headline liveness of the assets with markets (the live service refreshes them if needed).
     const live = await liveFor(c.env).request({ tf: '24h', tokens: base.trackedMints, assets: [], mode: 'visible' });
@@ -157,15 +183,6 @@ export function createApp(opts: AppOptions = {}) {
     };
     return c.json(body);
   });
-
-  // Maintenance: run a job on demand. Disabled unless ADMIN_TOKEN is set.
-  const requireAdmin = (c: Context<AppEnv>) => {
-    const config = c.get('config');
-    if (!config.adminToken) throw new ApiError(404, 'not_found', 'Not found');
-    const auth = c.req.header('authorization') ?? '';
-    const token = auth.startsWith('Bearer ') ? auth.slice(7) : '';
-    if (!token || !tokensEqual(token, config.adminToken)) throw new ApiError(401, 'unauthorized', 'Unauthorized');
-  };
 
   // Maintenance: restart the LiveMarket object (restart-recovery validation; picks up a new deploy at once).
   app.post('/api/admin/live/restart', async (c) => {

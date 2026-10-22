@@ -117,8 +117,9 @@ main {
 .down {
   color: var(--down);
 }
+/* A change that reads 0.00% is neither up nor down: amber. */
 .flat {
-  color: var(--text-2);
+  color: var(--warn);
 }
 .sep {
   color: var(--faint);
@@ -196,6 +197,19 @@ main {
 .nav a.active {
   color: var(--text);
   border-bottom-color: var(--accent);
+}
+/* Support link: quiet, beside the pages — a small heart, not a banner. */
+.nav a.nav-support {
+  color: var(--muted);
+  font-weight: 500;
+}
+.nav a.nav-support .heart {
+  color: var(--down);
+  font-size: 11px;
+}
+.nav a.nav-support:hover,
+.nav a.nav-support.active {
+  color: var(--text);
 }
 
 /* Live indicator: understated, numeric. */
@@ -705,13 +719,50 @@ main {
   stroke: var(--down);
 }
 .spark.flat path {
-  stroke: var(--muted);
+  stroke: var(--warn);
 }
 .spark path {
   stroke-width: 1.25;
 }
 .spark-empty {
   color: var(--faint);
+}
+/* Price trend: a small deliberate chart box, labelled, coloured by the timeframe's movement. */
+.trend-box {
+  display: grid;
+  gap: 2px;
+  width: 140px;
+  padding: 3px 8px 4px;
+  background: var(--recess);
+  border: 1px solid var(--line);
+  border-radius: var(--radius);
+}
+.trend-label {
+  font-size: 9.5px;
+  font-weight: 700;
+  letter-spacing: 0.08em;
+  text-transform: uppercase;
+  color: var(--muted);
+  white-space: nowrap;
+}
+.trend-tf {
+  color: var(--faint);
+  margin-left: 2px;
+}
+.trend-box .spark,
+.trend-box .spark-empty {
+  display: block;
+  height: 26px;
+  line-height: 26px;
+}
+.trend-up {
+  border-color: rgba(43, 209, 147, 0.25);
+}
+.trend-down {
+  border-color: rgba(255, 94, 123, 0.25);
+}
+.trend-flat {
+  border-color: rgba(231, 176, 74, 0.25);
 }
 
 /* ---------- LP score ---------- */
@@ -812,10 +863,10 @@ main {
   height: 150px;
   align-content: center;
 }
-/* Head: identity · market figures · trend · fixed LP scores. */
+/* Head: identity · market figures · price trend · the selected timeframe's LP Score. */
 .card-head {
   display: grid;
-  grid-template-columns: 34px minmax(170px, 270px) minmax(330px, 1fr) 100px auto;
+  grid-template-columns: 34px minmax(170px, 270px) minmax(330px, 1fr) 140px auto;
   align-items: center;
   gap: 0 16px;
 }
@@ -843,7 +894,7 @@ main {
   display: grid;
   grid-template-columns: repeat(4, minmax(64px, auto));
   justify-content: start;
-  gap: 0 24px;
+  gap: 0 22px;
   margin: 0;
 }
 .card-market dt,
@@ -861,9 +912,15 @@ main {
   color: var(--text);
   white-space: nowrap;
 }
-.card-spark .spark,
-.card-spark .spark-empty {
-  display: block;
+/* The change cell keeps its semantic colour (green / red / amber) over the row's base colour. */
+.card-market dd.up {
+  color: var(--up);
+}
+.card-market dd.down {
+  color: var(--down);
+}
+.card-market dd.flat {
+  color: var(--warn);
 }
 .card-lp {
   display: flex;
@@ -871,7 +928,7 @@ main {
 }
 .lp-head {
   display: grid;
-  min-width: 100px;
+  min-width: 118px;
   padding: 3px 10px 4px;
   background: var(--recess);
   border: 1px solid var(--line);
@@ -895,13 +952,25 @@ main {
   color: var(--muted);
   min-height: 14px;
 }
+/* At 5M: the complete 5-minute interval the score measures (not a rolling window). */
+.lp-head-win {
+  font-size: 10px;
+  font-variant-numeric: tabular-nums;
+  color: var(--faint);
+  white-space: nowrap;
+  cursor: help;
+}
+.status-pill .pill-window {
+  color: var(--faint);
+  font-variant-numeric: tabular-nums;
+}
 /* Pools: one grid shared by every card, so columns line up across the list. */
 .card-pools {
   margin-top: 8px;
 }
 .pool-row {
   display: grid;
-  grid-template-columns: minmax(230px, 2fr) 76px 64px 76px 54px 54px 68px 60px minmax(120px, 1fr) 44px 236px;
+  grid-template-columns: minmax(230px, 2fr) 76px 64px 76px 64px 68px 60px minmax(120px, 1fr) 44px 124px;
   align-items: center;
   gap: 0 10px;
   min-height: 26px;
@@ -1050,10 +1119,11 @@ main {
   width: 160px;
 }
 
-/* Links: understated text; the native DEX first. */
+/* Links: self-hosted service logos (16 px), the native DEX first and highlighted; text only when no logo exists. */
 .links {
   display: inline-flex;
-  gap: 8px;
+  align-items: center;
+  gap: 6px;
   white-space: nowrap;
   font-size: 11.5px;
 }
@@ -1063,7 +1133,48 @@ main {
 .links a:hover {
   color: var(--text);
 }
-.links a.native-link {
+.svc-link {
+  display: inline-grid;
+  place-items: center;
+  width: 22px;
+  height: 22px;
+  border-radius: 4px;
+  border: 1px solid transparent;
+  text-decoration: none;
+}
+.svc-link img {
+  display: block;
+  width: 16px;
+  height: 16px;
+  border-radius: 3px;
+  opacity: 0.85;
+}
+.svc-link:hover {
+  border-color: var(--line-2);
+  background: var(--hover);
+  text-decoration: none;
+}
+.svc-link:hover img {
+  opacity: 1;
+}
+.svc-link.native-link {
+  border-color: rgba(155, 108, 255, 0.35);
+  background: var(--accent-wash);
+}
+.svc-link.native-link img {
+  opacity: 1;
+}
+.svc-link:focus-visible {
+  outline: 1px solid var(--accent);
+  outline-offset: 1px;
+}
+.svc-link.svc-text {
+  width: auto;
+  padding: 0 5px;
+  color: var(--muted);
+  font-size: 11px;
+}
+.svc-link.svc-text.native-link {
   color: var(--accent-text);
 }
 
@@ -1129,105 +1240,105 @@ main {
   color: var(--down);
 }
 
-/* ---------- Status page (operations) ---------- */
-.stat-strip {
+/* ---------- About / Support ---------- */
+.prose {
+  padding-bottom: 8px;
+}
+.prose ol,
+.prose ul {
+  margin: 0 0 8px;
+  padding-left: 20px;
+}
+.support-tabs {
+  margin: 4px 0 12px;
+}
+.support-panel {
+  padding: 12px 14px;
+  background: var(--surface);
+  border: 1px solid var(--line);
+  border-radius: var(--radius);
+}
+.support-btn {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  height: 30px;
+  padding: 0 14px;
+  margin: 4px 0;
+  color: var(--accent-text);
+  background: var(--accent-wash);
+  border: 1px solid rgba(155, 108, 255, 0.55);
+  border-radius: var(--radius);
+  font-size: 12.5px;
+  font-weight: 600;
+  white-space: nowrap;
+}
+.support-btn:hover {
+  color: var(--text);
+  border-color: var(--accent);
+  text-decoration: none;
+}
+.support-crypto {
   display: flex;
   flex-wrap: wrap;
-  gap: 6px 28px;
-  padding: 9px 0;
-  border-top: 1px solid var(--line);
-  border-bottom: 1px solid var(--line);
-  font-size: 10.5px;
-  letter-spacing: 0.08em;
+  gap: 16px;
+  align-items: flex-start;
+}
+.qr {
+  display: block;
+  flex: none;
+  border-radius: var(--radius);
+}
+.support-fields {
+  display: grid;
+  gap: 8px;
+  min-width: 0;
+  flex: 1 1 260px;
+}
+.support-amount {
+  display: grid;
+  gap: 4px;
+  font-size: 11px;
+  letter-spacing: 0.06em;
   text-transform: uppercase;
   color: var(--muted);
 }
-.stat-strip b {
-  margin-right: 6px;
-  font-size: 13.5px;
-  font-variant-numeric: tabular-nums;
-  font-weight: 600;
-  letter-spacing: 0;
+.support-amount input {
+  height: var(--h-ctl);
+  width: 160px;
+  padding: 0 8px;
+  background: var(--bg);
+  border: 1px solid var(--line-2);
+  border-radius: var(--radius);
   color: var(--text);
+  font-size: 13px;
+  font-variant-numeric: tabular-nums;
+  outline: none;
 }
-.ops-section .section-head {
-  padding-top: 16px;
+.support-amount input:focus {
+  border-color: var(--accent);
 }
-.status-table {
-  table-layout: fixed;
+.support-amount input[aria-invalid='true'] {
+  border-color: var(--down);
 }
-.status-table col.c-name {
-  width: 34%;
+.support-warn {
+  margin: 0;
 }
-.status-table col.c-state {
-  width: 96px;
+.support-address {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 6px;
 }
-.status-table col.c-time {
-  width: 96px;
+.support-address code,
+.support-fields code {
+  font-family: var(--mono);
+  font-size: 11px;
+  color: var(--text-2);
+  word-break: break-all;
 }
-.status-table col.c-age {
-  width: 84px;
-}
-.status-table td {
-  overflow: hidden;
-  text-overflow: ellipsis;
-  white-space: nowrap;
-}
-.health-dot {
-  display: inline-block;
-  width: 6px;
-  height: 6px;
-  margin-right: 8px;
-  border-radius: 50%;
-  background: var(--faint);
-  vertical-align: 1px;
-}
-.health-text {
-  font-size: 12px;
-}
-.health-healthy {
-  color: var(--up);
-}
-.health-dot.health-healthy {
-  background: var(--up);
-}
-.health-degraded {
-  color: var(--warn);
-}
-.health-dot.health-degraded {
-  background: var(--warn);
-}
-.health-failing {
-  color: var(--down);
-}
-.health-dot.health-failing {
-  background: var(--down);
-}
-.health-disabled,
-.health-unknown {
-  color: var(--muted);
-}
-.reason {
-  font-size: 12px;
-}
-
-/* ---------- Candidates ---------- */
-.candidate-table td.reason {
-  max-width: 340px;
-  white-space: normal;
-  padding-top: 4px;
-  padding-bottom: 4px;
-}
-.name-cell {
-  max-width: 240px;
-  overflow: hidden;
-  text-overflow: ellipsis;
-  white-space: nowrap;
-}
-
-/* ---------- About ---------- */
-.prose {
-  padding-bottom: 8px;
+.support-unset {
+  margin: 4px 0 0;
 }
 .prose h3 {
   margin: 18px 0 6px;
@@ -1351,7 +1462,7 @@ main {
     grid-row: 1;
   }
   .pool-row {
-    grid-template-columns: minmax(180px, 1.4fr) 72px 60px 72px 52px 52px 64px 56px 40px minmax(200px, 1fr);
+    grid-template-columns: minmax(180px, 1.4fr) 72px 60px 72px 60px 64px 56px 40px minmax(124px, 1fr);
   }
   .pool-row .pool-info,
   .pool-head .pool-info-head {
@@ -1453,7 +1564,7 @@ main {
     grid-template-columns: minmax(0, 1fr);
     gap: 2px;
   }
-  .status-table {
-    min-width: 640px;
+  .nav a.nav-support .heart + * {
+    display: none;
   }
 }

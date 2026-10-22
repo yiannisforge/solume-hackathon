@@ -10,7 +10,7 @@
  * creation time) comes from D1 and is never erased by a missing live value.
  */
 import type { AssetListItem, AssetListResponse, AssetPoolsResponse, BestLpView, PoolEnrichmentView, PoolView, VolumeSplitView } from '../../shared/api-types';
-import { LIVE_MAX_AGE_MS, TIMEFRAMES, type Timeframe } from '../../shared/domain';
+import { LIVE_MAX_AGE_MS, LP_SORT_ALIASES, TIMEFRAMES, type Timeframe } from '../../shared/domain';
 import { dexDisplayName, dexFamily, dexFamilyName, displayPair, isEligiblePool } from '../../shared/eligibility';
 import { computeVolumeSplit, selectMeteoraPools, type SplitPoolInput } from '../../shared/markets';
 import { dexInfoSummary, poolFees, poolLinks, type FeeModel } from '../../shared/pools';
@@ -132,8 +132,8 @@ function poolView(r: PoolWithStateRow, mint: string, symbol: string, liveRaw: Li
     warming: live ? TIMEFRAMES.filter((t) => live.windowStatus?.[t] === 'warming') : [],
     unverified: live ? TIMEFRAMES.filter((t) => live.windowStatus?.[t] === 'unverified') : [],
     feeModel: model,
-    lp1h: live ? (lp['1h'][r.address] ?? null) : null,
-    lp24h: live ? (lp['24h'][r.address] ?? null) : null,
+    lp: live ? (lp[r.address] ?? null) : null,
+    windows: live?.windows ?? null,
     priceUsd: live ? (assetIsLiveBase ? live.basePriceUsd : live.quotePriceUsd) : null,
     liquidityUsd: live?.liquidityUsd ?? null,
     poolCreatedAt: r.pool_created_at,
@@ -223,11 +223,9 @@ function rankValue(r: AssetWithRanking, live: LiveResponse, q: AssetListQuery): 
       return r.name.toLowerCase();
     case 'first_seen':
       return r.first_seen;
-    case 'lp_1h':
-    case 'best_lp':
-      return live.lpReady ? (live.bestLp['1h'][r.mint]?.score.score ?? null) : null;
-    case 'lp_24h':
-      return live.lpReady ? (live.bestLp['24h'][r.mint]?.score.score ?? null) : null;
+    default:
+      // lp (and its older aliases lp_1h / lp_24h / best_lp): the selected timeframe's LP Score.
+      return LP_SORT_ALIASES.has(q.sort) && live.lpReady ? (live.bestLp[r.mint]?.score.score ?? null) : null;
   }
 }
 
@@ -239,9 +237,9 @@ function compareRanked(a: number | string | null, b: number | string | null, dir
   return dir === 'asc' ? c : -c;
 }
 
-/** The asset's best-scoring Meteora pool for a fixed window, labelled "TTWO / USDC · Meteora" from its stored row. */
-function bestLpFor(r: AssetWithRanking, live: LiveResponse, rows: PoolWithStateRow[] | undefined, w: '1h' | '24h'): BestLpView | null {
-  const best = live.lpReady ? live.bestLp[w][r.mint] : undefined;
+/** The asset's best-scoring Meteora pool for the selected timeframe, labelled "TTWO / USDC · Meteora" from its stored row. */
+function bestLpFor(r: AssetWithRanking, live: LiveResponse, rows: PoolWithStateRow[] | undefined): BestLpView | null {
+  const best = live.lpReady ? live.bestLp[r.mint] : undefined;
   if (!best) return null;
   const row = rows?.find((p) => p.address === best.address);
   return {
@@ -286,8 +284,7 @@ function assetItem(
     split,
     sparkline: sparklineFor(r, tf),
     transferFee: mapTransferFee(r),
-    bestLp1h: bestLpFor(r, live, rows, '1h'),
-    bestLp24h: bestLpFor(r, live, rows, '24h'),
+    bestLp: bestLpFor(r, live, rows),
     meteora,
     links: tokenLinks(r.mint),
     isNew: r.is_backfill === 0 && now - r.first_seen <= config.newBadgeMs,
@@ -303,7 +300,7 @@ export async function listAssetsLive(
   now: number,
   persist: (live: LiveResponse, rows: Map<string, PoolWithStateRow[]>) => void,
 ): Promise<AssetListResponse> {
-  const rows = await matchingAssets(db, q, now);
+  const rows = await matchingAssets(db, q, now, config.liveDexScope);
   const tf = q.timeframe;
 
   // 1. Headline values for ranking and display: every match when it fits,
@@ -333,7 +330,10 @@ export async function listAssetsLive(
       : headline;
   persist(live, rowsByAsset);
   const tokens = { ...headline.tokens, ...live.tokens };
-  const merged: LiveResponse = { ...live, tokens };
+  // The cards' LP Scores come from the same ranking that ordered the page (the headline request), so a
+  // universe re-rank landing between the two live requests (e.g. at a 5-minute bucket boundary) cannot
+  // make the displayed scores disagree with the sort order.
+  const merged: LiveResponse = { ...live, tokens, bestLp: headline.bestLp, lpReady: headline.lpReady };
   const t = merged.now;
 
   let totalVolume = 0;

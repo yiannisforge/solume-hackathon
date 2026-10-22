@@ -74,11 +74,30 @@ function assetSelect(now: number): string {
 }
 const ASSET_FROM = `FROM assets a LEFT JOIN asset_market_summary s ON s.mint = a.mint LEFT JOIN token_market_state t ON t.mint = a.mint`;
 
+/**
+ * "Has markets" for the Meteora-focused scanner: at least one eligible Meteora
+ * (DLMM / DAMM v2) pool pairing the exact asset mint with canonical USDC or WSOL
+ * that is displayable on its last stored refresh (liquidity ≥ $100 or any 24 h
+ * volume; a pool never refreshed is given the benefit of the doubt). Pools on
+ * Raydium, Orca, ZeroFi, Manifest or any other DEX do not count.
+ */
+export function hasMeteoraPoolSql(assetMintExpr: string): string {
+  return `EXISTS (SELECT 1 FROM pools mp LEFT JOIN pool_market_state ms ON ms.network = mp.network AND ms.pool_address = mp.address
+            WHERE mp.rwa_mint = ${assetMintExpr} AND mp.eligible = 1 AND ${dexFamilySql('mp.dex_id')} = 'meteora'
+              AND mp.quote_kind IN ('USDC', 'SOL')
+              AND (ms.captured_at IS NULL OR COALESCE(ms.liquidity_usd, 0) >= 100 OR COALESCE(ms.volume_24h, 0) > 0 OR COALESCE(ms.volume_1h, 0) > 0))`;
+}
+
 /** Upper bound on rows ranked per request ("include assets without pools" covers ~3,100). */
 const MAX_RANKED_ROWS = 5_000;
 
+/** "Has markets" for the product scope: Meteora pools only (the product), or any eligible pool with LIVE_DEX_SCOPE=all. */
+export function hasMarketsSql(scope: 'meteora' | 'all', assetMintExpr: string, summaryAlias = 's'): string {
+  return scope === 'meteora' ? hasMeteoraPoolSql(assetMintExpr) : `COALESCE(${summaryAlias}.pool_count, 0) > 0`;
+}
+
 /** All assets matching the filters (unsorted; ranking happens with live values). */
-export async function matchingAssets(db: D1Database, q: AssetListQuery, now: number): Promise<AssetWithRanking[]> {
+export async function matchingAssets(db: D1Database, q: AssetListQuery, now: number, scope: 'meteora' | 'all' = 'meteora'): Promise<AssetWithRanking[]> {
   const where: string[] = [];
   const binds: (string | number)[] = [];
   const bind = (v: string | number) => {
@@ -89,8 +108,8 @@ export async function matchingAssets(db: D1Database, q: AssetListQuery, now: num
 
   const statuses = q.status.length > 0 ? q.status : ['verified', 'corroborated'];
   where.push(`a.verification_status IN (${statuses.map(bind).join(',')})`);
-  // Default: only assets with at least one eligible SOL/USDC pool.
-  if (q.markets === 'active') where.push(`COALESCE(s.pool_count, 0) > 0`);
+  // Default: only assets with at least one eligible Meteora USDC / SOL pool ("Include assets without Meteora pools" off).
+  if (q.markets === 'active') where.push(hasMarketsSql(scope, 'a.mint'));
   if (q.type.length > 0) where.push(`a.asset_type IN (${q.type.map(bind).join(',')})`);
   if (q.issuer.length > 0) where.push(`a.issuer_id IN (${q.issuer.map(bind).join(',')})`);
   if (q.dex.length > 0) where.push(`(${q.dex.map((d) => `s.dex_ids LIKE ${bind(`%,${esc(d)},%`)} ESCAPE '\\'`).join(' OR ')})`);
@@ -195,18 +214,17 @@ export async function listCandidates(
   };
 }
 
-export async function getFilters(db: D1Database): Promise<FiltersResponse> {
+export async function getFilters(db: D1Database, scope: 'meteora' | 'all' = 'meteora'): Promise<FiltersResponse> {
+  const has = hasMarketsSql(scope, 'a.mint');
   const [issuers, types, dexes] = await db.batch([
     db.prepare(
-      `SELECT a.issuer_id AS id, MAX(a.issuer) AS name, COUNT(*) AS count FROM assets a
-       JOIN asset_market_summary s ON s.mint = a.mint AND s.pool_count > 0
-       WHERE a.verification_status IN ('verified','corroborated') AND a.issuer_id IS NOT NULL
+      `SELECT a.issuer_id AS id, MAX(a.issuer) AS name, COUNT(*) AS count FROM assets a LEFT JOIN asset_market_summary s ON s.mint = a.mint
+       WHERE a.verification_status IN ('verified','corroborated') AND a.issuer_id IS NOT NULL AND ${has}
        GROUP BY a.issuer_id ORDER BY count DESC`,
     ),
     db.prepare(
-      `SELECT a.asset_type AS id, COUNT(*) AS count FROM assets a
-       JOIN asset_market_summary s ON s.mint = a.mint AND s.pool_count > 0
-       WHERE a.verification_status IN ('verified','corroborated') GROUP BY a.asset_type ORDER BY count DESC`,
+      `SELECT a.asset_type AS id, COUNT(*) AS count FROM assets a LEFT JOIN asset_market_summary s ON s.mint = a.mint
+       WHERE a.verification_status IN ('verified','corroborated') AND ${has} GROUP BY a.asset_type ORDER BY count DESC`,
     ),
     db.prepare(
       `SELECT p.dex_id AS id, MAX(p.dex_name) AS name, COUNT(*) AS poolCount FROM pools p

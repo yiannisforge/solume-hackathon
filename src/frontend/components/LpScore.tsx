@@ -27,11 +27,23 @@ export function formatTurnover(v: number): string {
 const scoreText = (lp: LpScore) => `${lp.estimated ? '≈ ' : ''}${lp.score}`;
 
 /** Full explanation: the actual timeframe metrics, the fee source and what the score does (not) mean. */
+const hhmm = (unixS: number) => new Date(unixS * 1000).toISOString().slice(11, 16);
+
+/** The interval the score's inputs really cover: bucketed Meteora windows are never presented as rolling ones. */
+export function lpWindowText(lp: Pick<LpScore, 'window'>, timeframe: Timeframe): string {
+  const tf = TIMEFRAME_LABEL_SHORT[timeframe];
+  const w = lp.window;
+  if (!w) return `Window: rolling ${tf} to the fetch (Meteora's own ${tf} figures)`;
+  if (!w.partial) return `Window: the last complete 5-minute interval ${hhmm(w.start)}–${hhmm(w.end)} UTC (ended before the fetch; not a rolling 5 minutes ending now)`;
+  return `Window: ${hhmm(w.start)}–${hhmm(w.end)} UTC, rolling to the fetch (${w.buckets} complete five-minute buckets plus the in-progress one)`;
+}
+
 export function lpTitle(lp: LpScore, timeframe: Timeframe, transferFee?: TransferFeeView | null): string {
   const tf = TIMEFRAME_LABEL_SHORT[timeframe];
   const w = (x: number) => `${Math.round(x * 100)}%`;
   return [
     `LP SCORE ${scoreText(lp)}`,
+    lpWindowText(lp, timeframe),
     `${tf} LP fee yield: ${formatYield(lp.feeYield)}`,
     `${tf} Volume / TVL: ${formatTurnover(lp.turnover)}`,
     `${tf} Volume: ${formatUsdCompact(lp.volumeUsd)}`,

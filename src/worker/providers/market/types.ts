@@ -33,6 +33,21 @@ export interface PoolMarketData {
    * from the DEX's own reported figures, never volume × a dynamic rate).
    */
   fees?: Partial<Record<Timeframe, FeeValue>> | null;
+  /**
+   * Exact interval (unix seconds, [start, end)) behind a window that was built from the
+   * DEX's historical buckets rather than reported as a rolling figure (Meteora 5m / 6h).
+   */
+  windows?: Partial<Record<Timeframe, WindowBounds>> | null;
+}
+
+export interface WindowBounds {
+  start: number;
+  /** For a rolling window: the fetch time (the in-progress bucket counts through it); otherwise the last bucket boundary. */
+  end: number;
+  /** Complete buckets in the interval (72 for 6 h of 5-minute buckets). */
+  buckets: number;
+  /** The in-progress bucket is included (rolling, current to the fetch); false = complete buckets only (ended at `end`). */
+  partial: boolean;
 }
 
 export interface NormalizedPool {

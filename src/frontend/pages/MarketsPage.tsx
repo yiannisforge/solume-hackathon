@@ -1,6 +1,6 @@
 import { useCallback, useEffect, useMemo, useState } from 'react';
 import type { AssetListResponse, FiltersResponse } from '../../shared/api-types';
-import { ASSET_TYPE_LABELS, DEFAULT_TIMEFRAME, SORT_FIELDS, TIMEFRAMES, type AssetSortField, type SortDirection, type Timeframe } from '../../shared/domain';
+import { ASSET_TYPE_LABELS, DEFAULT_TIMEFRAME, LP_SORT_ALIASES, SORT_FIELDS, TIMEFRAMES, type AssetSortField, type SortDirection, type Timeframe } from '../../shared/domain';
 import { AssetCard } from '../components/AssetCard';
 import { EmptyState, ErrorBanner, SkeletonCards } from '../components/common';
 import { TIMEFRAME_SHORT, TimeframeSelect } from '../components/TimeframeSelect';
@@ -63,16 +63,21 @@ export function MarketsPage() {
     }),
     [timeframe, sort, direction, type, issuer, status, fee, newOnly, debounced, includeAll, page],
   );
+  // The previous response stays on screen while the next one is in flight (stale-while-revalidate);
+  // cards keep rendering it with ITS timeframe, so labels and values never disagree during a switch.
   const assets = useApi<AssetListResponse>('/api/assets', params, POLL_MS);
   const filters = useApi<FiltersResponse>('/api/filters', {}, 120_000);
   const data = assets.data;
+  const shownTf: Timeframe = data?.timeframe ?? timeframe;
 
   // The cards' contribution to the header indicator: oldest live value shown (headline and
-  // visible pools), or "refreshing" when a headline or a visible pool is being refreshed.
+  // visible pools), or "updating" when a headline or a visible pool has no live value yet.
   useEffect(() => {
     if (!data) return reportLive('markets', { oldestAt: null, refreshing: true });
     let oldest: number | null = null;
     let refreshing = false;
+    // At 5M the Meteora figures measure the last COMPLETE 5-minute interval: shown beside the indicator.
+    let window: { label: string; start: number; end: number } | null = null;
     const take = (at: number | null) => {
       if (at !== null) oldest = oldest === null ? at : Math.min(oldest, at);
     };
@@ -83,16 +88,18 @@ export function MarketsPage() {
         if (!p) continue;
         if (p.liveAt === null) refreshing = true;
         take(p.liveAt);
+        const w = p.windows?.[data.timeframe];
+        if (!window && w && !w.partial && p.liveAt !== null) window = { label: `${TIMEFRAME_SHORT[data.timeframe]} pools measure`, start: w.start, end: w.end };
       }
     }
-    reportLive('markets', { oldestAt: oldest, refreshing });
+    reportLive('markets', { oldestAt: oldest, refreshing, window });
   }, [data]);
   useEffect(() => () => reportLive('markets', null), []);
 
   // Sort: a field (its natural direction first) and an explicit direction toggle.
   const onSortField = (field: AssetSortField) => setQs({ sort: field === 'volume' ? null : field, dir: field === 'symbol' || field === 'name' ? 'asc' : null });
   const toggleDirection = () => setQs({ dir: direction === 'desc' ? 'asc' : 'desc' });
-  const sortValue = sort === 'best_lp' ? 'lp_1h' : sort;
+  const sortValue = LP_SORT_ALIASES.has(sort) ? 'lp' : sort;
   const openMint = qs.get('open');
   // Stable, so memoised cards do not re-render when the page does.
   const onToggleOthers = useCallback((mint: string, open: boolean) => setQs({ open: open ? mint : null }), [setQs]);
@@ -152,15 +159,17 @@ export function MarketsPage() {
           <input type="checkbox" checked={newOnly} onChange={(e) => setQs({ new: e.target.checked ? '1' : null })} />
           New only
         </label>
-        <label className={`toggle ${includeAll ? 'is-set' : ''}`}>
+        <label
+          className={`toggle ${includeAll ? 'is-set' : ''}`}
+          title="Off: only assets with at least one eligible Meteora USDC or SOL pool. On: every verified asset, including those without a Meteora pool."
+        >
           <input type="checkbox" checked={includeAll} onChange={(e) => setQs({ all: e.target.checked ? '1' : null })} />
-          Include assets without pools
+          Include assets without Meteora pools
         </label>
         <span className="sort-ctl">
           <select className={sortValue !== 'volume' ? 'is-set' : undefined} value={sortValue} onChange={(e) => onSortField(e.target.value as AssetSortField)} aria-label="Sort by">
-            <option value="volume">Sort: {tf} volume</option>
-            <option value="lp_1h">Sort: 1H LP score</option>
-            <option value="lp_24h">Sort: 24H LP score</option>
+            <option value="volume">Sort: {tf} token volume</option>
+            <option value="lp">Sort: {tf} LP score</option>
             <option value="change">Sort: {tf} change</option>
             <option value="price">Sort: price</option>
             <option value="liquidity">Sort: liquidity</option>
@@ -172,14 +181,14 @@ export function MarketsPage() {
           </button>
         </span>
         <div className="market-stats">
-          {assets.refreshing ? <span className="spinner" aria-label="Refreshing" /> : null}
+          {assets.refreshing ? <span className="spinner" aria-label="Updating" title="Updating in the background; current values stay visible" /> : null}
           {data ? (
             <>
               <span>
                 <b>{data.total}</b> {data.total === 1 ? 'asset' : 'assets'}
               </span>
-              <span title={`Sum of live (≤ 60 s) Jupiter token-level volume for the selected timeframe over ${data.liveCount} assets with live data`}>
-                <b>{formatUsdCompact(data.totalVolume)}</b> {tf} volume
+              <span title={`Sum of live (≤ 60 s) Jupiter token-level volume for the selected timeframe over ${data.liveCount} assets with live data — not Meteora pool volume`}>
+                <b>{formatUsdCompact(data.totalVolume)}</b> {TIMEFRAME_SHORT[shownTf]} token volume
               </span>
             </>
           ) : null}
@@ -191,7 +200,7 @@ export function MarketsPage() {
       <div className="card-list">
         {assets.loading && !data ? <SkeletonCards count={6} /> : null}
         {(data?.items ?? []).map((a) => (
-          <AssetCard key={a.mint} a={a} timeframe={timeframe} lpReady={data?.lpReady ?? true} othersOpen={openMint === a.mint} onToggleOthers={onToggleOthers} />
+          <AssetCard key={a.mint} a={a} timeframe={shownTf} lpReady={data?.lpReady ?? true} othersOpen={openMint === a.mint} onToggleOthers={onToggleOthers} />
         ))}
       </div>
 
@@ -216,7 +225,7 @@ export function MarketsPage() {
               Clear filters
             </button>
           ) : (
-            <p>Solume is synchronising issuer catalogues and scanning Solana pools. Markets appear here as soon as they are found.</p>
+            <p>Solume is synchronising issuer catalogues and scanning Meteora pools. Markets appear here as soon as they are found.</p>
           )}
         </EmptyState>
       ) : null}
@@ -236,8 +245,9 @@ export function MarketsPage() {
       ) : null}
 
       <p className="footnote">
-        Live = refreshed within the last 60 seconds; anything older shows —. VOLUME is Jupiter&apos;s token-level volume across all of Solana. LP SCORE is the
-        asset&apos;s best Meteora pool, ranked against every scoreable Meteora pool for the timeframe. Expand a row for its Meteora pools.
+        Live = refreshed within the last 60 seconds; a value whose replacement has not arrived stays visible until then, after which it shows —. TOKEN VOLUME is
+        Jupiter&apos;s token-level volume across all of Solana, not Meteora pool volume. LP SCORE is the asset&apos;s best Meteora pool for the selected timeframe,
+        ranked against every scoreable Meteora pool for that timeframe.
       </p>
     </div>
   );

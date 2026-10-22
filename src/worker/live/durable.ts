@@ -114,6 +114,8 @@ export class LiveMarket extends DurableObject<Env> {
         // keyless ≈ 0.5 req/s per IP; a free key allows 1 req/s per organisation
         gate: createSpacingGate(this.config.jupiterApiKey ? 1_100 : 2_100, now),
       }),
+      // Meteora history calls (5m / 6h on screen): ≤ 20 per second in total (Meteora's Data API allows 30).
+      historyGate: createSpacingGate(50, now),
       // Authoritative only when switched on; in shadow mode values are collected and compared, not shown.
       ...(collector && this.config.onchainWindows === 'on' ? { windows: (address: string, t: number) => collector.windows(address, t) } : {}),
     });

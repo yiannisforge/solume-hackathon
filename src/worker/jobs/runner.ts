@@ -7,10 +7,13 @@ import type { Env } from '../env';
 import { createHttpClient, type FetchFn } from '../lib/http';
 import { createLogger, errorMessage, type Logger } from '../lib/log';
 import { createD1RateGate } from '../lib/rate-budget';
+import { isTransientD1Error } from '../db/events';
+import type { AppConfig } from '../config';
 import { dexEnrichmentProviders } from '../providers/dex/registry';
 import { createRwaSources } from '../providers/rwa/registry';
 import { createJupiterMarketProvider, JUPITER_MARKET_ID } from '../providers/market/jupiter-tokens';
 import { freePoolSources } from '../providers/pools/registry';
+import type { PoolSource } from '../providers/pools/types';
 import { inspectTransferFees } from '../services/transfer-fees';
 import { enrichPools } from '../services/enrichment';
 import { syncRwaSources } from '../services/source-sync';
@@ -28,6 +31,18 @@ export const JOB_LABELS: Record<JobName, string> = {
   reconcile: 'Pool discovery (Meteora DLMM / DAMM v2, Raydium, Orca)',
   housekeeping: 'Housekeeping',
 };
+
+/** The label describes the job's actual scope: Meteora only under LIVE_DEX_SCOPE=meteora. */
+export function jobLabel(name: JobName, config: Pick<AppConfig, 'liveDexScope'>): string {
+  if (name === 'reconcile' && config.liveDexScope === 'meteora') return 'Pool discovery (Meteora DLMM / DAMM v2)';
+  if (name === 'market-tick' && config.liveDexScope === 'meteora') return 'Jupiter ranking refresh + background Meteora pool state';
+  return JOB_LABELS[name];
+}
+
+/** Scheduled pool sources: with LIVE_DEX_SCOPE=meteora nothing customer-facing uses Raydium / Orca, so they are neither scanned nor refreshed. */
+export function scheduledPoolSources(config: Pick<AppConfig, 'liveDexScope'>): PoolSource[] {
+  return config.liveDexScope === 'meteora' ? freePoolSources.filter((s) => s.family === 'meteora') : freePoolSources;
+}
 
 /** Must match wrangler.jsonc triggers.crons. */
 export const CRON_JOBS: Record<string, JobName[]> = {
@@ -50,7 +65,7 @@ export function createJobContext(env: Env, opts: { fetchFn?: FetchFn; log?: Logg
     now,
     rwaSources: createRwaSources(config),
     enrichers: dexEnrichmentProviders,
-    poolSources: freePoolSources,
+    poolSources: scheduledPoolSources(config),
     tokenMarket: (maxCalls) =>
       createJupiterMarketProvider({
         http,
@@ -100,21 +115,25 @@ export async function runJob(ctx: JobContext, name: JobName): Promise<JobResult>
   const started = ctx.now();
   const t0 = Date.now();
   const jobId = `job:${name}`;
+  const label = jobLabel(name, ctx.config);
   try {
-    await recordAttempt(ctx.db, jobId, 'job', JOB_LABELS[name], started);
+    await recordAttempt(ctx.db, jobId, 'job', label, started);
     const stats = await JOBS[name](ctx);
     const durationMs = Date.now() - t0;
     // A job that ran but whose provider calls failed is "degraded", not healthy.
     const providerProblem = stats['providerHealth'] === 'failing' || stats['stopped'] === 'rate_limited' || stats['stopped'] === 'error';
-    await recordSuccess(ctx.db, jobId, 'job', JOB_LABELS[name], started, { ...stats, durationMs }, providerProblem ? 'degraded' : 'healthy');
+    await recordSuccess(ctx.db, jobId, 'job', label, started, { ...stats, durationMs }, providerProblem ? 'degraded' : 'healthy');
     ctx.log.info('job.completed', { job: name, durationMs, ...stats });
     return { job: name, ok: true, durationMs, stats };
   } catch (err) {
     const durationMs = Date.now() - t0;
-    const error = errorMessage(err);
-    ctx.log.error('job.failed', { job: name, durationMs, error });
+    // Say what failed — the database (D1) or an upstream source — so a D1 outage is never read as a Meteora problem.
+    // Either recovers automatically: the next successful run records "healthy" again.
+    const kind = isTransientD1Error(err) || /D1_|SQLITE/.test(errorMessage(err)) ? 'database' : 'upstream';
+    const error = `[${kind}] ${errorMessage(err)}`;
+    ctx.log.error('job.failed', { job: name, durationMs, kind, error });
     try {
-      await recordFailure(ctx.db, jobId, 'job', JOB_LABELS[name], started, error);
+      await recordFailure(ctx.db, jobId, 'job', label, started, error);
     } catch {
       // Database unavailable: nothing more we can record.
     }

@@ -18,8 +18,14 @@ export interface Env {
   SOLANA_WS_URL?: string;
   /** On-chain 5m/1h/6h layer for Raydium/Orca: off | shadow (collect + diagnostics only) | on (authoritative). */
   ONCHAIN_WINDOWS?: string;
-  /** meteora | all — which DEXes the live service refreshes and the pools endpoint returns. */
+  /** meteora | all — which DEXes the live service, the pools endpoint and the scheduled discovery / refresh cover. */
   LIVE_DEX_SCOPE?: string;
+  /**
+   * Support ("buy me a coffee") — intentionally PUBLIC values, returned by GET /api/support:
+   * a Stripe hosted Payment Link and a receiving Solana wallet address. Never a key.
+   */
+  SUPPORT_STRIPE_URL?: string;
+  SUPPORT_SOLANA_ADDRESS?: string;
   /** Helius Free HTTP lane: off | probe (validate the key only) | on. One key, one budget. */
   HELIUS_LANE?: string;
   /** Credit guards for the lane (defaults 30000 / 900000; Free = 1M credits/month per project). */

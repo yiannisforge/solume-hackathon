@@ -108,13 +108,21 @@ describe('DEX enrichment (Raydium, Orca, Meteora)', () => {
     expect(idle.market?.fees?.['24h']).toEqual({ usd: 0, estimated: false });
   });
 
-  it('Meteora DLMM: reported 1h/24h fees; dynamic 5m/6h fees are never estimated', () => {
-    const p = normalizeMeteoraPool(meteoraPool as never, 1, { m5: 1_000, h6: 20_000 });
+  it('Meteora DLMM: reported 1h/24h fees; 5m/6h volume AND fees from the history buckets (actual collected fees, never volume × rate)', () => {
+    const windows = { m5: { volume: 1_000, fees: 0.37, start: 1_792_000_000, end: 1_792_000_300 }, h6: { volume: 20_000, fees: 7.9, start: 1_791_978_700, end: 1_792_000_300, buckets: 72 } };
+    const p = normalizeMeteoraPool(meteoraPool as never, 1, windows);
     const f = meteoraPool as { fees: Record<string, number> };
     expect(p.market?.fees?.['1h']).toEqual({ usd: f.fees['1h'], estimated: false });
     expect(p.market?.fees?.['24h']).toEqual({ usd: f.fees['24h'], estimated: false });
-    expect(p.market?.fees?.['5m']).toBeUndefined(); // DLMM fees are dynamic: no volume × rate
-    expect(p.market?.fees?.['6h']).toBeUndefined();
+    expect(p.market?.volume).toMatchObject({ '5m': 1_000, '6h': 20_000 });
+    expect(p.market?.fees?.['5m']).toEqual({ usd: 0.37, estimated: false }); // collected in that bucket, not 1_000 × the configured rate
+    expect(p.market?.fees?.['6h']).toEqual({ usd: 7.9, estimated: false });
+    expect(p.market?.windows).toEqual({ '5m': { start: 1_792_000_000, end: 1_792_000_300, buckets: 1, partial: false }, '6h': { start: 1_791_978_700, end: 1_792_000_300, buckets: 72, partial: true } });
+    // Without history there is no 5m / 6h figure at all for a dynamic-fee pool (nothing is estimated).
+    const none = normalizeMeteoraPool(meteoraPool as never, 1, undefined);
+    expect(none.market?.volume['5m']).toBeNull();
+    expect(none.market?.fees?.['5m']).toBeUndefined();
+    expect(none.market?.fees?.['6h']).toBeUndefined();
     // No volume means no fees (exact, not an estimate).
     expect(meteoraFees(meteoraPool as never, { '5m': 0, '1h': 5, '6h': null, '24h': 9 })?.['5m']).toEqual({ usd: 0, estimated: false });
     expect(p.enrichment).toMatchObject({ poolType: 'DLMM', binStep: (meteoraPool as { pool_config: { bin_step: number } }).pool_config.bin_step, feeInfo: { feeModel: 'dynamic' } });
@@ -278,8 +286,8 @@ const basePool: PoolView = {
   warming: [],
   unverified: [],
   feeModel: { kind: 'fixed', ratePct: 0.25 },
-  lp1h: null,
-  lp24h: null,
+  lp: null,
+  windows: null,
   priceUsd: 530,
   liquidityUsd: 40_000,
   poolCreatedAt: Date.now() - 86_400_000,
@@ -298,7 +306,7 @@ describe('pool table and labels', () => {
     const html = (tf: '5m' | '1h' | '24h', p: PoolView = { ...basePool, liveAt: now - 43_000 }) => renderToStaticMarkup(createElement(PoolTable, { pools: [p], timeframe: tf, now }));
     const h24 = html('24h');
     const headers = [...h24.matchAll(/role="columnheader"[^>]*>([^<]+)</g)].map((m) => m[1]);
-    expect(headers).toEqual(['Pool', 'Volume', 'Fees', 'Liquidity', '1H LP', '24H LP', 'LP Yield', 'Vol/TVL', 'Pool info', 'Updated', 'Links']);
+    expect(headers).toEqual(['Pool', 'Volume', 'Fees', 'Liquidity', 'LP Score', 'LP Yield', 'Vol/TVL', 'Pool info', 'Updated', 'Links']);
     expect(h24).not.toContain('First seen');
     expect(h24).toContain('$50'); // reported
     expect(html('5m')).toContain('≈&lt;$1'); // fixed-fee estimate, labelled

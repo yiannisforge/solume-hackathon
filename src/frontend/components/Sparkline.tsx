@@ -1,13 +1,24 @@
 import type { SparkPoint } from '../../shared/api-types';
+import { changeClass } from '../lib/format';
 
 interface Props {
   points: SparkPoint[];
   width?: number;
   height?: number;
+  /** Colour by the overall movement shown elsewhere on the card (the displayed change); derived from the series when absent. */
+  trend?: 'up' | 'down' | 'flat';
+}
+
+/** Overall movement of a series by the same rounding rule as the displayed change (first → last, in %). */
+export function seriesTrend(points: SparkPoint[]): 'up' | 'down' | 'flat' {
+  const first = points[0]?.[1];
+  const last = points[points.length - 1]?.[1];
+  if (first === undefined || last === undefined || first === 0) return 'flat';
+  return changeClass(((last - first) / first) * 100);
 }
 
 /** Tiny SVG trend line — direction only, no axes. */
-export function Sparkline({ points, width = 96, height = 28 }: Props) {
+export function Sparkline({ points, width = 96, height = 28, trend }: Props) {
   if (points.length < 2) {
     return (
       <span className="spark-empty" title="Collecting price history">
@@ -36,12 +47,26 @@ export function Sparkline({ points, width = 96, height = 28 }: Props) {
     })
     .join(' ');
 
-  const first = ys[0] ?? 0;
-  const last = ys[ys.length - 1] ?? 0;
-  const trend = last > first * 1.0005 ? 'up' : last < first * 0.9995 ? 'down' : 'flat';
+  const cls = trend ?? seriesTrend(points);
   return (
-    <svg className={`spark ${trend}`} width={width} height={height} viewBox={`0 0 ${width} ${height}`} role="img" aria-label={`Trend ${trend}`}>
+    <svg className={`spark ${cls}`} width={width} height={height} viewBox={`0 0 ${width} ${height}`} role="img" aria-label={`Price trend ${cls}`}>
       <path d={d} fill="none" strokeWidth="1.5" strokeLinejoin="round" strokeLinecap="round" />
     </svg>
+  );
+}
+
+/**
+ * The card's price-trend chart: a small labelled box, coloured by the selected
+ * timeframe's movement (green up, red down, amber flat), tied to that timeframe.
+ */
+export function TrendBox({ points, timeframeLabel, trend }: { points: SparkPoint[]; timeframeLabel: string; trend?: 'up' | 'down' | 'flat' }) {
+  const cls = trend ?? seriesTrend(points);
+  return (
+    <div className={`trend-box trend-${cls}`} title={`Price over the last ${timeframeLabel} (Jupiter price samples); colour follows the ${timeframeLabel} change`}>
+      <span className="trend-label">
+        Price trend <span className="trend-tf">{timeframeLabel}</span>
+      </span>
+      <Sparkline points={points} width={120} height={26} trend={cls} />
+    </div>
   );
 }

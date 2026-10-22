@@ -24,6 +24,16 @@ export interface LpInput {
   lpFees: { usd: number; source: LpFeeSource; estimated: boolean } | null;
   /** Current total pool liquidity / TVL (USD), live. */
   liquidityUsd: number | null;
+  /** Exact interval behind the timeframe's volume and fees when they come from history buckets (Meteora 5m / 6h). */
+  window?: LpWindowBounds | null;
+}
+
+/** [start, end] in unix seconds; partial = the in-progress bucket is included (current to the fetch); otherwise the interval ended at `end`. */
+export interface LpWindowBounds {
+  start: number;
+  end: number;
+  buckets: number;
+  partial: boolean;
 }
 
 export interface LpScore {
@@ -43,13 +53,11 @@ export interface LpScore {
   universe: number;
   /** Liquidity below THIN_LIQUIDITY_USD: little capital can be deployed (outside the score). */
   thin: boolean;
+  /** The measurement window of the inputs when it is a bucketed interval (Meteora 5m: the last complete bucket; 6h: rolling to the fetch). */
+  window: LpWindowBounds | null;
 }
 
 export const LP_WEIGHTS = { feeYield: 0.65, turnover: 0.25, volume: 0.1 } as const;
-
-/** The scanner shows two fixed LP scores, whatever timeframe is selected (Meteora reports 1h and 24h natively). */
-export const LP_WINDOWS = ['1h', '24h'] as const;
-export type LpWindow = (typeof LP_WINDOWS)[number];
 
 /**
  * "Thin liquidity" warning, kept outside the score. Derived from Solume's active eligible
@@ -127,6 +135,7 @@ export function scoreUniverse(inputs: readonly LpInput[]): Map<string, LpScore> 
     percentiles: { feeYield: Math.round(f), turnover: Math.round(t), volume: Math.round(v) },
     universe: active.length,
     thin: p.liquidityUsd! < THIN_LIQUIDITY_USD,
+    window: p.window ?? null,
   });
   active.forEach((p, i) => out.set(p.address, entry(p, pf[i]!, pt[i]!, pv[i]!, feeYield[i]!, turnover[i]!)));
   for (const p of scoreable) if (p.volumeUsd === 0) out.set(p.address, entry(p, 0, 0, 0, p.lpFees!.usd / p.liquidityUsd!, 0));

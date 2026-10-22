@@ -17,3 +17,9 @@ ADMIN_TOKEN=change-me-local-only
 # Free CoinGecko Demo key: only improves the optional server-side GeckoTerminal path.
 # MARKET_API_TIER=demo
 # COINGECKO_API_KEY=
+
+# --- Public support configuration (NOT secrets; also set as plain vars in wrangler.jsonc) ------
+# Stripe hosted Payment Link for card / Apple Pay / Google Pay support (https://buy.stripe.com/...).
+# SUPPORT_STRIPE_URL=
+# Public Solana wallet address that receives SOL / USDC support (never a private key or seed phrase).
+# SUPPORT_SOLANA_ADDRESS=

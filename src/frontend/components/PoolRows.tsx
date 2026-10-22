@@ -3,12 +3,32 @@ import type { ExternalLink, PoolView, TransferFeeView } from '../../shared/api-t
 import { TIMEFRAME_LABEL_SHORT, type Timeframe } from '../../shared/domain';
 import type { FeeValue } from '../../shared/pools';
 import { useSecond } from '../hooks/useNow';
-import { formatDate, formatUsdCompact, safeHref } from '../lib/format';
+import { formatDate, formatUsdCompact } from '../lib/format';
 import { liveOnly } from '../lib/live';
-import { Badge } from './common';
+import { Badge, ServiceLink } from './common';
 import { LpScoreCell, formatTurnover, formatYield } from './LpScore';
 
-export function FeeCell({ fee, tf, timeframe, pool }: { fee: FeeValue | null; tf: string; timeframe: Timeframe; pool: PoolView }) {
+const hhmm = (unixS: number) => new Date(unixS * 1000).toISOString().slice(11, 16);
+const agoText = (endS: number, nowMs: number) => {
+  const s = Math.max(0, Math.round(nowMs / 1000 - endS));
+  return s < 60 ? `${s}s` : `${Math.floor(s / 60)}m ${String(s % 60).padStart(2, '0')}s`;
+};
+
+/**
+ * What interval a bucketed Meteora window really covers, so a figure is never mistaken for a
+ * rolling one: 5M = "in the last complete 5-minute interval 14:30–14:35 UTC (ended 2m 10s ago; …)",
+ * 6H = "between 08:40 and 14:42 UTC (rolling: 72 complete five-minute buckets plus the in-progress one, current to the fetch)".
+ */
+export function windowNote(pool: PoolView, tf: Timeframe, nowMs = Date.now()): string | null {
+  const w = pool.windows?.[tf];
+  if (!w) return null;
+  if (!w.partial) {
+    return `in the last complete 5-minute interval ${hhmm(w.start)}–${hhmm(w.end)} UTC (ended ${agoText(w.end, nowMs)} ago; Meteora reports whole 5-minute buckets, so this is not a rolling window ending now)`;
+  }
+  return `between ${hhmm(w.start)} and ${hhmm(w.end)} UTC (rolling: ${w.buckets} complete five-minute buckets plus the in-progress one, current to the fetch)`;
+}
+
+export function FeeCell({ fee, tf, timeframe, pool, now }: { fee: FeeValue | null; tf: string; timeframe: Timeframe; pool: PoolView; now: number }) {
   const onchain = pool.onchain.includes(timeframe);
   if (!fee) {
     const why = !pool.measured
@@ -19,9 +39,11 @@ export function FeeCell({ fee, tf, timeframe, pool }: { fee: FeeValue | null; tf
           ? `Measured on-chain; the ${tf} window has not been fully observed yet (warming up)`
           : pool.unverified.includes(timeframe)
             ? `Measured on-chain, but not verified against the chain right now (audit pending); not shown until it is`
-          : pool.feeModel?.kind === 'dynamic'
-          ? `This pool's fee is ${pool.enrichment?.variableFee ?? 'dynamic'}; the DEX publishes no ${tf} fee figure and Solume does not estimate it`
-          : `The DEX publishes no ${tf} fee figure for this pool`;
+            : pool.family === 'meteora' && (timeframe === '5m' || timeframe === '6h')
+              ? `Meteora's 5-minute fee history was not available at the last refresh; shown as soon as it is (never estimated for a dynamic-fee pool)`
+              : pool.feeModel?.kind === 'dynamic'
+                ? `This pool's fee is ${pool.enrichment?.variableFee ?? 'dynamic'}; the DEX publishes no ${tf} fee figure and Solume does not estimate it`
+                : `The DEX publishes no ${tf} fee figure for this pool`;
     return (
       <span className="muted" title={why}>
         —
@@ -42,29 +64,22 @@ export function FeeCell({ fee, tf, timeframe, pool }: { fee: FeeValue | null; tf
       </span>
     );
   }
-  return <span title={onchain ? `${tf} trading fees from the pool's on-chain swap events (LP + protocol)` : `${tf} trading fees reported by the DEX`}>{formatUsdCompact(fee.usd)}</span>;
+  const note = windowNote(pool, timeframe, now);
+  const title = onchain
+    ? `${tf} trading fees from the pool's on-chain swap events (LP + protocol)`
+    : note
+      ? `${tf} LP fees collected on Meteora ${note}`
+      : `${tf} LP fees reported by the DEX (rolling ${tf} to the fetch; Meteora's protocol share is reported separately and not included)`;
+  return <span title={title}>{formatUsdCompact(fee.usd)}</span>;
 }
 
-/** Native DEX link first (highlighted), then GMGN · DEX Screener · Solscan. */
+/** Native DEX first (highlighted), then GMGN · DEX Screener · Solscan — as service logos. */
 export function PoolLinks({ links }: { links: ExternalLink[] }) {
   return (
     <span className="links">
-      {links.map((l) => {
-        const href = safeHref(l.url);
-        return href ? (
-          <a
-            key={l.url}
-            className={l.native ? 'native-link' : undefined}
-            href={href}
-            target="_blank"
-            rel="noopener noreferrer"
-            title={l.native ? `Open this pool on ${l.label}` : l.label === 'GMGN' ? 'Token chart on GMGN' : undefined}
-            onClick={(e) => e.stopPropagation()}
-          >
-            {l.native ? `${l.label} ↗` : l.label}
-          </a>
-        ) : null;
-      })}
+      {links.map((l) => (
+        <ServiceLink key={l.url} link={l} subject="pool" />
+      ))}
     </span>
   );
 }
@@ -80,7 +95,7 @@ export function UpdatedCell({ pool }: { pool: PoolView }) {
     );
   }
   return (
-    <span className="tabular" title={`Values fetched ${formatDate(pool.liveAt)}`}>
+    <span className="tabular" title={`Data freshness: these values were fetched ${formatDate(pool.liveAt)}. The interval they measure is in the Volume, Fees and LP Score tooltips.`}>
       {Math.max(0, Math.floor((now - pool.liveAt) / 1000))}s
     </span>
   );
@@ -102,23 +117,30 @@ function poolRatios(p: PoolView, tf: Timeframe) {
 /** Column labels, once per pool block (the grid is shared, so every card's pools line up). */
 export function PoolHead({ timeframe }: { timeframe: Timeframe }) {
   const tf = TIMEFRAME_LABEL_SHORT[timeframe];
+  const window =
+    timeframe === '5m'
+      ? 'in the last complete 5-minute interval (Meteora reports whole 5-minute buckets; the interval ended 0–5 min before the fetch — not a rolling 5 minutes ending now)'
+      : timeframe === '6h'
+        ? 'over the last 6 hours to the fetch (72 complete five-minute buckets plus the in-progress one)'
+        : `over the last ${tf} (rolling, to the fetch)`;
   return (
     <div className="pool-row pool-head" role="row">
       <span role="columnheader">Pool</span>
-      <span role="columnheader" className="num" title={`Pool volume over the last ${tf}`}>
+      <span role="columnheader" className="num" title={`Pool volume ${window}`}>
         Volume
       </span>
-      <span role="columnheader" className="num" title={`LP fees over the last ${tf} as Meteora reports them; ≈ estimated (fixed fee only); — not available (dynamic fees are never estimated)`}>
+      <span
+        role="columnheader"
+        className="num"
+        title={`LP fees ${window}, as Meteora reports them (1H / 24H rolling figures; 5M / 6H from its 5-minute history); ≈ estimated (fixed fee only); — not available (dynamic fees are never estimated)`}
+      >
         Fees
       </span>
       <span role="columnheader" className="num" title="Total liquidity in the pool (TVL)">
         Liquidity
       </span>
-      <span role="columnheader" className="num" title="LP Opportunity Score over the last hour (fixed window; relative to every scoreable Meteora pool)">
-        1H LP
-      </span>
-      <span role="columnheader" className="num" title="LP Opportunity Score over the last 24 hours (fixed window; relative to every scoreable Meteora pool)">
-        24H LP
+      <span role="columnheader" className="num" title={`LP Opportunity Score over the last ${tf}, relative to every scoreable Meteora pool for that timeframe`}>
+        LP Score
       </span>
       <span role="columnheader" className="num" title={`${tf} LP fees / liquidity (not annualised)`}>
         LP Yield
@@ -145,16 +167,16 @@ interface PoolRowProps {
   transferFee?: TransferFeeView | null;
   /** "Top USDC" / "Top SOL". */
   role?: string;
-  /** This pool holds the asset's best 1H / 24H LP score. */
-  best1h?: boolean;
-  best24h?: boolean;
+  /** This pool holds the asset's LP Score for the selected timeframe. */
+  best?: boolean;
 }
 
-/** One Meteora pool: selected-timeframe volume, fees and ratios; fixed 1H and 24H LP scores; only live (≤ 60 s) values. */
-export const PoolRow = memo(function PoolRow({ pool, timeframe, now, lpReady = true, transferFee, role, best1h, best24h }: PoolRowProps) {
+/** One Meteora pool: selected-timeframe volume, fees, ratios and LP Score; only live (≤ 60 s) values. */
+export const PoolRow = memo(function PoolRow({ pool, timeframe, now, lpReady = true, transferFee, role, best }: PoolRowProps) {
   const tf = TIMEFRAME_LABEL_SHORT[timeframe];
   const p = liveOnly(pool, now);
   const r = poolRatios(p, timeframe);
+  const note = windowNote(p, timeframe, now);
   return (
     <div className={`pool-row ${role ? 'is-primary' : ''}`} role="row">
       <span className="pool-pair" role="cell">
@@ -162,16 +184,16 @@ export const PoolRow = memo(function PoolRow({ pool, timeframe, now, lpReady = t
           {p.pair}
         </span>
         {role ? <span className="role">{role}</span> : null}
-        {best1h || best24h ? (
-          <span className="best-tag" title={`This pool holds the asset's best ${best1h && best24h ? '1H and 24H LP scores' : best1h ? '1H LP score' : '24H LP score'}`}>
-            {best1h && best24h ? 'BEST 1H · 24H' : best1h ? 'BEST 1H' : 'BEST 24H'}
+        {best ? (
+          <span className="best-tag" title={`This pool holds the asset's ${tf} LP Score`}>
+            BEST
           </span>
         ) : null}
         <NewPoolBadge pool={p} />
       </span>
       <span className="num strong" role="cell" data-label="Vol">
         {p.volumes[timeframe] !== null ? (
-          formatUsdCompact(p.volumes[timeframe])
+          <span title={note ? `${tf} volume traded on Meteora ${note}` : `${tf} pool volume reported by the DEX (rolling ${tf} to the fetch)`}>{formatUsdCompact(p.volumes[timeframe])}</span>
         ) : p.warming.includes(timeframe) ? (
           <span className="muted small" title="Measured on-chain; shown once the whole window has been observed">
             warming up
@@ -185,16 +207,13 @@ export const PoolRow = memo(function PoolRow({ pool, timeframe, now, lpReady = t
         )}
       </span>
       <span className="num" role="cell" data-label="Fees">
-        <FeeCell fee={p.fees[timeframe]} tf={tf} timeframe={timeframe} pool={p} />
+        <FeeCell fee={p.fees[timeframe]} tf={tf} timeframe={timeframe} pool={p} now={now} />
       </span>
       <span className="num" role="cell" data-label="Liq">
         {formatUsdCompact(p.liquidityUsd)}
       </span>
-      <span className="num" role="cell" data-label="1H LP">
-        <LpScoreCell lp={p.lp1h} timeframe="1h" ready={lpReady} transferFee={transferFee} liquidityUsd={p.liquidityUsd} />
-      </span>
-      <span className="num" role="cell" data-label="24H LP">
-        <LpScoreCell lp={p.lp24h} timeframe="24h" ready={lpReady} transferFee={transferFee} liquidityUsd={p.liquidityUsd} />
+      <span className="num" role="cell" data-label="LP Score">
+        <LpScoreCell lp={p.lp} timeframe={timeframe} ready={lpReady} transferFee={transferFee} liquidityUsd={p.liquidityUsd} />
       </span>
       <span className="num" role="cell" data-label="Yield">
         {r.yieldPct === null ? <span className="muted">—</span> : <span title={`${tf} LP fees / liquidity (not annualised)`}>{`${r.estimated ? '≈' : ''}${formatYield(r.yieldPct)}`}</span>}

@@ -1,6 +1,8 @@
 /**
  * Solume Worker entry point.
- *  - fetch:     /api/* (everything else is served by Workers Static Assets)
+ *  - fetch:     /api/* (everything else is served by Workers Static Assets); the retired
+ *               operational pages (/status, /candidates) answer 404 here so they are not
+ *               reachable through the SPA fallback
  *  - scheduled: Cron Triggers → background collection jobs (see jobs/runner.ts)
  *  - LiveMarket: Durable Object serving current (≤ 60 s) market values
  */
@@ -13,8 +15,20 @@ export { LiveMarket } from './live/durable';
 
 const app = createApp();
 
+/** Former internal UI routes: not public any more (owner data is behind the authenticated API). */
+export const RETIRED_UI_ROUTES = /^\/(status|candidates)\/?$/;
+
 export default {
-  fetch: (request, env, ctx) => app.fetch(request, env, ctx),
+  fetch: (request, env, ctx) => {
+    const path = new URL(request.url).pathname;
+    if (RETIRED_UI_ROUTES.test(path)) {
+      return new Response('Not found', {
+        status: 404,
+        headers: { 'content-type': 'text/plain; charset=utf-8', 'cache-control': 'no-store', 'x-content-type-options': 'nosniff', 'x-frame-options': 'DENY' },
+      });
+    }
+    return app.fetch(request, env, ctx);
+  },
   async scheduled(controller, env, ctx) {
     ctx.waitUntil(runScheduled(env, controller.cron));
     // Keep the on-chain collector (inside LiveMarket) running after deploys / evictions.

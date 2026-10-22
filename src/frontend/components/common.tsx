@@ -62,17 +62,54 @@ export function Badge({ children, tone = 'accent', title }: { children: ReactNod
   );
 }
 
-export function Links({ links }: { links: ExternalLink[] }) {
+/** Self-hosted service logos (public/icons): never hot-linked. A service without one falls back to its text label. */
+export const SERVICE_ICONS: Readonly<Record<string, string>> = {
+  Meteora: '/icons/meteora.svg',
+  GMGN: '/icons/gmgn.svg',
+  'DEX Screener': '/icons/dexscreener.png',
+  Solscan: '/icons/solscan.png',
+  'Solana Explorer': '/icons/solana-explorer.svg',
+};
+
+/** What the link opens, for the tooltip / accessible name: "Token on Solscan", "Pool on DEX Screener". */
+export function serviceLinkTitle(l: ExternalLink, subject: 'token' | 'pool'): string {
+  if (l.native) return `Open this pool on ${l.label}`;
+  if (l.label === 'GMGN') return 'Token chart on GMGN';
+  if (l.label === 'Solscan') return subject === 'pool' ? 'Pool account on Solscan' : 'Token on Solscan';
+  if (l.label === 'Solana Explorer') return 'Token on Solana Explorer';
+  return `${subject === 'pool' ? 'Pool' : 'Token'} on ${l.label}`;
+}
+
+/**
+ * One external link shown as the service's logo (exact destination unchanged; opens in a new
+ * tab with noopener). Tooltip and aria-label carry the service name and what it opens.
+ */
+export function ServiceLink({ link, subject }: { link: ExternalLink; subject: 'token' | 'pool' }) {
+  const href = safeHref(link.url);
+  if (!href) return null;
+  const icon = SERVICE_ICONS[link.label];
+  const title = serviceLinkTitle(link, subject);
+  return (
+    <a
+      className={`svc-link ${link.native ? 'native-link' : ''} ${icon ? '' : 'svc-text'}`}
+      href={href}
+      target="_blank"
+      rel="noopener noreferrer"
+      title={title}
+      aria-label={title}
+      onClick={(e) => e.stopPropagation()}
+    >
+      {icon ? <img src={icon} alt="" width={16} height={16} loading="lazy" decoding="async" /> : link.label}
+    </a>
+  );
+}
+
+export function Links({ links, subject = 'token' }: { links: ExternalLink[]; subject?: 'token' | 'pool' }) {
   return (
     <span className="links">
-      {links.map((l) => {
-        const href = safeHref(l.url);
-        return href ? (
-          <a key={l.url} href={href} target="_blank" rel="noopener noreferrer" onClick={(e) => e.stopPropagation()}>
-            {l.label}
-          </a>
-        ) : null;
-      })}
+      {links.map((l) => (
+        <ServiceLink key={l.url} link={l} subject={subject} />
+      ))}
     </span>
   );
 }

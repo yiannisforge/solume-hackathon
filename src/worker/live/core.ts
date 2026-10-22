@@ -21,7 +21,7 @@
  */
 import { LIVE_MAX_AGE_MS, type Timeframe } from '../../shared/domain';
 import { USDC_MINT, WSOL_MINT, dexFamily } from '../../shared/eligibility';
-import { LP_WINDOWS, bestByAsset, scoreUniverse, type LpInput, type LpScore, type LpWindow } from '../../shared/lp-score';
+import { bestByAsset, scoreUniverse, type LpInput, type LpScore } from '../../shared/lp-score';
 import type { FeeValue } from '../../shared/pools';
 import type { HttpClient } from '../lib/http';
 import type { Logger } from '../lib/log';
@@ -31,8 +31,8 @@ import type { OnchainWindowView, WindowStatus } from '../onchain/collector';
 import { chunk, mapWithConcurrency } from '../lib/util';
 import type { PoolEnrichment } from '../providers/dex/types';
 import type { TokenMarketProvider, TokenMarketStats } from '../providers/market/jupiter-tokens';
-import type { NormalizedPool } from '../providers/market/types';
-import { DAMM_V2, DLMM, fetchCandleWindows, listEligibleMeteoraPools } from '../providers/pools/meteora-pools';
+import type { NormalizedPool, WindowBounds } from '../providers/market/types';
+import { DAMM_V2, DLMM, applyMeteoraWindows, fetchHistoryWindows, fetchMeteoraPool, listEligibleMeteoraPools, type MeteoraWindows } from '../providers/pools/meteora-pools';
 import { orcaPoolSource } from '../providers/pools/orca-pools';
 import { raydiumPoolSource } from '../providers/pools/raydium-pools';
 import type { KnownPool } from '../providers/pools/types';
@@ -47,13 +47,17 @@ export const LIVE_TIMING = {
   waitTimeoutMs: 6_000,
   /** A visible page with no live pool values yet waits this long for the first refresh. */
   coldStartWaitMs: 2_500,
-  /** LP score universe: background pool refresh cadence (values stay ≤ 60 s). */
-  universeRefreshAfterMs: 40_000,
+  /** LP score universe: background pool refresh cadence (values stay ≤ 60 s even with the 5m/6h history calls). */
+  universeRefreshAfterMs: 30_000,
   /** The universe keeps refreshing this long after the last request. */
   universeTtlMs: 10 * 60_000,
-  universeConcurrency: 3,
-  /** LP scores are served once this share of the universe's pools is live (for the timeframe). */
+  universeConcurrency: 4,
+  /** LP scores are served once this share of the universe's pools is live (for the timeframe)… */
   universeReadyShare: 0.9,
+  /** …and, once served, keep being served while at least this share is live (no flicker on a transient dip). */
+  universeHoldShare: 0.75,
+  /** Known pools a Meteora listing omits are re-fetched one by one, up to this many per asset and refresh. */
+  omittedPoolFetches: 8,
 } as const;
 
 export interface LivePoolRef {
@@ -94,6 +98,8 @@ export interface LivePool {
   quoteMint: string;
   volume: Record<Timeframe, number | null>;
   fees: Partial<Record<Timeframe, FeeValue>> | null;
+  /** Exact [start, end) behind windows built from the DEX's history buckets (Meteora 5m / 6h). */
+  windows: Partial<Record<Timeframe, WindowBounds>> | null;
   liquidityUsd: number | null;
   basePriceUsd: number | null;
   quotePriceUsd: number | null;
@@ -119,11 +125,11 @@ export interface LiveResponse {
   pools: Record<string, LivePool>;
   /** Eligible pools a source listed that the request did not (to store as structure). */
   discovered: NormalizedPool[];
-  /** LP Opportunity Score of the requested pools, ranked against every scoreable live pool (request.tf). */
-  lp: Record<LpWindow, Record<string, LpScore>>;
-  /** Best LP score per asset and window (1h, 24h) across the same universe. */
-  bestLp: Record<LpWindow, Record<string, { address: string; dexId: string; score: LpScore }>>;
-  /** Both LP universes are live enough to rank (otherwise lp / bestLp are empty: scores warming up). */
+  /** LP Opportunity Score of the requested pools for request.tf, ranked against every scoreable live Meteora pool. */
+  lp: Record<string, LpScore>;
+  /** Best LP score per asset for request.tf across the same universe. */
+  bestLp: Record<string, { address: string; dexId: string; score: LpScore }>;
+  /** The universe is live enough to rank request.tf (otherwise lp / bestLp are empty: scores warming up). */
   lpReady: boolean;
 }
 
@@ -134,6 +140,8 @@ export interface LiveDeps {
   jupiter: TokenMarketProvider;
   /** On-chain short-window values for a pool (Raydium / Orca), when that layer is authoritative. */
   windows?: (address: string, now: number) => OnchainWindowView | null;
+  /** Spacing for Meteora history calls (one per pool while 5M / 6H is on screen), so bursts stay polite. */
+  historyGate?: RequestGate;
   /** Tests: tick() waits for the background universe pass. */
   awaitBackground?: boolean;
 }
@@ -145,7 +153,10 @@ interface Source {
   handles(dexId: string): boolean;
   kind: 'asset' | 'pools';
   listAsset?(http: HttpClient, mint: string, now: number, interactive: boolean): Promise<NormalizedPool[]>;
-  candles?(http: HttpClient, address: string, now: number): Promise<{ m5: number | null; h6: number | null }>;
+  /** 5m / 6h volume and fees from the pool's history buckets. */
+  history?(http: HttpClient, address: string, now: number): Promise<MeteoraWindows>;
+  /** One pool by address (null = gone), for pools a listing omitted. */
+  fetchPool?(http: HttpClient, address: string, now: number): Promise<NormalizedPool | null>;
   refreshPools?(pools: KnownPool[], deps: LiveDeps): Promise<NormalizedPool[]>;
 }
 
@@ -156,7 +167,8 @@ export const LIVE_SOURCES: Source[] = [
     handles: (d) => d === DLMM.dexId,
     kind: 'asset',
     listAsset: (http, mint, now, interactive) => listEligibleMeteoraPools(http, DLMM, mint, now, interactive ? 6_000 : 12_000),
-    candles: (http, address, now) => fetchCandleWindows(http, DLMM, address, now),
+    history: (http, address, now) => fetchHistoryWindows(http, DLMM, address, now),
+    fetchPool: (http, address, now) => fetchMeteoraPool(http, DLMM, address, now),
   },
   {
     id: DAMM_V2.id,
@@ -164,7 +176,8 @@ export const LIVE_SOURCES: Source[] = [
     handles: (d) => d === DAMM_V2.dexId,
     kind: 'asset',
     listAsset: (http, mint, now, interactive) => listEligibleMeteoraPools(http, DAMM_V2, mint, now, interactive ? 6_000 : 12_000),
-    candles: (http, address, now) => fetchCandleWindows(http, DAMM_V2, address, now),
+    history: (http, address, now) => fetchHistoryWindows(http, DAMM_V2, address, now),
+    fetchPool: (http, address, now) => fetchMeteoraPool(http, DAMM_V2, address, now),
   },
   {
     id: raydiumPoolSource.id,
@@ -417,8 +430,10 @@ export class LiveMarketCore {
   }
 
   /**
-   * A timeframe now on screen (5m/6h come from candles) that the current
-   * snapshots of this source lack: refresh at once instead of waiting.
+   * A timeframe now on screen (5m/6h come from the history buckets) that the
+   * current snapshots of this source lack because it was not wanted when they
+   * were fetched: refresh at once instead of waiting. A window the history
+   * could not provide (missingWindows) waits for the normal cadence.
    */
   private missingWindow(s: Source, refs: LivePoolRef[], interest: AssetInterest, now: number): boolean {
     if (s.kind !== 'asset') return false;
@@ -426,8 +441,31 @@ export class LiveMarketCore {
     if (tfs.length === 0) return false;
     return refs.some((r) => {
       const p = this.pools.get(r.address);
-      return p !== undefined && !p.missing && (!interest.background || candlesScoreable(p.enrichment)) && tfs.some((tf) => p.volume[tf] === null);
+      return p !== undefined && !p.missing && tfs.some((tf) => p.volume[tf] === null && !p.missingWindows.includes(tf));
     });
+  }
+
+  /** Which history windows a pool needs for the timeframes on screen (a pool idle over the longer window needs none: its shorter windows are 0). */
+  private static historyNeeded(p: NormalizedPool, tfs: Set<Timeframe>): boolean {
+    const v = p.market?.volume;
+    return (tfs.has('5m') && (v?.['1h'] ?? 0) > 0) || (tfs.has('6h') && (v?.['24h'] ?? 0) > 0);
+  }
+
+  /** Fetch and apply the history windows of one listed pool; returns the timeframes still missing afterwards. */
+  private async withHistory(s: Source, p: NormalizedPool, tfs: Set<Timeframe>, at: number): Promise<Timeframe[]> {
+    if (!LiveMarketCore.historyNeeded(p, tfs)) return [];
+    let w: MeteoraWindows = { m5: null, h6: null };
+    try {
+      await this.deps.historyGate?.acquire();
+      w = await s.history!(this.deps.http, p.address, at);
+    } catch (err) {
+      this.deps.log.warn('live.history_failed', { source: s.id, pool: p.address, error: errorMessage(err) });
+    }
+    applyMeteoraWindows(p, w);
+    const missing: Timeframe[] = [];
+    if (tfs.has('5m') && p.market?.volume['5m'] === null) missing.push('5m');
+    if (tfs.has('6h') && p.market?.volume['6h'] === null) missing.push('6h');
+    return missing;
   }
 
   private refreshMeteora(s: Source, mint: string, refs: LivePoolRef[], interest: AssetInterest, interactive: boolean): Promise<void> {
@@ -436,34 +474,30 @@ export class LiveMarketCore {
       const listed = await s.listAsset!(this.deps.http, mint, at, interactive);
       const known = new Set(refs.map((r) => r.address));
       const tfs = new Set([...interest.tfs.entries()].filter(([, until]) => until > at).map(([tf]) => tf));
-      const needCandles = listed.filter((p) => {
-        // Background universe: candles only where they can make a score (fixed-fee pools; DLMM fees are dynamic).
-        if (interest.background && !candlesScoreable(p.enrichment)) return false;
-        const v = p.market?.volume;
-        return (tfs.has('5m') && (v?.['1h'] ?? 0) > 0) || (tfs.has('6h') && (v?.['24h'] ?? 0) > 0);
-      });
-      const candles = new Map<string, { m5: number | null; h6: number | null }>();
-      await mapWithConcurrency(needCandles, 6, async (p) => {
-        try {
-          candles.set(p.address, await s.candles!(this.deps.http, p.address, at));
-        } catch {
-          candles.set(p.address, { m5: null, h6: null });
-        }
+      // 5m / 6h: one history call per active pool while that timeframe is on screen (every Meteora pool: the
+      // buckets carry the fees actually collected, so dynamic-fee DLMM pools are scored from real figures too).
+      const missingByPool = new Map<string, Timeframe[]>();
+      await mapWithConcurrency(listed, 4, async (p) => {
+        missingByPool.set(p.address, await this.withHistory(s, p, tfs, at));
       });
       for (const p of listed) {
-        const c = candles.get(p.address);
-        if (c && p.market) {
-          if (c.m5 !== null) p.market.volume['5m'] = c.m5;
-          if (c.h6 !== null) p.market.volume['6h'] = c.h6;
-        }
-        const missingWindows: Timeframe[] = [];
-        if (c && tfs.has('5m') && c.m5 === null && p.market?.volume['5m'] === null) missingWindows.push('5m');
-        if (c && tfs.has('6h') && c.h6 === null && p.market?.volume['6h'] === null) missingWindows.push('6h');
-        this.store(p, at, missingWindows);
+        this.store(p, at, missingByPool.get(p.address) ?? []);
         if (!known.has(p.address)) this.discovered.set(p.address, p);
       }
+      // Known pools the listing omitted: ask for each one directly (bounded). A pool that is really gone
+      // becomes "missing"; one the search index merely skipped keeps its values; on an error the previous
+      // snapshot stays and expires by itself at 60 s — a refresh never blanks a still-valid value.
       const listedSet = new Set(listed.map((p) => p.address));
-      for (const r of refs) if (!listedSet.has(r.address)) this.storeMissing(r, s.id, at);
+      const omitted = refs.filter((r) => !listedSet.has(r.address)).slice(0, LIVE_TIMING.omittedPoolFetches);
+      await mapWithConcurrency(omitted, 3, async (r) => {
+        try {
+          const p = await s.fetchPool!(this.deps.http, r.address, at);
+          if (p === null) this.storeMissing(r, s.id, at);
+          else this.store(p, at, await this.withHistory(s, p, tfs, at));
+        } catch (err) {
+          this.deps.log.warn('live.pool_refetch_failed', { source: s.id, pool: r.address, error: errorMessage(err) });
+        }
+      });
       this.markSource(mint, s.id, at);
     });
   }
@@ -505,6 +539,7 @@ export class LiveMarketCore {
       quoteMint: p.quote.mint,
       volume: m ? { ...m.volume } : { '5m': null, '1h': null, '6h': null, '24h': null },
       fees: m?.fees ?? null,
+      windows: m?.windows ?? null,
       liquidityUsd: m?.liquidityUsd ?? null,
       basePriceUsd: m?.basePriceUsd ?? null,
       quotePriceUsd: m?.quotePriceUsd ?? null,
@@ -525,6 +560,7 @@ export class LiveMarketCore {
       quoteMint: r.quoteMint,
       volume: { '5m': null, '1h': null, '6h': null, '24h': null },
       fees: null,
+      windows: null,
       liquidityUsd: null,
       basePriceUsd: null,
       quotePriceUsd: null,
@@ -561,22 +597,14 @@ export class LiveMarketCore {
       const s = this.pools.get(p.address);
       if (s && now - s.at <= LIVE_MAX_AGE_MS) pools[p.address] = s;
     }
-    // LP scores: ranked against the whole live universe for the timeframe (not this request's subset).
-    // Fixed windows (1h, 24h), whatever timeframe is on screen.
-    const lp = {} as LiveResponse['lp'];
-    const bestLp = {} as LiveResponse['bestLp'];
-    let lpReady = true;
-    for (const w of LP_WINDOWS) {
-      const universe = this.lpUniverse(w, now);
-      lpReady &&= universe.ready;
-      lp[w] = {};
-      for (const a of Object.keys(pools)) {
-        const sc = universe.scores.get(a);
-        if (sc) lp[w][a] = sc;
-      }
-      bestLp[w] = universe.best;
+    // LP scores for the selected timeframe, ranked against the whole live universe (not this request's subset).
+    const universe = this.lpUniverse(req.tf, now);
+    const lp: Record<string, LpScore> = {};
+    for (const a of Object.keys(pools)) {
+      const sc = universe.scores.get(a);
+      if (sc) lp[a] = sc;
     }
-    return { now, tokens, pools, discovered, lp, bestLp, lpReady };
+    return { now, tokens, pools, discovered, lp, bestLp: universe.best, lpReady: universe.ready };
   }
 
   /**
@@ -604,19 +632,24 @@ export class LiveMarketCore {
   }
 
   private lpCache = new Map<Timeframe, LpUniverse>();
+  /** Per timeframe: were scores being served at the last ranking? (readiness has hysteresis). */
+  private readonly lpServing = new Map<Timeframe, boolean>();
 
   /**
    * Every live (≤ 60 s), displayable eligible Meteora pool with valid inputs for
    * the timeframe, scored together — whatever page, filter or asset is on screen.
    * Served only once the universe is live enough (≥ 90 % of its pools, with the
    * timeframe's window); otherwise no score at all, never a partial ranking.
+   * Once served, scores stay served while ≥ 75 % is live, so a momentary dip
+   * (a slow pass, a provider hiccup) does not blank every score and bring it back.
    * Cached for 1 s (and dropped whenever a pool snapshot changes) so concurrent requests see one ranking.
    */
   lpUniverse(tf: Timeframe, now = this.deps.now()): LpUniverse {
     const hit = this.lpCache.get(tf);
     if (hit && now - hit.at < 1_000) return hit;
     const coverage = this.universeCoverage(tf, now);
-    const ready = coverage >= LIVE_TIMING.universeReadyShare;
+    const ready = coverage >= LIVE_TIMING.universeReadyShare || ((this.lpServing.get(tf) ?? false) && coverage >= LIVE_TIMING.universeHoldShare);
+    this.lpServing.set(tf, ready);
     const inputs: LpInput[] = [];
     if (ready) {
       for (const p of this.pools.values()) {
@@ -647,8 +680,9 @@ export class LiveMarketCore {
         total++;
         const p = this.pools.get(r.address);
         if (!p || now - p.at > LIVE_MAX_AGE_MS) continue;
-        // Meteora 5m / 6h come from candles fetched only while that timeframe is wanted.
-        if ((tf === '5m' || tf === '6h') && dexFamily(p.dexId) === 'meteora' && !p.missing && p.at < since) continue;
+        // Meteora 5m / 6h come from the history fetched only while such a timeframe is wanted: a pool counts
+        // once its snapshot carries that window (or was asked for it since the timeframe came on screen).
+        if ((tf === '5m' || tf === '6h') && dexFamily(p.dexId) === 'meteora' && !p.missing && p.volume[tf] === null && !p.missingWindows.includes(tf) && p.at < since) continue;
         ok++;
       }
     }
@@ -686,11 +720,6 @@ interface LpUniverse {
   best: Record<string, { address: string; dexId: string; score: LpScore }>;
 }
 
-/** Candle windows can make an LP score only for fixed-fee pools (dynamic fees are never estimated). */
-function candlesScoreable(e: PoolEnrichment | null | undefined): boolean {
-  return e?.feeInfo?.feeModel === 'fixed';
-}
-
 function withTimeout<T>(p: Promise<T>, ms: number): Promise<T | undefined> {
   return Promise.race([p, new Promise<undefined>((r) => setTimeout(() => r(undefined), ms))]);
 }
@@ -706,7 +735,8 @@ const numOr = (v: unknown): number | null => (typeof v === 'number' && Number.is
  *      trade fee; Orca: 1 − protocolFeeRate / 10 000). A tracked window that is
  *      not complete gives no fee — never an estimate.
  *   2. Native DEX figure: Meteora `fees` are already LP-only (protocol fees are
- *      reported separately); Raydium `day.volumeFee` / Orca `stats.fees` are totals × LP share.
+ *      reported separately) — rolling 1h / 24h, and 5m / 6h collected in its history
+ *      buckets; Raydium `day.volumeFee` / Orca `stats.fees` are totals × LP share.
  *   3. Fixed-fee estimate: volume × fixed rate × LP share (≈). Dynamic / adaptive fees: none.
  * Liquidity is the pool's total current liquidity (TVL) for every DEX.
  */
@@ -734,5 +764,5 @@ export function lpInputFor(p: LivePool, tf: Timeframe): LpInput | null {
     if (fee && !fee.estimated) lpFees = { usd: fee.usd, source: 'native', estimated: false };
     else lpFees = estimate(numOr(meta.lpFeeShare));
   }
-  return { address: p.address, assetMint, dexId: p.dexId, volumeUsd: volume, lpFees, liquidityUsd: p.liquidityUsd };
+  return { address: p.address, assetMint, dexId: p.dexId, volumeUsd: volume, lpFees, liquidityUsd: p.liquidityUsd, window: p.windows?.[tf] ?? null };
 }

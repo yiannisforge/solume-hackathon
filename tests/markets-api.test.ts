@@ -81,7 +81,7 @@ beforeEach(resetDb);
 
 describe('Markets API after eligibility rules', () => {
   it('9. Pump.fun (and other ineligible) volume does not affect Markets', async () => {
-    const { api } = await seed();
+    const { api, core } = await seed();
     expect(await count('pools', 'eligible = 1')).toBe(3);
     expect(await count('pools', "dex_id IN ('pump-fun','pumpswap')")).toBe(0); // never stored as markets
     const list = await api<AssetListResponse>('/api/assets?timeframe=24h');
@@ -97,7 +97,8 @@ describe('Markets API after eligibility rules', () => {
 
     const filters = await api<FiltersResponse>('/api/filters');
     expect(filters.dexes.map((d) => d.id).sort()).toEqual(['meteora', 'raydium-clmm']);
-    const status = await api<StatusResponse>('/api/status');
+    // Provider / job health is owner-only now.
+    const status = await testApp(core, { ADMIN_TOKEN: 'owner' })<StatusResponse>('/api/status', 200, { headers: { authorization: 'Bearer owner' } });
     expect(status.counts).toMatchObject({ pools: 3, dexes: 2 });
     expect(status.live.liveAssets).toBe(2);
   });
@@ -121,15 +122,63 @@ describe('Markets API after eligibility rules', () => {
     expect(none.items.map((a) => a.symbol)).toEqual(['TTWO']);
   });
 
-  it('14. the candidate / verification backend still works without a Candidates nav item', async () => {
-    const { ctx, api } = await seed();
+  it('14. the candidate / verification backend still works, behind the owner token (no public page or endpoint)', async () => {
+    const { ctx, api, core } = await seed();
     const mint = addr('maybe-stock');
     await ingestPools(ctx, [pool(addr('cand-pool'), { mint, symbol: 'NVDAx', name: 'NVIDIA xStock' }, { mint: USDC, symbol: 'USDC' }, 'raydium', market({ '1h': 1 }))], {
       via: 'reconciliation',
     });
-    const c = await api<CandidateListResponse>('/api/candidates');
+    await api<unknown>('/api/candidates', 404); // no ADMIN_TOKEN configured: not found
+    const owner = testApp(core, { ADMIN_TOKEN: 'owner' });
+    await owner<unknown>('/api/candidates', 401); // configured, no bearer token
+    const auth = { headers: { authorization: 'Bearer owner' } };
+    const c = await owner<CandidateListResponse>('/api/candidates', 200, auth);
     expect(c.items.map((x) => x.mint)).toContain(mint);
     expect(await count('assets', 'mint = ?1', mint)).toBe(0);
-    expect((await api<CandidateListResponse>('/api/candidates?status=candidate')).items.length).toBeGreaterThan(0);
+    expect((await owner<CandidateListResponse>('/api/candidates?status=candidate', 200, auth)).items.length).toBeGreaterThan(0);
+  });
+
+  it('1. Meteora-focused "has markets": an asset with only Raydium / Orca pools is hidden unless "Include assets without Meteora pools" is on', async () => {
+    const { api: multiDex, core } = await seed();
+    // SYRUPUSDC-like: verified, trading on Jupiter, with an Orca and a Raydium CPMM pool but no Meteora pool.
+    const SYRUP = addr('SYRUP-mint');
+    const extra = testContext({ sources: [staticSource('rwa:issuer-2', 'first_party', [rwaAsset(SYRUP, 'SYRUPUSDC', { issuerId: 'maple', issuerName: 'Maple' })])] });
+    await syncRwaSources(extra);
+    await ingestPools(
+      extra,
+      [
+        pool(addr('syrup-orca'), { mint: SYRUP, symbol: 'SYRUPUSDC' }, { mint: USDC, symbol: 'USDC' }, 'orca', market({ '1h': 5_000, '24h': 90_000 })),
+        pool(addr('syrup-ray'), { mint: SYRUP, symbol: 'SYRUPUSDC' }, { mint: WSOL, symbol: 'SOL' }, 'raydium-cpmm', market({ '1h': 500, '24h': 9_000 })),
+      ],
+      { via: 'reconciliation' },
+    );
+    await recomputeSummaries(extra, [SYRUP]);
+    const syrupTokens = new FakeTokenProvider();
+    syrupTokens.set(SYRUP, { '1h': 777, '24h': 7_770 });
+    await refreshTokenMarkets(extra, syrupTokens, 2);
+    const api = testApp(core, { LIVE_DEX_SCOPE: 'meteora' });
+
+    const def = await api<AssetListResponse>('/api/assets?timeframe=1h');
+    expect(def.items.map((a) => a.symbol).sort()).toEqual(['FEE', 'TTWO']); // Meteora pools only count
+    expect(def.total).toBe(2);
+    expect(def.items.find((a) => a.symbol === 'TTWO')!.meteora!.usdc).not.toBeNull();
+    const all = await api<AssetListResponse>('/api/assets?timeframe=1h&markets=all');
+    expect(all.items.map((a) => a.symbol).sort()).toEqual(['FEE', 'QUIET', 'SYRUPUSDC', 'TTWO']);
+    expect(all.total).toBe(4);
+    expect(all.items.find((a) => a.symbol === 'SYRUPUSDC')).toMatchObject({ poolCount: 2, meteora: { usdc: null, sol: null, otherCount: 0 } });
+    // Search, sort, pagination and filters all work on the filtered set (no empty slots for hidden assets).
+    expect((await api<AssetListResponse>('/api/assets?search=SYRUP')).total).toBe(0);
+    expect((await api<AssetListResponse>('/api/assets?search=SYRUP&markets=all')).items.map((a) => a.symbol)).toEqual(['SYRUPUSDC']);
+    expect((await api<AssetListResponse>('/api/assets?sort=symbol&direction=asc')).items.map((a) => a.symbol)).toEqual(['FEE', 'TTWO']);
+    const page = await api<AssetListResponse>('/api/assets?limit=1&offset=1&sort=symbol&direction=asc');
+    expect(page.items.map((a) => a.symbol)).toEqual(['TTWO']);
+    expect(page.total).toBe(2);
+    expect((await api<AssetListResponse>('/api/assets?issuer=maple')).total).toBe(0);
+    expect((await api<AssetListResponse>('/api/assets?issuer=maple&markets=all')).total).toBe(1);
+    const filters = await api<FiltersResponse>('/api/filters');
+    expect(filters.issuers.find((i) => i.id === 'maple')).toBeUndefined();
+    expect(filters.issuers.find((i) => i.id === 'backpack')).toMatchObject({ count: 1 });
+    // The retained multi-DEX scope (LIVE_DEX_SCOPE=all) still counts any eligible pool as a market.
+    expect((await multiDex<AssetListResponse>('/api/assets?timeframe=1h')).items.map((a) => a.symbol).sort()).toEqual(['FEE', 'SYRUPUSDC', 'TTWO']);
   });
 });

@@ -6,7 +6,7 @@
  * 30 minutes, quieter ones every 6 hours, dormant ones never (until they trade).
  * Refresh follows each pool's own refresh tier (busy pools every minute).
  */
-import { runBatched } from '../db/events';
+import { runBatched, withD1Retry } from '../db/events';
 import { marketStateStatement, refreshScheduleStatement, sourceEnrichmentStatement } from '../db/pools';
 import { recordFailure, recordSuccess } from '../db/sync-state';
 import { errorMessage } from '../lib/log';
@@ -106,7 +106,7 @@ export async function discoverFreePools(ctx: JobContext, opts: { maxAssets: numb
     const r = await ingestPools(ctx, found, { via: 'reconciliation', backfill, screenCandidates: false });
     // Discovery writes fresh market state; keep the asset's pool summary in step with it right away.
     if (r.attachedAssetMints.size > 0) await recomputeSummaries(ctx, r.attachedAssetMints);
-    await db.prepare(`UPDATE assets SET free_pool_sync_at = ?2 WHERE mint = ?1`).bind(asset.mint, ctx.now()).run();
+    await withD1Retry(() => db.prepare(`UPDATE assets SET free_pool_sync_at = ?2 WHERE mint = ?1`).bind(asset.mint, ctx.now()).run());
     stats.assets++;
     stats.poolsFound += r.poolsAttached;
     stats.newPools += r.newPools;

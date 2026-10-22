@@ -9,12 +9,33 @@
  *   GET /pools/{address}                         one pool
  *   GET /pools/{address}/ohlcv?timeframe=5m...   5-minute candles
  *
+ *   GET /pools/{address}/volume/history?timeframe=5m&start_time&end_time
+ *                                                per-bucket volume, LP fees and protocol fees
+ *
  * Meteora's own windows are 30m/1h/2h/4h/12h/24h for volume and fees, so 1h and
- * 24h are native. 5m (last complete 5-minute candle) and 6h volume are summed
- * from candles. Fees: 1h and 24h are Meteora-reported (dynamic fee included);
- * 5m and 6h have no reported window and DLMM fees are dynamic, so they are only
- * known when the pool had no volume (0). Fixed-fee DAMM v2 pools can be
- * estimated from volume × rate by the shared fee rule (labelled ≈).
+ * 24h are native rolling figures. 5m and 6h come from the pool's 5-minute history
+ * buckets, which carry the fees actually collected in each bucket (LP `fees`,
+ * `protocol_fees` separately): 5m = the last complete bucket, 6h = the 72
+ * consecutive complete buckets before it — volume and fees over the same
+ * interval, with explicit start/end. Nothing is estimated from a fee rate; a
+ * fixed-fee DAMM v2 pool only falls back to volume × rate (labelled ≈) when the
+ * history cannot be fetched.
+ *
+ * Boundary semantics (measured 2026-10-22): both `start_time` and `end_time`
+ * snap down to a bucket boundary. Buckets are whole: a mid-bucket start returns
+ * the entire first bucket, so a window can never begin mid-bucket. The bucket at
+ * the snapped `end_time` counts trades only up to that instant, so with
+ * end_time = E (the start of the in-progress bucket) the bucket at E reads 0,
+ * while with end_time = E + 300 the bucket at E carries the in-progress bucket's
+ * cumulative volume and fees, updated within seconds (it moved in step with the
+ * pool endpoint's rolling 30m figure at every 10-second poll). The sum of the 12
+ * complete 5-minute buckets of an hour equals that hour's 1h bucket exactly.
+ *
+ * Consequences: 6h = the 72 complete buckets before E plus the in-progress one —
+ * a window [E − 6 h, fetch time] that contains the last six hours and is current
+ * to the fetch. 5m cannot be rolling (the oldest bucket cannot be trimmed), so it
+ * is the last COMPLETE 5-minute interval [E − 5 min, E), which ended 0–5 minutes
+ * before the fetch; it is labelled as such everywhere.
  */
 import { z } from 'zod';
 import type { Timeframe } from '../../../shared/domain';
@@ -23,7 +44,7 @@ import type { FeeValue } from '../../../shared/pools';
 import type { HttpClient } from '../../lib/http';
 import { mapWithConcurrency, num } from '../../lib/util';
 import type { PoolEnrichment } from '../dex/types';
-import type { NormalizedPool } from '../market/types';
+import type { NormalizedPool, WindowBounds } from '../market/types';
 import type { KnownPool, PoolSource } from './types';
 
 const tokenSchema = z.object({ address: z.string(), symbol: z.string().nullish(), name: z.string().nullish(), price: z.number().nullish() });
@@ -53,7 +74,9 @@ const poolSchema = z.object({
   is_blacklisted: z.boolean().nullish(),
 });
 const listSchema = z.object({ data: z.array(z.unknown()) });
-const ohlcvSchema = z.object({ data: z.array(z.object({ timestamp: z.number(), volume: z.number().nullish() })) });
+const historySchema = z.object({
+  data: z.array(z.object({ timestamp: z.number(), volume: z.number().nullish(), fees: z.number().nullish(), protocol_fees: z.number().nullish() })),
+});
 
 export type MeteoraPool = z.infer<typeof poolSchema>;
 
@@ -76,14 +99,20 @@ export const DAMM_V2: Flavor = {
 };
 export const METEORA_POOLS_ID = DLMM.id;
 
-/** Reported fees: Meteora's 1h and 24h windows; 0 where the pool had no volume. */
-export function meteoraFees(p: MeteoraPool, volume: Record<Timeframe, number | null>): Partial<Record<Timeframe, FeeValue>> | null {
+/**
+ * LP fees per window: Meteora's rolling 1h / 24h `fees` (LP share; `protocol_fees`
+ * are reported separately and excluded), the 5m / 6h fees collected in the history
+ * buckets, and 0 wherever the pool had no volume.
+ */
+export function meteoraFees(p: MeteoraPool, volume: Record<Timeframe, number | null>, windows?: MeteoraWindows | null): Partial<Record<Timeframe, FeeValue>> | null {
   const out: Partial<Record<Timeframe, FeeValue>> = {};
   const h1 = num(p.fees?.['1h']);
   const d1 = num(p.fees?.['24h']);
   if (h1 !== null) out['1h'] = { usd: h1, estimated: false };
   if (d1 !== null) out['24h'] = { usd: d1, estimated: false };
-  for (const tf of ['5m', '6h'] as const) if (volume[tf] === 0) out[tf] = { usd: 0, estimated: false };
+  if (windows?.m5 && windows.m5.fees !== null) out['5m'] = { usd: windows.m5.fees, estimated: false };
+  if (windows?.h6 && windows.h6.fees !== null) out['6h'] = { usd: windows.h6.fees, estimated: false };
+  for (const tf of ['5m', '6h'] as const) if (!out[tf] && volume[tf] === 0) out[tf] = { usd: 0, estimated: false };
   return Object.keys(out).length > 0 ? out : null;
 }
 
@@ -135,14 +164,17 @@ export function meteoraEnrichment(p: MeteoraPool, flavor: Flavor = DLMM): PoolEn
   };
 }
 
-export function normalizeMeteoraPool(p: MeteoraPool, capturedAt: number, windows?: { m5: number | null; h6: number | null }, flavor: Flavor = DLMM): NormalizedPool {
-  const volume = { '5m': windows?.m5 ?? null, '1h': num(p.volume?.['1h']), '6h': windows?.h6 ?? null, '24h': num(p.volume?.['24h']) };
+export function normalizeMeteoraPool(p: MeteoraPool, capturedAt: number, windows?: MeteoraWindows | null, flavor: Flavor = DLMM): NormalizedPool {
+  const volume = { '5m': windows?.m5?.volume ?? null, '1h': num(p.volume?.['1h']), '6h': windows?.h6?.volume ?? null, '24h': num(p.volume?.['24h']) };
   // No volume over a longer window means none in the shorter ones.
   if (volume['24h'] === 0) {
     volume['5m'] = 0;
     volume['1h'] = 0;
     volume['6h'] = 0;
   } else if (volume['1h'] === 0) volume['5m'] = 0;
+  const bounds: Partial<Record<Timeframe, WindowBounds>> = {};
+  if (windows?.m5) bounds['5m'] = { start: windows.m5.start, end: windows.m5.end, buckets: 1, partial: false };
+  if (windows?.h6) bounds['6h'] = { start: windows.h6.start, end: windows.h6.end, buckets: windows.h6.buckets, partial: true };
   return {
     network: 'solana',
     address: p.address,
@@ -161,35 +193,120 @@ export function normalizeMeteoraPool(p: MeteoraPool, capturedAt: number, windows
       liquidityUsd: num(p.tvl),
       fdvUsd: null,
       transactions: null,
-      fees: meteoraFees(p, volume),
+      fees: meteoraFees(p, volume, windows),
+      windows: Object.keys(bounds).length > 0 ? bounds : null,
     },
     source: flavor.id,
     enrichment: meteoraEnrichment(p, flavor),
   };
 }
 
-/** 5m = last complete 5-minute candle; 1h/6h = candles starting within the window. */
-export function windowsFromCandles(candles: { timestamp: number; volume?: number | null }[], nowMs: number) {
-  const nowS = Math.floor(nowMs / 1000);
-  const completeBefore = Math.floor(nowS / 300) * 300; // start of the current (partial) candle
-  const sum = (fromS: number) => candles.filter((c) => c.timestamp >= fromS).reduce((s, c) => s + (c.volume ?? 0), 0);
-  const last = candles.filter((c) => c.timestamp === completeBefore - 300)[0];
-  return { m5: candles.length > 0 ? (last?.volume ?? 0) : null, h1: sum(nowS - 3600), h6: sum(nowS - 21600) };
+// ---- 5m / 6h from the pool's 5-minute history (volume + collected fees, same interval) ----
+
+export const BUCKET_S = 300;
+/** A rolling 6 h window is 72 consecutive complete 5-minute buckets. */
+export const H6_BUCKETS = 72;
+
+export interface HistoryBucket {
+  timestamp: number;
+  volume?: number | null;
+  fees?: number | null;
+  protocol_fees?: number | null;
 }
 
-/** 5m and 6h volume for one pool from its 5-minute candles (null if unavailable). */
-export async function fetchCandleWindows(http: HttpClient, flavor: Flavor, address: string, now: number): Promise<{ m5: number | null; h6: number | null }> {
-  const endS = Math.floor(now / 1000);
-  const json = await http.getJson(`${flavor.base}/pools/${address}/ohlcv?timeframe=5m&start_time=${endS - 6 * 3600 - 600}&end_time=${endS}`, {
+export interface MeteoraWindows {
+  /** The last COMPLETE 5-minute bucket [end − 5 min, end): it ended 0–5 min before the fetch. fees = LP fees collected in it (null if the API omitted them). */
+  m5: { volume: number; fees: number | null; start: number; end: number } | null;
+  /**
+   * [start, end] = [E − 6 h, fetch time]: Σ volume and Σ LP fees of the 72 complete buckets before E plus the
+   * in-progress bucket at E (current to the fetch). `buckets` = complete buckets found (missing ones of a dense series count as 0).
+   */
+  h6: { volume: number; fees: number | null; start: number; end: number; buckets: number } | null;
+}
+
+/**
+ * The interval to ask for. `boundary` (E) is the start of the current, in-progress
+ * 5-minute bucket; `start` is 6 h before it; `requestEnd` = E + 5 min makes the API
+ * include the in-progress bucket's cumulative figures (with end_time = E it reads 0).
+ */
+export function historyRange(nowMs: number): { start: number; boundary: number; requestEnd: number } {
+  const boundary = Math.floor(nowMs / 1000 / BUCKET_S) * BUCKET_S;
+  return { start: boundary - H6_BUCKETS * BUCKET_S, boundary, requestEnd: boundary + BUCKET_S };
+}
+
+/**
+ * 5m and 6h windows from history buckets. 5m = the last complete bucket [E − 5 min, E).
+ * 6h = the 72 complete buckets in [E − 6 h, E) plus the in-progress bucket at E, i.e.
+ * [E − 6 h, now]. Anything outside the interval or off the 5-minute grid is ignored.
+ * The newest complete bucket must be present (the API serves a dense series): when it
+ * is not, the history is lagging and no window is produced rather than a short one.
+ * An absent in-progress bucket counts as 0 (nothing traded yet in it).
+ */
+export function windowsFromHistory(buckets: readonly HistoryBucket[], nowMs: number): MeteoraWindows {
+  const { start, boundary } = historyRange(nowMs);
+  const byTs = new Map<number, HistoryBucket>();
+  let partial: HistoryBucket | null = null;
+  for (const b of buckets) {
+    if (!Number.isInteger(b.timestamp) || b.timestamp % BUCKET_S !== 0 || b.timestamp < start || b.timestamp > boundary) continue;
+    if (b.timestamp === boundary) partial = b;
+    else byTs.set(b.timestamp, b);
+  }
+  const last = byTs.get(boundary - BUCKET_S);
+  if (!last) return { m5: null, h6: null };
+  const vol = (b: HistoryBucket) => num(b.volume) ?? 0;
+  let volume = 0;
+  let fees: number | null = 0;
+  const add = (b: HistoryBucket) => {
+    volume += vol(b);
+    const f = num(b.fees);
+    if (f === null) fees = null;
+    else if (fees !== null) fees += f;
+  };
+  for (const b of byTs.values()) add(b);
+  if (partial) add(partial);
+  return {
+    m5: { volume: vol(last), fees: num(last.fees), start: boundary - BUCKET_S, end: boundary },
+    h6: { volume, fees, start, end: Math.floor(nowMs / 1000), buckets: byTs.size },
+  };
+}
+
+/** 5m and 6h volume + fees for one pool from Meteora's 5-minute history (no windows if unavailable). */
+export async function fetchHistoryWindows(http: HttpClient, flavor: Flavor, address: string, now: number): Promise<MeteoraWindows> {
+  const { start, requestEnd } = historyRange(now);
+  const json = await http.getJson(`${flavor.base}/pools/${address}/volume/history?timeframe=5m&start_time=${start}&end_time=${requestEnd}`, {
     provider: flavor.id,
     timeoutMs: 8_000,
     retries: 0,
     allowNotFound: true,
   });
-  const parsed = ohlcvSchema.safeParse(json);
+  const parsed = historySchema.safeParse(json);
   if (!parsed.success) return { m5: null, h6: null };
-  const w = windowsFromCandles(parsed.data.data, now);
-  return { m5: w.m5, h6: w.h6 };
+  return windowsFromHistory(parsed.data.data, now);
+}
+
+/** Put history windows (volume, fees, bounds) on a pool normalised without them. */
+export function applyMeteoraWindows(p: NormalizedPool, w: MeteoraWindows): void {
+  const m = p.market;
+  if (!m) return;
+  if (w.m5) {
+    if (m.volume['24h'] !== 0 && m.volume['1h'] !== 0) m.volume['5m'] = w.m5.volume;
+    if (w.m5.fees !== null) m.fees = { ...(m.fees ?? {}), '5m': { usd: m.volume['5m'] === 0 ? 0 : w.m5.fees, estimated: false } };
+    m.windows = { ...(m.windows ?? {}), '5m': { start: w.m5.start, end: w.m5.end, buckets: 1, partial: false } };
+  }
+  if (w.h6) {
+    if (m.volume['24h'] !== 0) m.volume['6h'] = w.h6.volume;
+    if (w.h6.fees !== null) m.fees = { ...(m.fees ?? {}), '6h': { usd: m.volume['6h'] === 0 ? 0 : w.h6.fees, estimated: false } };
+    m.windows = { ...(m.windows ?? {}), '6h': { start: w.h6.start, end: w.h6.end, buckets: w.h6.buckets, partial: true } };
+  }
+}
+
+/** One pool by address (null = Meteora no longer lists it). */
+export async function fetchMeteoraPool(http: HttpClient, flavor: Flavor, address: string, capturedAt: number): Promise<NormalizedPool | null> {
+  const json = await http.getJson(`${flavor.base}/pools/${address}`, { provider: flavor.id, allowNotFound: true, timeoutMs: 8_000, retries: 0 });
+  if (json === null) return null;
+  const p = poolSchema.safeParse(json);
+  if (!p.success) throw new Error(`${flavor.label}: unexpected pool response shape`);
+  return normalizeMeteoraPool(p.data, capturedAt, undefined, flavor);
 }
 
 /** Eligible pools of `assetMint` from one list call (all pools Meteora knows for the mint). */
@@ -211,6 +328,7 @@ function createSource(flavor: Flavor): PoolSource {
   return {
     id: flavor.id,
     label: flavor.label,
+    family: 'meteora',
     refreshPerTick: 40, // background persistence only; live values come from the live service
     refreshes: (pool) => pool.dexId === flavor.dexId,
     discoverEligiblePools: (assetMint, { http, now }) => listEligibleMeteoraPools(http, flavor, assetMint, now()),

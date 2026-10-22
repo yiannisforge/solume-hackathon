@@ -115,6 +115,7 @@ export function normalizeRaydiumPool(raw: unknown, capturedAt: number): Normaliz
 export const raydiumPoolSource: PoolSource = {
   id: RAYDIUM_POOLS_ID,
   label: 'Raydium public API (pools)',
+  family: 'raydium',
   refreshPerTick: 100, // 2 batch calls of 50 (Raydium reports 24h figures only)
 
   refreshes: (pool) => RAYDIUM_DEX_IDS.has(pool.dexId),

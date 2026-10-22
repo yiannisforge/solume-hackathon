@@ -6,9 +6,9 @@ import { useLiveExpiry } from '../hooks/useNow';
 import { changeClass, formatDate, formatPct, formatPrice, formatUsdCompact, timeAgo } from '../lib/format';
 import { isLiveAt } from '../lib/live';
 import { Address, Badge, ErrorBanner, Links, TokenIcon } from './common';
-import { BestLpCell } from './LpScore';
+import { BestLpCell, lpWindowText } from './LpScore';
 import { PoolHead, PoolRow } from './PoolRows';
-import { Sparkline } from './Sparkline';
+import { TrendBox } from './Sparkline';
 import { TransferFeeBadge, TransferFeeText } from './TransferFee';
 
 const STRENGTH_LABEL: Record<string, string> = {
@@ -21,26 +21,40 @@ const STRENGTH_LABEL: Record<string, string> = {
 /** Other pools refresh every 10 s while open (the live service refreshes an opened asset every ~15 s). */
 const POLL_MS = 10_000;
 
-type PoolSort = 'volume' | 'lp1h' | 'lp24h';
+type PoolSort = 'volume' | 'lp';
 
-/** Selected-timeframe volume (server order) or a fixed-window LP score, descending; unscored last. */
+/** Selected-timeframe volume (server order) or the selected-timeframe LP Score, descending; unscored last. */
 export function sortPoolsBy(pools: PoolView[], by: PoolSort, timeframe: Timeframe): PoolView[] {
   if (by === 'volume') return pools;
-  const score = (p: PoolView) => (by === 'lp1h' ? p.lp1h : p.lp24h)?.score ?? -1;
-  return [...pools].sort((a, b) => score(b) - score(a) || (b.volumes[timeframe] ?? -1) - (a.volumes[timeframe] ?? -1));
+  return [...pools].sort((a, b) => (b.lp?.score ?? -1) - (a.lp?.score ?? -1) || (b.volumes[timeframe] ?? -1) - (a.volumes[timeframe] ?? -1));
 }
 
-/** "1H LP 97" with the pool it comes from, so the headline score is never ambiguous. */
-function LpHead({ label, best, window, ready, transferFee }: { label: string; best: BestLpView | null; window: '1h' | '24h'; ready: boolean; transferFee: AssetListItem['transferFee'] }) {
+const hhmm = (unixS: number) => new Date(unixS * 1000).toISOString().slice(11, 16);
+
+/**
+ * "1H LP SCORE 97" with the pool it comes from, so the headline score is never ambiguous. At 5M the
+ * box also names the complete 5-minute interval the score measures, since that is not a rolling window.
+ */
+function LpHead({ best, timeframe, ready, transferFee }: { best: BestLpView | null; timeframe: Timeframe; ready: boolean; transferFee: AssetListItem['transferFee'] }) {
+  const tf = TIMEFRAME_LABEL_SHORT[timeframe];
+  const w = best?.lp.window ?? null;
   return (
-    <div className="lp-head">
-      <span className="lp-head-label">{label}</span>
+    <div
+      className="lp-head"
+      title={`${tf} LP Score: the asset's best Meteora pool for the selected timeframe, ranked against every scoreable Meteora pool. ${best ? lpWindowText(best.lp, timeframe) : ''}`.trim()}
+    >
+      <span className="lp-head-label">{tf} LP Score</span>
       <span className="lp-head-score">
-        <BestLpCell best={best} timeframe={window} ready={ready} transferFee={transferFee} />
+        <BestLpCell best={best} timeframe={timeframe} ready={ready} transferFee={transferFee} />
       </span>
       <span className="lp-head-src" title={best ? `${best.pair ?? ''} · ${best.dexName}` : undefined}>
         {best?.pair ?? ''}
       </span>
+      {w && !w.partial ? (
+        <span className="lp-head-win" title="The score measures this complete 5-minute interval (Meteora reports whole 5-minute buckets), not a rolling 5 minutes ending now">
+          {hhmm(w.start)}–{hhmm(w.end)} UTC
+        </span>
+      ) : null}
     </div>
   );
 }
@@ -67,15 +81,15 @@ function OtherPools({ a, timeframe, lpReady, onCount }: { a: AssetListItem; time
     sort,
     timeframe,
   );
+  const tf = TIMEFRAME_LABEL_SHORT[timeframe];
   return (
     <div className="other-pools">
       <div className="seg other-sort" role="group" aria-label="Sort other pools">
         <span className="seg-label">Sort</span>
         {(
           [
-            ['volume', `${TIMEFRAME_LABEL_SHORT[timeframe]} Volume`],
-            ['lp1h', '1H LP'],
-            ['lp24h', '24H LP'],
+            ['volume', `${tf} Volume`],
+            ['lp', `${tf} LP Score`],
           ] as const
         ).map(([k, label]) => (
           <button key={k} type="button" className={sort === k ? 'active' : ''} aria-pressed={sort === k} onClick={() => setSort(k)}>
@@ -84,16 +98,7 @@ function OtherPools({ a, timeframe, lpReady, onCount }: { a: AssetListItem; time
         ))}
       </div>
       {others.map((p) => (
-        <PoolRow
-          key={p.address}
-          pool={p}
-          timeframe={timeframe}
-          now={now}
-          lpReady={lpReady && data.lpReady}
-          transferFee={a.transferFee}
-          best1h={p.address === a.bestLp1h?.address}
-          best24h={p.address === a.bestLp24h?.address}
-        />
+        <PoolRow key={p.address} pool={p} timeframe={timeframe} now={now} lpReady={lpReady && data.lpReady} transferFee={a.transferFee} best={p.address === a.bestLp?.address} />
       ))}
     </div>
   );
@@ -150,9 +155,10 @@ interface CardProps {
 }
 
 /**
- * One token: identity, selected-timeframe market figures, fixed 1H / 24H LP scores,
- * its main Meteora pools, then compact token details. Memoised: re-renders only when
- * its data changes or one of its values reaches the 60 s live limit.
+ * One token: identity, selected-timeframe market figures and price trend, the
+ * selected-timeframe LP Score, its main Meteora pools, then compact token details.
+ * Memoised: re-renders only when its data changes or one of its values reaches the
+ * 60 s live limit — a refresh in flight never blanks a still-valid value.
  */
 export const AssetCard = memo(function AssetCard({ a, timeframe, lpReady, othersOpen, onToggleOthers }: CardProps) {
   const [verOpen, setVerOpen] = useState(false);
@@ -163,17 +169,11 @@ export const AssetCard = memo(function AssetCard({ a, timeframe, lpReady, others
   const now = useLiveExpiry([a.headlineAt, usdc?.liveAt, sol?.liveAt]);
   const tf = TIMEFRAME_LABEL_SHORT[timeframe];
   const live = isLiveAt(a.headlineAt, now);
+  const change = live ? changeClass(a.priceChange) : 'flat';
   const top = [usdc ? { pool: usdc, role: 'Top USDC' } : null, sol ? { pool: sol, role: 'Top SOL' } : null].filter((x): x is { pool: PoolView; role: string } => x !== null);
   const shown = new Set(top.map((t) => t.pool.address));
-  // Where the headline scores come from when it is not one of the visible pools.
-  const hidden = [
-    a.bestLp1h && !shown.has(a.bestLp1h.address) ? { w: '1H', b: a.bestLp1h } : null,
-    a.bestLp24h && !shown.has(a.bestLp24h.address) ? { w: '24H', b: a.bestLp24h } : null,
-  ].filter((x): x is { w: string; b: BestLpView } => x !== null);
-  const hiddenNote =
-    hidden.length === 2 && hidden[0]!.b.address === hidden[1]!.b.address
-      ? `Best 1H and 24H scores: ${hidden[0]!.b.pair ?? 'another pool'}, in other pools`
-      : hidden.map((h) => `Best ${h.w} score: ${h.b.pair ?? 'another pool'}, in other pools`).join(' · ');
+  // Where the headline score comes from when it is not one of the visible pools.
+  const hiddenNote = a.bestLp && !shown.has(a.bestLp.address) ? `Best ${tf} LP Score: ${a.bestLp.pair ?? 'another pool'}, in other pools` : null;
   const otherCount = a.meteora?.otherCount ?? 0;
 
   return (
@@ -206,11 +206,13 @@ export const AssetCard = memo(function AssetCard({ a, timeframe, lpReady, others
             <dd className="num">{live ? formatPrice(a.priceUsd) : '—'}</dd>
           </div>
           <div>
-            <dt>{tf} change</dt>
-            <dd className={`num ${live ? changeClass(a.priceChange) : ''}`}>{live ? formatPct(a.priceChange) : '—'}</dd>
+            <dt title={`Price change over the last ${tf} (Jupiter)`}>{tf} change</dt>
+            <dd className={`num ${change}`}>{live ? formatPct(a.priceChange) : '—'}</dd>
           </div>
           <div>
-            <dt title={`${tf} token volume across all Solana venues (Jupiter) — not Meteora pool volume`}>{tf} volume</dt>
+            <dt title={`${tf} token-level trading volume across every Solana venue Jupiter indexes — not Meteora pool volume (the pool rows show each pool's own volume)`}>
+              {tf} token volume
+            </dt>
             <dd className="num strong">{live ? formatUsdCompact(a.volume) : '—'}</dd>
           </div>
           <div>
@@ -221,11 +223,10 @@ export const AssetCard = memo(function AssetCard({ a, timeframe, lpReady, others
           </div>
         </dl>
         <div className="card-spark">
-          <Sparkline points={a.sparkline} width={96} height={26} />
+          <TrendBox points={a.sparkline} timeframeLabel={tf} {...(live ? { trend: change } : {})} />
         </div>
         <div className="card-lp">
-          <LpHead label="1H LP" best={a.bestLp1h} window="1h" ready={lpReady} transferFee={a.transferFee} />
-          <LpHead label="24H LP" best={a.bestLp24h} window="24h" ready={lpReady} transferFee={a.transferFee} />
+          <LpHead best={a.bestLp} timeframe={timeframe} ready={lpReady} transferFee={a.transferFee} />
         </div>
       </header>
 
@@ -243,8 +244,7 @@ export const AssetCard = memo(function AssetCard({ a, timeframe, lpReady, others
                   now={now}
                   lpReady={lpReady}
                   transferFee={a.transferFee}
-                  best1h={t.pool.address === a.bestLp1h?.address}
-                  best24h={t.pool.address === a.bestLp24h?.address}
+                  best={t.pool.address === a.bestLp?.address}
                 />
               ))}
             </>
@@ -295,7 +295,7 @@ export const AssetCard = memo(function AssetCard({ a, timeframe, lpReady, others
           <div>
             <dt>Links</dt>
             <dd>
-              <Links links={a.links} />
+              <Links links={a.links} subject="token" />
             </dd>
           </div>
         </dl>

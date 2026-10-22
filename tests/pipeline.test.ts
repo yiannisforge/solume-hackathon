@@ -331,7 +331,11 @@ describe('candidates API', () => {
     await ingestPools(ctx, [pool(addr('p-new'), { mint, symbol: 'ACMEx', name: 'Acme Corp xStock' }, { mint: USDC, symbol: 'USDC' }, 'raydium', market({ '1h': 3 }))], {
       via: 'reconciliation',
     });
-    const c = await api<CandidateListResponse>('/api/candidates');
+    // Owner-only: the public site has no candidates page or endpoint any more.
+    expect((await app.request('/api/candidates', {}, env)).status).toBe(404);
+    const res = await app.request('/api/candidates', { headers: { authorization: 'Bearer owner' } }, { ...env, ADMIN_TOKEN: 'owner' });
+    expect(res.status).toBe(200);
+    const c = (await res.json()) as CandidateListResponse;
     expect(c.items.map((x) => x.mint)).toContain(mint);
     expect(c.items.find((x) => x.mint === mint)).toMatchObject({ sourceDex: 'raydium', sourcePool: addr('p-new'), status: 'candidate' });
     const main = await api<AssetListResponse>('/api/assets?markets=all');

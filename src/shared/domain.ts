@@ -53,9 +53,10 @@ export type VerificationStatus = AssetStatus | 'candidate';
 export const CANDIDATE_STATUSES = ['candidate', 'review', 'rejected', 'promoted'] as const;
 export type CandidateStatus = (typeof CANDIDATE_STATUSES)[number];
 
-/** best_lp: older alias of lp_1h. */
-export const SORT_FIELDS = ['volume', 'price', 'change', 'liquidity', 'pools', 'symbol', 'name', 'first_seen', 'lp_1h', 'lp_24h', 'best_lp'] as const;
+/** lp = the selected timeframe's LP Score; lp_1h / lp_24h / best_lp are older aliases of it (kept for saved URLs). */
+export const SORT_FIELDS = ['volume', 'price', 'change', 'liquidity', 'pools', 'symbol', 'name', 'first_seen', 'lp', 'lp_1h', 'lp_24h', 'best_lp'] as const;
 export type AssetSortField = (typeof SORT_FIELDS)[number];
+export const LP_SORT_ALIASES: ReadonlySet<AssetSortField> = new Set<AssetSortField>(['lp', 'lp_1h', 'lp_24h', 'best_lp']);
 
 export type SortDirection = 'asc' | 'desc';
 

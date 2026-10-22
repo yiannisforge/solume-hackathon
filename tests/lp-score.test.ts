@@ -27,6 +27,7 @@ import {
   WSOL,
   addr,
   dexApis,
+  historyBuckets,
   liveCore,
   market,
   meteoraPoolJson,
@@ -152,6 +153,7 @@ const live = (o: Partial<LivePool> & { dexId: string }): LivePool => ({
   quoteMint: USDC,
   volume: { '5m': 500, '1h': 6_000, '6h': 30_000, '24h': 100_000 },
   fees: null,
+  windows: null,
   liquidityUsd: 50_000,
   basePriceUsd: 1,
   quotePriceUsd: 1,
@@ -285,6 +287,12 @@ async function seed(windows?: LiveDeps['windows'], transferFeeBps = 0, vars: Rec
     damm: {},
     raydium: [raydiumPoolJson({ id: RAY, mintA: TTWO, symA: 'TTWO', mintB: WSOL, symB: 'WSOL', feeRate: 0.0025, dayVolume: 60_000, tvl: 40_000 })],
     orca: [orcaPoolJson({ address: ORCA, mintA: TTWO, symA: 'TTWO', mintB: USDC, symB: 'USDC', feeRate: 3000, adaptive: false, volume24h: 13_800, fees24h: 41.4, tvl: 30_000 })],
+    // 5-minute history (volume / collected LP fees per bucket): TTWO/USDC $1,000 / $1; TTWO/SOL $50 / $0.05; SPCX $300 / $0.30.
+    history: {
+      [M_TTWO]: historyBuckets(Date.now(), { volume: 1_000, fees: 1 }),
+      [M_TTWO_SOL]: historyBuckets(Date.now(), { volume: 50, fees: 0.05 }),
+      [M_SPCX]: historyBuckets(Date.now(), { volume: 300, fees: 0.3 }),
+    },
   };
   const core = liveCore({ tokens, fetchFn: dexApis(script, calls), awaitBackground: true, ...(windows ? { windows } : {}) });
   core.setUniverse(await loadLiveUniverse(env.DB));
@@ -309,7 +317,7 @@ describe('LP score universe (API)', () => {
     expect(all.lpReady).toBe(true);
     const page2 = await api<AssetListResponse>('/api/assets?timeframe=24h&limit=1&offset=1');
     const filtered = await api<AssetListResponse>(`/api/assets?timeframe=24h&search=SPCX`);
-    const best = (r: AssetListResponse, mint: string) => r.items.find((a) => a.mint === mint)?.bestLp24h;
+    const best = (r: AssetListResponse, mint: string) => r.items.find((a) => a.mint === mint)?.bestLp;
     const spcx = best(all, SPCX)!;
     expect(spcx).toMatchObject({ address: M_SPCX, dexName: 'Meteora', pair: 'SPCX / USDC' });
     expect(best(filtered, SPCX)!.lp).toEqual(spcx.lp);
@@ -319,21 +327,21 @@ describe('LP score universe (API)', () => {
     // Expanded asset pool scores are the same numbers; the asset's LP SCORE is the max over its Meteora pools.
     const pools = await api<AssetPoolsResponse>(`/api/assets/${TTWO}/pools?timeframe=24h`);
     expect(pools.lpReady).toBe(true);
-    const ttwoPools = pools.pools.filter((p) => p.family === 'meteora' && p.lp24h);
+    const ttwoPools = pools.pools.filter((p) => p.family === 'meteora' && p.lp);
     expect(ttwoPools).toHaveLength(2);
-    const top = [...ttwoPools].sort((a, b) => b.lp24h!.score - a.lp24h!.score)[0]!;
-    expect(best(all, TTWO)).toMatchObject({ address: top.address, pair: top.pair, lp: top.lp24h });
+    const top = [...ttwoPools].sort((a, b) => b.lp!.score - a.lp!.score)[0]!;
+    expect(best(all, TTWO)).toMatchObject({ address: top.address, pair: top.pair, lp: top.lp });
     // The universe is the three scoreable Meteora pools only.
     expect(spcx.lp.universe).toBe(3);
 
     // The small, high-turnover SPCX pool outranks TTWO's: LP SCORE desc puts SPCX first.
-    const sorted = await api<AssetListResponse>('/api/assets?timeframe=24h&sort=lp_24h');
+    const sorted = await api<AssetListResponse>('/api/assets?timeframe=24h&sort=lp');
     expect(sorted.items.map((a) => a.mint)).toEqual([SPCX, TTWO]);
-    expect(sorted.items[0]!.bestLp24h!.lp.score).toBeGreaterThan(sorted.items[1]!.bestLp24h!.lp.score);
-    // lp_1h sorts by the 1H scores (whatever timeframe is selected); best_lp is its older alias.
-    for (const q of ['sort=lp_1h&timeframe=5m', 'sort=best_lp&timeframe=6h']) {
+    expect(sorted.items[0]!.bestLp!.lp.score).toBeGreaterThan(sorted.items[1]!.bestLp!.lp.score);
+    // sort=lp follows the selected timeframe; lp_1h / lp_24h / best_lp are older aliases of it (saved URLs keep working).
+    for (const q of ['sort=lp&timeframe=5m', 'sort=lp_1h&timeframe=1h', 'sort=best_lp&timeframe=6h', 'sort=lp_24h&timeframe=24h']) {
       const r = await api<AssetListResponse>(`/api/assets?${q}`);
-      const scores = r.items.map((a) => a.bestLp1h?.lp.score ?? -1);
+      const scores = r.items.map((a) => a.bestLp?.lp.score ?? -1);
       expect(scores).toEqual([...scores].sort((x, y) => y - x));
     }
   });
@@ -349,32 +357,61 @@ describe('LP score universe (API)', () => {
           }
         : null;
     const withRaydium = await (await seed(windows)).api<AssetPoolsResponse>(`/api/assets/${TTWO}/pools?timeframe=1h`);
-    for (const a of [RAY, ORCA]) {
-      expect(withRaydium.pools.find((p) => p.address === a)!.lp1h).toBeNull();
-      expect(withRaydium.pools.find((p) => p.address === a)!.lp24h).toBeNull();
-    }
+    for (const a of [RAY, ORCA]) expect(withRaydium.pools.find((p) => p.address === a)!.lp).toBeNull();
     await resetDb();
     const without = await (await seed()).api<AssetPoolsResponse>(`/api/assets/${TTWO}/pools?timeframe=1h`);
-    const score = (r: AssetPoolsResponse) => r.pools.find((p) => p.address === M_TTWO)!.lp1h;
+    const score = (r: AssetPoolsResponse) => r.pools.find((p) => p.address === M_TTWO)!.lp;
     expect(score(withRaydium)).not.toBeNull();
     expect(score(withRaydium)).toEqual(score(without));
   });
 
-  it('1H and 24H LP scores are fixed windows: identical whatever timeframe is selected (also 5M and 6H)', async () => {
-    const { api } = await seed();
+  it('the LP Score follows the selected timeframe at 5M, 1H, 6H and 24H: inputs, universe, best pool and source-pool label', async () => {
+    const { api, core } = await seed();
     const byTf: Record<string, AssetListResponse> = {};
-    for (const tf of ['5m', '1h', '6h', '24h']) byTf[tf] = await api<AssetListResponse>(`/api/assets?timeframe=${tf}`);
+    for (const tf of ['5m', '1h', '6h', '24h']) {
+      // Switching to 5M / 6H puts that window on screen: the history is fetched on the next refresh pass, then scored.
+      await api<AssetListResponse>(`/api/assets?timeframe=${tf}`);
+      await core.tick();
+      await new Promise((r) => setTimeout(r, 30));
+      byTf[tf] = await api<AssetListResponse>(`/api/assets?timeframe=${tf}`);
+    }
     const ttwo = (tf: string) => byTf[tf]!.items.find((a) => a.mint === TTWO)!;
     // 1H: TTWO/USDC ($9k on $90k) beats TTWO/SOL ($500 on $12k); 24H: TTWO/SOL ($80k on $12k) wins.
-    for (const tf of ['5m', '1h', '6h', '24h']) {
-      expect(ttwo(tf).bestLp1h).toMatchObject({ address: M_TTWO, lp: { volumeUsd: 9_000 } });
-      expect(ttwo(tf).bestLp24h).toMatchObject({ address: M_TTWO_SOL, lp: { volumeUsd: 80_000 } });
-      expect(ttwo(tf).bestLp1h!.lp).toEqual(ttwo('1h').bestLp1h!.lp);
+    expect(ttwo('1h').bestLp).toMatchObject({ address: M_TTWO, pair: 'TTWO / USDC', dexName: 'Meteora', lp: { volumeUsd: 9_000, lpFeesUsd: 9, feeSource: 'native' } });
+    expect(ttwo('24h').bestLp).toMatchObject({ address: M_TTWO_SOL, pair: 'TTWO / SOL', lp: { volumeUsd: 80_000, lpFeesUsd: 80 } });
+    // 5M and 6H come from the history buckets: TTWO/USDC $1,000 / $1 per bucket → 5M $1,000 / $1, 6H $72,000 / $72 (collected, not estimated).
+    expect(ttwo('5m').bestLp).toMatchObject({ address: M_TTWO, lp: { volumeUsd: 1_000, lpFeesUsd: 1, feeSource: 'native', estimated: false } });
+    expect(ttwo('6h').bestLp).toMatchObject({ address: M_TTWO, lp: { volumeUsd: 72_000, lpFeesUsd: 72, feeSource: 'native', estimated: false } });
+    expect(ttwo('5m').bestLp!.lp.universe).toBe(3); // every Meteora pool is scoreable at 5M (dynamic DLMM fees included)
+    // The score carries its inputs' window: 5M = the last COMPLETE 5-minute interval, 6H = rolling to the fetch (72 complete buckets + the in-progress one).
+    expect(ttwo('5m').bestLp!.lp.window).toMatchObject({ partial: false, buckets: 1 });
+    expect(ttwo('5m').bestLp!.lp.window!.end - ttwo('5m').bestLp!.lp.window!.start).toBe(300);
+    expect(ttwo('6h').bestLp!.lp.window).toMatchObject({ partial: true, buckets: 72 });
+    expect(ttwo('1h').bestLp!.lp.window).toBeNull();
+    expect(ttwo('6h').bestLp!.lp.universe).toBe(3);
+    // Different windows, different scores: the same asset is not scored identically across timeframes.
+    const scores = ['5m', '1h', '6h', '24h'].map((tf) => ttwo(tf).bestLp!.lp.score);
+    expect(new Set(scores).size).toBeGreaterThan(1);
+    // The card's pool rows carry the same selected-timeframe score, and the top pools follow that timeframe's volume.
+    for (const tf of ['5m', '1h', '6h', '24h'] as const) {
+      const pools = await api<AssetPoolsResponse>(`/api/assets/${TTWO}/pools?timeframe=${tf}`);
+      const bestPool = pools.pools.find((p) => p.address === ttwo(tf).bestLp!.address)!;
+      expect(bestPool.lp).toEqual(ttwo(tf).bestLp!.lp);
+      expect(Math.max(...pools.pools.filter((p) => p.lp).map((p) => p.lp!.score))).toBe(ttwo(tf).bestLp!.lp.score);
     }
-    // …while the selected timeframe still drives the visible pools: top pools by that timeframe's volume.
     expect(ttwo('1h').meteora).toMatchObject({ usdc: { address: M_TTWO }, sol: { address: M_TTWO_SOL }, otherCount: 0 });
     expect(ttwo('1h').meteora!.usdc!.volumes['1h']).toBe(9_000);
-    expect(ttwo('24h').meteora!.sol!.lp24h).toEqual(ttwo('24h').bestLp24h!.lp);
+  });
+
+  it('5M / 6H inputs come from the history endpoint with explicit bounds (72 complete buckets), reported as collected — never volume × rate', async () => {
+    const calls: string[] = [];
+    const { api } = await seed(undefined, 0, {}, calls);
+    const res = await api<AssetPoolsResponse>(`/api/assets/${TTWO}/pools?timeframe=6h`);
+    expect(calls.some((u) => u.includes('/volume/history?timeframe=5m&start_time='))).toBe(true);
+    for (const p of res.pools.filter((x) => x.family === 'meteora')) {
+      expect(p.windows?.['6h']).toMatchObject({ buckets: 72 });
+      expect(p.fees['6h']!.estimated).toBe(false);
+    }
   });
 
   it('LIVE_DEX_SCOPE=meteora: other DEXes are neither refreshed nor returned; Meteora pools and Top USDC / SOL unchanged', async () => {
@@ -394,14 +431,13 @@ describe('LP score universe (API)', () => {
     const p = plain.items.find((a) => a.mint === SPCX)!;
     const t = taxed.items.find((a) => a.mint === SPCX)!;
     expect(t.transferFee?.currentBps).toBe(100);
-    expect(t.bestLp24h!.lp).toEqual(p.bestLp24h!.lp);
-    expect(t.bestLp1h!.lp).toEqual(p.bestLp1h!.lp);
+    expect(t.bestLp!.lp).toEqual(p.bestLp!.lp);
     const pools = await (await seed(undefined, 100)).api<AssetPoolsResponse>(`/api/assets/${SPCX}/pools?timeframe=24h`);
     const html = renderToStaticMarkup(
       createElement('div', null, ...pools.pools.map((pool) => createElement(PoolRow, { key: pool.address, pool, timeframe: '24h', now: pools.generatedAt, transferFee: t.transferFee }))),
     );
     expect(html).toContain('title="⚠ 1.00% transfer fee.'); // ⚠ beside every score of the asset
-    expect(html).toContain(`>${t.bestLp24h!.lp.score}<`);
+    expect(html).toContain(`>${t.bestLp!.lp.score}<`);
     expect(renderToStaticMarkup(createElement(TransferFeeWarning, { fee: t.transferFee }))).toContain('⚠ 1.00% transfer fee');
   });
 
@@ -410,7 +446,7 @@ describe('LP score universe (API)', () => {
     const api = testApp(core);
     const res = await api<AssetListResponse>('/api/assets?timeframe=1h');
     expect(res.lpReady).toBe(false);
-    expect(res.items.every((a) => a.bestLp1h === null && a.bestLp24h === null)).toBe(true);
+    expect(res.items.every((a) => a.bestLp === null)).toBe(true);
   });
 });
 
@@ -428,6 +464,7 @@ const score = (o: Partial<LpScore> = {}): LpScore => ({
   percentiles: { feeYield: 95, turnover: 90, volume: 40 },
   universe: 312,
   thin: true,
+  window: null,
   ...o,
 });
 
@@ -474,8 +511,8 @@ describe('LP score UI', () => {
       warming: [],
       unverified: [],
       feeModel: null,
-      lp1h: score({ score: 91, thin: false }),
-      lp24h: score({ score: 77, thin: false }),
+      lp: score({ score: 91, thin: false }),
+      windows: null,
       priceUsd: 1,
       liquidityUsd: 10_000,
       poolCreatedAt: null,
@@ -484,16 +521,15 @@ describe('LP score UI', () => {
       links: [],
     } as unknown as PoolView;
     const line = renderToStaticMarkup(
-      createElement('div', null, createElement(PoolHead, { timeframe: '1h' }), createElement(PoolRow, { pool, timeframe: '1h', now: Date.now(), role: 'Top USDC', best1h: true })),
+      createElement('div', null, createElement(PoolHead, { timeframe: '1h' }), createElement(PoolRow, { pool, timeframe: '1h', now: Date.now(), role: 'Top USDC', best: true })),
     );
     expect(line).toContain('>Top USDC<');
-    expect(line).toContain('>BEST 1H<');
+    expect(line).toContain('>BEST<');
     expect(line).toMatch(/class="lp-score lp-t1 ">91</);
-    expect(line).toMatch(/class="lp-score lp-t2 ">77</);
     // LP yield and Vol/TVL follow the selected timeframe: 1H fees $68 / $10k, 1H volume $20k / $10k.
     expect(line).toContain('>0.68%<');
     expect(line).toContain('>2.0x<');
-    for (const h of ['1H LP', '24H LP', 'LP Yield', 'Vol/TVL']) expect(line).toContain(`>${h}<`);
+    for (const h of ['LP Score', 'LP Yield', 'Vol/TVL']) expect(line).toContain(`>${h}<`);
     const cell = renderToStaticMarkup(
       createElement(BestLpCell, { best: { address: 'x', dexName: 'Meteora', pair: 'TTWO/USDC', lp: score({ score: 92 }) }, timeframe: '1h', ready: true }),
     );
@@ -506,10 +542,10 @@ describe('LP score UI', () => {
     expect([96, 90, 89, 75, 74, 50, 49, 0].map(lpTier)).toEqual(['lp-t1', 'lp-t1', 'lp-t2', 'lp-t2', 'lp-t3', 'lp-t3', 'lp-t4', 'lp-t4']);
   });
 
-  it('PoolView carries 1H / 24H scores; a stale pool loses them in the browser', async () => {
+  it('PoolView carries the selected-timeframe score; a stale pool loses it in the browser', async () => {
     const { liveOnly } = await import('../src/frontend/lib/live');
-    const p = { liveAt: Date.now() - 61_000, lp1h: score(), lp24h: score(), volumes: {}, fees: {} } as unknown as PoolView;
-    expect(liveOnly(p, Date.now()).lp1h).toBeNull();
-    expect(liveOnly(p, Date.now()).lp24h).toBeNull();
+    const p = { liveAt: Date.now() - 61_000, lp: score(), volumes: {}, fees: {} } as unknown as PoolView;
+    expect(liveOnly(p, Date.now()).lp).toBeNull();
+    expect(liveOnly({ ...p, liveAt: Date.now() - 20_000 }, Date.now()).lp).toEqual(score());
   });
 });

@@ -4,10 +4,12 @@ import { describe, expect, it } from 'vitest';
 import type { AssetListItem, BestLpView, PoolView } from '../src/shared/api-types';
 import type { LpScore } from '../src/shared/lp-score';
 import { AssetCard } from '../src/frontend/components/AssetCard';
-import { TokenIcon, tokenInitials } from '../src/frontend/components/common';
+import { Links, SERVICE_ICONS, TokenIcon, tokenInitials } from '../src/frontend/components/common';
+import { Sparkline, TrendBox, seriesTrend } from '../src/frontend/components/Sparkline';
 import { TimeframeSelect } from '../src/frontend/components/TimeframeSelect';
 import { TransferFeeBadge } from '../src/frontend/components/TransferFee';
-import { liveLabel } from '../src/frontend/lib/live';
+import { changeClass, formatPct } from '../src/frontend/lib/format';
+import { liveLabel, windowLabel } from '../src/frontend/lib/live';
 
 const USDC = 'EPjFWdd5AufqSSqeM2qN1xzybapC8G4wEGGkZwyTDt1v';
 
@@ -23,6 +25,7 @@ const lp = (score: number, over: Partial<LpScore> = {}): LpScore => ({
   percentiles: { feeYield: 90, turnover: 80, volume: 70 },
   universe: 120,
   thin: false,
+  window: null,
   ...over,
 });
 
@@ -41,13 +44,13 @@ const pool = (address: string, pair: string, over: Partial<PoolView> = {}): Pool
     measured: true,
     liveAt: Date.now() - 4_000,
     volumes: { '5m': 900, '1h': 20_000, '6h': 70_000, '24h': 200_000 },
-    fees: { '5m': null, '1h': { usd: 40, estimated: false }, '6h': null, '24h': { usd: 400, estimated: false } },
+    fees: { '5m': { usd: 0.4, estimated: false }, '1h': { usd: 40, estimated: false }, '6h': { usd: 140, estimated: false }, '24h': { usd: 400, estimated: false } },
     onchain: [],
     warming: [],
     unverified: [],
     feeModel: { kind: 'dynamic', ratePct: 0.1 },
-    lp1h: lp(97),
-    lp24h: lp(88),
+    lp: lp(97),
+    windows: { '5m': { start: 1_792_674_000, end: 1_792_674_300, buckets: 1, partial: false }, '6h': { start: 1_792_652_700, end: 1_792_674_467, buckets: 72, partial: true } },
     priceUsd: 205,
     liquidityUsd: 50_000,
     poolCreatedAt: Date.now() - 90 * 86_400_000,
@@ -83,13 +86,17 @@ const asset = (overrides: Partial<AssetListItem> = {}): AssetListItem => ({
   poolCount: 2,
   dexes: [{ dexId: 'meteora', dexName: 'Meteora', poolCount: 1 }],
   split: null,
-  sparkline: [],
+  sparkline: [
+    [1, 100],
+    [2, 101],
+    [3, 102],
+  ],
   transferFee: { tokenProgram: 'token-2022', hasTransferFee: false, currentBps: 0, maxFee: null, pendingBps: null, pendingEpoch: null, mutable: false, extensions: [], checkedAt: Date.now() },
-  bestLp1h: best('P-USDC', 'TTWO / USDC', 97),
-  bestLp24h: best('P-OTHER', 'TTWO / SOL', 91, true),
-  meteora: { usdc: pool('P-USDC', 'TTWO / USDC'), sol: pool('P-SOL', 'TTWO / SOL', { quoteKind: 'SOL', lp1h: lp(60), lp24h: lp(70) }), otherCount: 4 },
+  bestLp: best('P-USDC', 'TTWO / USDC', 97),
+  meteora: { usdc: pool('P-USDC', 'TTWO / USDC'), sol: pool('P-SOL', 'TTWO / SOL', { quoteKind: 'SOL', lp: lp(60) }), otherCount: 4 },
   links: [
     { label: 'Solscan', url: 'https://solscan.io/token/TTWofwAge91oFhZs7kpQdyrVRkmevgM88xijGvQFbKo' },
+    { label: 'Solana Explorer', url: 'https://explorer.solana.com/address/TTWofwAge91oFhZs7kpQdyrVRkmevgM88xijGvQFbKo' },
     { label: 'GMGN', url: 'https://gmgn.ai/sol/token/TTWofwAge91oFhZs7kpQdyrVRkmevgM88xijGvQFbKo' },
   ],
   isNew: false,
@@ -101,7 +108,7 @@ const card = (tf: '5m' | '1h' | '6h' | '24h', a: AssetListItem) =>
   renderToStaticMarkup(createElement(AssetCard, { a, timeframe: tf, lpReady: true, othersOpen: false, onToggleOthers: () => undefined }));
 
 describe('Markets UI (cards)', () => {
-  it('10. the global timeframe control offers 5M/1H/6H/24H; the card shows that timeframe’s change and volume', () => {
+  it('10. the global timeframe control offers 5M/1H/6H/24H; the card shows that timeframe’s change and TOKEN volume', () => {
     const select = renderToStaticMarkup(createElement(TimeframeSelect, { value: '1h', onChange: () => undefined }));
     expect(select).toContain('role="group" aria-label="Timeframe"');
     expect([...select.matchAll(/<button[^>]*>([^<]+)<\/button>/g)].map((m) => m[1])).toEqual(['5M', '1H', '6H', '24H']);
@@ -111,49 +118,146 @@ describe('Markets UI (cards)', () => {
     expect(m5).toContain('$51.0k');
     expect(m5).toContain('-0.01%');
     expect(m5).toContain('>5M change<');
-    expect(m5).toContain('>5M volume<');
+    expect(m5).toMatch(/>\s*5M token volume\s*</); // explicit: Jupiter token-level volume, not Meteora pool volume
+    expect(m5).not.toMatch(/>5M volume</);
     const d24 = card('24h', asset({ volume: 14_250_000, priceChange: 1.2 }));
     expect(d24).toContain('$14.3m');
     expect(d24).toContain('+1.20%');
-    // Visible pools follow the timeframe too (pool volume 900 at 5m, 200k at 24h).
+    expect(d24).toMatch(/>\s*24H token volume\s*</);
+    // Visible pools follow the timeframe too (pool volume 900 at 5m, 200k at 24h); the pool column stays "Volume".
     expect(m5).toContain('>$900<');
     expect(d24).toContain('>$200k<');
+    expect(d24).toContain('>Volume<');
     expect(d24).not.toMatch(/Meteora share|Top DEX|gecko/i);
   });
 
-  it('1H and 24H LP scores are shown whatever the timeframe (also 5M and 6H), with their source pool', () => {
+  it('one LP SCORE for the selected timeframe, labelled with it and with its source pool', () => {
     for (const tf of ['5m', '1h', '6h', '24h'] as const) {
       const html = card(tf, asset());
-      expect(html).toContain('>1H LP<');
-      expect(html).toContain('>24H LP<');
+      expect(html).toContain(`>${tf.toUpperCase()} LP Score<`);
+      expect(html).not.toMatch(/>1H LP<|>24H LP</);
       expect(html).toMatch(/class="lp-score lp-t1 ">97</);
-      expect(html).toContain('≈ 91'); // estimated 24H best keeps ≈
       expect(html).toContain('title="TTWO / USDC · Meteora');
     }
-    const none = card('1h', asset({ bestLp1h: null, bestLp24h: null }));
-    expect((none.match(/class="lp-head-score"><span class="muted"[^>]*>—</g) ?? []).length).toBe(2);
+    expect(card('1h', asset({ bestLp: best('P-OTHER', 'TTWO / SOL', 91, true) }))).toContain('≈ 91'); // estimated keeps ≈
+    const none = card('1h', asset({ bestLp: null }));
+    expect((none.match(/class="lp-head-score"><span class="muted"[^>]*>—</g) ?? []).length).toBe(1);
   });
 
-  it('Top USDC / Top SOL rows, BEST tags, and a note when the best-scoring pool is in other pools', () => {
+  it('Top USDC / Top SOL rows, a BEST tag on the scoring pool, and a note when that pool is among the other pools', () => {
     const html = card('1h', asset());
     expect(html).toContain('>Top USDC<');
     expect(html).toContain('>Top SOL<');
-    expect(html).toContain('>BEST 1H<'); // the USDC pool holds the best 1H score
-    expect(html).not.toContain('>BEST 24H<'); // the best 24H pool is not visible…
-    expect(html).toContain('Best 24H score: TTWO / SOL, in other pools'); // …so the card says where it is
+    expect((html.match(/>BEST</g) ?? []).length).toBe(1); // the USDC pool holds the 1H score
+    expect(html).not.toContain('in other pools');
     expect(html).toContain('View other pools (4)');
-    for (const h of ['Pool', 'Volume', 'Fees', 'Liquidity', '1H LP', '24H LP', 'LP Yield', 'Vol/TVL', 'Pool info', 'Updated', 'Links']) expect(html).toContain(`>${h}<`);
-    expect(html).toContain('Meteora ↗');
-    expect(html).toContain('>DEX Screener<');
-    // One pool holding both best scores gets one combined tag (and no note).
-    const both = card('1h', asset({ bestLp24h: best('P-USDC', 'TTWO / USDC', 91) }));
-    expect(both).toContain('>BEST 1H · 24H<');
-    expect(both).not.toContain('in other pools');
+    for (const h of ['Pool', 'Volume', 'Fees', 'Liquidity', 'LP Score', 'LP Yield', 'Vol/TVL', 'Pool info', 'Updated', 'Links']) expect(html).toContain(`>${h}<`);
+    // The best-scoring pool is not visible: the card says where it is, for the selected timeframe.
+    const hidden = card('6h', asset({ bestLp: best('P-OTHER', 'TTWO / SOL', 91) }));
+    expect(hidden).not.toContain('>BEST<');
+    expect(hidden).toContain('Best 6H LP Score: TTWO / SOL, in other pools');
     // Only one pool: only that row.
     const one = card('1h', asset({ meteora: { usdc: pool('P-USDC', 'TTWO / USDC'), sol: null, otherCount: 0 } }));
     expect(one).toContain('>Top USDC<');
     expect(one).not.toContain('>Top SOL<');
     expect(one).not.toContain('View other pools');
+  });
+
+  it('5M / 6H fees and volume name the exact Meteora interval they cover; 5M is explicitly the last COMPLETE interval, never a rolling one', () => {
+    const h6 = card('6h', asset());
+    expect(h6).toContain('6H LP fees collected on Meteora between 07:05 and 13:07 UTC (rolling: 72 complete five-minute buckets plus the in-progress one, current to the fetch)');
+    expect(h6).toContain('6H volume traded on Meteora between 07:05 and 13:07 UTC (rolling:');
+    expect(h6).not.toContain('lp-head-win'); // 6H is current to the fetch: no interval note on the score box
+    const m5 = card('5m', asset({ bestLp: best('P-USDC', 'TTWO / USDC', 97), meteora: { usdc: pool('P-USDC', 'TTWO / USDC', { lp: lp(97, { window: { start: 1_792_674_000, end: 1_792_674_300, buckets: 1, partial: false } }) }), sol: null, otherCount: 0 } }));
+    expect(m5).toContain('5M LP fees collected on Meteora in the last complete 5-minute interval 13:00–13:05 UTC (ended ');
+    expect(m5).toContain('Meteora reports whole 5-minute buckets, so this is not a rolling window ending now');
+    expect(m5).toContain('Pool volume in the last complete 5-minute interval');
+    // The pool row's LP Score tooltip inherits the window semantics of its inputs.
+    expect(m5).toContain('Window: the last complete 5-minute interval 13:00–13:05 UTC (ended before the fetch; not a rolling 5 minutes ending now)');
+    // The card's score box names the interval at 5M…
+    const m5best = card('5m', asset({ bestLp: { address: 'P-USDC', dexName: 'Meteora', pair: 'TTWO / USDC', lp: lp(97, { window: { start: 1_792_674_000, end: 1_792_674_300, buckets: 1, partial: false } }) } }));
+    expect(m5best).toContain('class="lp-head-win"');
+    expect(m5best).toContain('>13:00–13:05 UTC<');
+    // …and a rolling window (6H / 1H / 24H) says so instead.
+    expect(card('1h', asset())).toContain('1H LP fees reported by the DEX (rolling 1H to the fetch');
+    expect(card('1h', asset())).toContain('Window: rolling 1H to the fetch');
+    expect(card('6h', asset({ meteora: { usdc: pool('P-USDC', 'TTWO / USDC', { lp: lp(80, { window: { start: 1_792_652_700, end: 1_792_674_467, buckets: 72, partial: true } }) }), sol: null, otherCount: 0 } }))).toContain(
+      'Window: 07:05–13:07 UTC, rolling to the fetch (72 complete five-minute buckets plus the in-progress one)',
+    );
+    // "Updated" is data freshness, not the measurement window.
+    expect(m5).toContain('Data freshness: these values were fetched');
+  });
+
+  it('external links are self-hosted service logos with the exact destination, a tooltip and an accessible name', () => {
+    const html = card('1h', asset());
+    expect(html).toContain('href="https://app.meteora.ag/dlmm/P-USDC"');
+    expect(html).toContain('src="/icons/meteora.svg"');
+    expect(html).toContain('aria-label="Open this pool on Meteora"');
+    expect(html).toContain('src="/icons/dexscreener.png"');
+    expect(html).toContain('title="Pool on DEX Screener"');
+    expect(html).toContain('src="/icons/solscan.png"');
+    expect(html).toContain('title="Pool account on Solscan"');
+    expect(html).toContain('src="/icons/gmgn.svg"');
+    expect(html).toContain('title="Token chart on GMGN"');
+    expect(html).toContain('src="/icons/solana-explorer.svg"');
+    expect(html).toContain('title="Token on Solana Explorer"');
+    expect(html).toContain('title="Token on Solscan"');
+    expect(html).not.toMatch(/>DEX Screener<|>Solscan<|>GMGN<|>Meteora ↗</); // no repeated text links
+    expect(html).toMatch(/<a class="svc-link native-link [^"]*" href="https:\/\/app\.meteora\.ag/);
+    expect(html.match(/rel="noopener noreferrer"/g)!.length).toBeGreaterThanOrEqual(11);
+    for (const src of Object.values(SERVICE_ICONS)) expect(src).toMatch(/^\/icons\//); // never hot-linked
+    // A service without a logo keeps a text link.
+    expect(renderToStaticMarkup(createElement(Links, { links: [{ label: 'Raydium', url: 'https://raydium.io/x', native: true }] }))).toContain('>Raydium</a>');
+  });
+
+  it('8. change colour follows the DISPLAYED value: green up, red down, amber for anything that reads 0.00%', () => {
+    expect(formatPct(0.001)).toBe('0.00%');
+    expect(formatPct(-0.004)).toBe('0.00%'); // never "-0.00%"
+    expect(formatPct(0.006)).toBe('+0.01%');
+    expect(formatPct(-0.35)).toBe('-0.35%');
+    expect(formatPct(0)).toBe('0.00%');
+    expect(changeClass(0.001)).toBe('flat');
+    expect(changeClass(-0.004)).toBe('flat');
+    expect(changeClass(0)).toBe('flat');
+    expect(changeClass(0.006)).toBe('up');
+    expect(changeClass(-0.35)).toBe('down');
+    expect(changeClass(null)).toBe('flat');
+    expect(card('1h', asset({ priceChange: 0.72 }))).toContain('class="num up">+0.72%<');
+    expect(card('1h', asset({ priceChange: -0.72 }))).toContain('class="num down">-0.72%<');
+    expect(card('1h', asset({ priceChange: 0.003 }))).toContain('class="num flat">0.00%<');
+    expect(card('1h', asset({ priceChange: -0.003 }))).toContain('class="num flat">0.00%<');
+  });
+
+  it('9. the price trend sits in a labelled chart box, tied to the timeframe and coloured by its movement', () => {
+    const up = card('1h', asset({ priceChange: 0.72 }));
+    expect(up).toMatch(/class="trend-box trend-up"/);
+    expect(up).toMatch(/Price trend <span class="trend-tf">1H<\/span>/);
+    expect(card('6h', asset({ priceChange: -2 }))).toMatch(/class="trend-box trend-down"[^>]*>.*trend-tf">6H</);
+    expect(card('24h', asset({ priceChange: 0.001 }))).toMatch(/class="trend-box trend-flat"/);
+    // Without a live change the box follows the series itself, by the same rounding rule.
+    expect(
+      seriesTrend([
+        [1, 100],
+        [2, 100.0001],
+      ]),
+    ).toBe('flat');
+    expect(
+      seriesTrend([
+        [1, 100],
+        [2, 99],
+      ]),
+    ).toBe('down');
+    expect(renderToStaticMarkup(createElement(TrendBox, { points: [], timeframeLabel: '1H' }))).toContain('Collecting price history');
+    expect(
+      renderToStaticMarkup(
+        createElement(Sparkline, {
+          points: [
+            [1, 1],
+            [2, 2],
+          ],
+        }),
+      ),
+    ).toContain('class="spark up"');
   });
 
   it('token details and a collapsed verification toggle', () => {
@@ -175,20 +279,26 @@ describe('Markets UI (cards)', () => {
     expect(renderToStaticMarkup(createElement(TokenIcon, { url: 'javascript:alert(1)', symbol: 'X' }))).toContain('fallback');
   });
 
-  it('15. a headline or pool value older than 60 s is never shown as current', () => {
+  it('15. a headline or pool value older than 60 s is never shown as current; a still-fresh one is', () => {
     const old = Date.now() - 61_000;
     const html = card('1h', asset({ headlineAt: old, meteora: { usdc: pool('P-USDC', 'TTWO / USDC', { liveAt: old }), sol: null, otherCount: 0 } }));
     expect(html).not.toContain('$205');
     expect(html).not.toContain('$1.45m');
     expect(html).not.toContain('>$20.0k<'); // the pool's 1H volume
+    const fresh = card('1h', asset({ headlineAt: Date.now() - 59_000, meteora: { usdc: pool('P-USDC', 'TTWO / USDC', { liveAt: Date.now() - 59_000 }), sol: null, otherCount: 0 } }));
+    expect(fresh).toContain('$205');
+    expect(fresh).toContain('>$20.0k<');
   });
 
-  it('header indicator: "Live · 23s" only while every visible part is ≤ 60 s; otherwise "Refreshing…"', () => {
+  it('header indicator: "Live · 23s" only while every visible part is ≤ 60 s; otherwise "Updating…" (values stay on screen)', () => {
     const now = 1_000_000_000;
     expect(liveLabel([{ oldestAt: now - 23_000, refreshing: false }, { oldestAt: now - 5_000, refreshing: false }], now)).toEqual({ live: true, label: 'Live · 23s' });
-    expect(liveLabel([{ oldestAt: now - 61_000, refreshing: false }], now).label).toBe('Refreshing…');
-    expect(liveLabel([{ oldestAt: now - 5_000, refreshing: true }], now).label).toBe('Refreshing…');
-    expect(liveLabel([{ oldestAt: null, refreshing: false }], now).label).toBe('Refreshing…');
+    expect(liveLabel([{ oldestAt: now - 61_000, refreshing: false }], now).label).toBe('Updating…');
+    expect(liveLabel([{ oldestAt: now - 5_000, refreshing: true }], now).label).toBe('Updating…');
+    expect(liveLabel([{ oldestAt: null, refreshing: false }], now).label).toBe('Updating…');
+    // Fetch freshness vs measurement window: at 5M the indicator also names the complete interval the pools measure.
+    expect(windowLabel([{ oldestAt: now - 5_000, refreshing: false, window: { label: '5M pools measure', start: 1_792_674_000, end: 1_792_674_300 } }])).toBe('5M pools measure 13:00–13:05 UTC');
+    expect(windowLabel([{ oldestAt: now - 5_000, refreshing: false }])).toBeNull();
   });
 
   it('transfer-fee cell: plain 0%, prominent non-zero fee, and "0% · mutable"', () => {

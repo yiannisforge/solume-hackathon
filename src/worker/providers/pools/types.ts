@@ -25,6 +25,8 @@ export interface KnownPool {
 export interface PoolSource {
   readonly id: string;
   readonly label: string;
+  /** DEX family served ("meteora", "raydium", "orca"): LIVE_DEX_SCOPE=meteora keeps only Meteora sources scheduled. */
+  readonly family: string;
   /** Pools refreshed per market tick (batch endpoints make this cheap; per-pool endpoints keep it low). */
   readonly refreshPerTick: number;
   /** Pools of this DEX pairing `assetMint` with canonical USDC or WSOL. */

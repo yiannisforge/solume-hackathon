@@ -19,15 +19,22 @@ export function formatPrice(v: number | null | undefined): string {
   return `$${v.toPrecision(3)}`;
 }
 
+/** "+1.20%", "-0.35%", "0.00%" — a change that rounds to zero is shown without a sign (never "-0.00%"). */
 export function formatPct(v: number | null | undefined): string {
   if (v === null || v === undefined || !Number.isFinite(v)) return '—';
   const s = Math.abs(v) >= 100 ? v.toFixed(0) : v.toFixed(2);
+  if (/^-?0(\.0+)?$/.test(s)) return `${s.replace('-', '')}%`;
   return `${v > 0 ? '+' : ''}${s}%`;
 }
 
-export function changeClass(v: number | null | undefined): string {
-  if (v === null || v === undefined || !Number.isFinite(v) || Math.abs(v) < 0.005) return 'flat';
-  return v > 0 ? 'up' : 'down';
+/**
+ * Colour of a change by its DISPLAYED value: green when it reads positive, red when it
+ * reads negative, amber when it reads 0.00% (so "+0.00%" is never green nor "-0.00%" red).
+ */
+export function changeClass(v: number | null | undefined): 'up' | 'down' | 'flat' {
+  const s = formatPct(v);
+  if (s === '—' || /^0(\.0+)?%$/.test(s)) return 'flat';
+  return s.startsWith('-') ? 'down' : 'up';
 }
 
 export function timeAgo(ts: number | null | undefined, now = Date.now()): string {

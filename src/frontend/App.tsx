@@ -1,66 +1,50 @@
 import type { MouseEvent, ReactNode } from 'react';
-import type { StatusResponse } from '../shared/api-types';
-import { useApi } from './hooks/useApi';
 import { navigate, usePathname } from './hooks/useRouter';
 import { useNow } from './hooks/useNow';
-import { liveLabel, useLiveParts } from './lib/live';
+import { liveLabel, useLiveParts, windowLabel } from './lib/live';
 import { AboutPage } from './pages/AboutPage';
-import { CandidatesPage } from './pages/CandidatesPage';
 import { MarketsPage } from './pages/MarketsPage';
-import { StatusPage } from './pages/StatusPage';
+import { NotFoundPage } from './pages/NotFoundPage';
+import { SupportPage } from './pages/SupportPage';
 
 const NAV = [
   { path: '/', label: 'Markets' },
   { path: '/about', label: 'About' },
 ];
 
-/** Secondary routes (footer links), kept out of the main navigation. */
-const KNOWN_PATHS = new Set([...NAV.map((n) => n.path), '/status', '/candidates']);
-
-function NavLink({ to, children, active }: { to: string; children: ReactNode; active: boolean }) {
+function NavLink({ to, children, active, className }: { to: string; children: ReactNode; active: boolean; className?: string }) {
   const onClick = (e: MouseEvent<HTMLAnchorElement>) => {
     if (e.metaKey || e.ctrlKey || e.shiftKey || e.button !== 0) return;
     e.preventDefault();
     navigate(to);
   };
   return (
-    <a href={to} onClick={onClick} className={active ? 'active' : ''} aria-current={active ? 'page' : undefined}>
+    <a href={to} onClick={onClick} className={`${active ? 'active' : ''} ${className ?? ''}`.trim() || undefined} aria-current={active ? 'page' : undefined}>
       {children}
     </a>
   );
 }
 
 /**
- * Header indicator. On Markets it reflects the oldest current value used by the
- * visible view (table + expanded asset): "Live · 23s" while every one is ≤ 60 s
- * old, otherwise "Refreshing…". Elsewhere it reflects the live headline data
- * of the assets with markets (from /api/status).
+ * Header indicator (Markets only). It reflects the oldest current value used by the
+ * visible view: "Live · 23s" while every one is ≤ 60 s old, "Updating…" while some
+ * value is waiting for its replacement (still-fresh values stay on screen meanwhile).
  */
 function StatusPill() {
   const parts = useLiveParts();
-  const onMarkets = parts.length > 0;
-  const { data, error } = useApi<StatusResponse>(onMarkets ? null : '/api/status', {}, 30_000);
   const now = useNow(1_000);
-  const state = onMarkets
-    ? liveLabel(parts, now)
-    : error
-      ? { live: false, label: 'API unavailable' }
-      : !data
-        ? { live: false, label: 'Connecting…' }
-        : liveLabel([{ oldestAt: data.live.headlineAsOf, refreshing: false }], now);
+  if (parts.length === 0) return null;
+  const state = liveLabel(parts, now);
+  const win = windowLabel(parts);
   return (
-    <a
-      href="/status"
+    <span
       className={`status-pill ${state.live ? 'is-live' : 'is-refreshing'}`}
-      onClick={(e) => {
-        e.preventDefault();
-        navigate('/status');
-      }}
-      title="Live = every current value on screen was refreshed within the last 60 seconds. Click for data sources."
+      title={`Live · Xs = data freshness: every current value on screen was fetched within the last 60 seconds (X = the oldest). Updating = a replacement is on its way and still-fresh values stay visible.${win ? ` ${win}: the Meteora pool figures at 5M measure the last complete 5-minute interval, which ended before the fetch — not a rolling 5 minutes ending now.` : ''}`}
     >
       <span className="dot" />
       {state.label}
-    </a>
+      {win ? <span className="pill-window"> · {win}</span> : null}
+    </span>
   );
 }
 
@@ -68,17 +52,17 @@ export function App() {
   const path = usePathname();
   let page: ReactNode;
   switch (path) {
-    case '/candidates':
-      page = <CandidatesPage />;
+    case '/':
+      page = <MarketsPage />;
       break;
     case '/about':
       page = <AboutPage />;
       break;
-    case '/status':
-      page = <StatusPage />;
+    case '/support':
+      page = <SupportPage />;
       break;
     default:
-      page = <MarketsPage />;
+      page = <NotFoundPage />;
   }
   return (
     <div className="app">
@@ -101,10 +85,16 @@ export function App() {
         </div>
         <nav className="nav" aria-label="Main">
           {NAV.map((n) => (
-            <NavLink key={n.path} to={n.path} active={n.path === path || (n.path === '/' && !KNOWN_PATHS.has(path))}>
+            <NavLink key={n.path} to={n.path} active={n.path === path}>
               {n.label}
             </NavLink>
           ))}
+          <NavLink to="/support" active={path === '/support'} className="nav-support">
+            <span className="heart" aria-hidden="true">
+              ♥
+            </span>{' '}
+            Buy me a coffee
+          </NavLink>
         </nav>
         <StatusPill />
       </header>
@@ -113,23 +103,23 @@ export function App() {
         <span>Read-only market discovery · not investment advice</span>
         <span className="sep">·</span>
         <a
-          href="/status"
+          href="/about"
           onClick={(e) => {
             e.preventDefault();
-            navigate('/status');
+            navigate('/about');
           }}
         >
-          Data sources &amp; status
+          About
         </a>
         <span className="sep">·</span>
         <a
-          href="/candidates"
+          href="/support"
           onClick={(e) => {
             e.preventDefault();
-            navigate('/candidates');
+            navigate('/support');
           }}
         >
-          Candidates
+          Support Solume
         </a>
       </footer>
     </div>

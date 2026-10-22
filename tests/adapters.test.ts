@@ -13,7 +13,7 @@ import backpackAssets from './fixtures/backpack-assets.json';
 import meteoraPool from './fixtures/meteora-dlmm-pool.json';
 import ondoCsv from './fixtures/ondo-tokens.csv?raw';
 import ondoMarkdown from './fixtures/ondo-addresses.md?raw';
-import meteoraOhlcv from './fixtures/meteora-ohlcv-5m.json';
+import meteoraHistory from './fixtures/meteora-history-5m.json';
 import raydiumPools from './fixtures/raydium-pools-mint.json';
 import { fetchFrom } from './helpers';
 
@@ -134,16 +134,38 @@ describe('Meteora DLMM enrichment (req 16)', () => {
 });
 
 describe('free pool sources (Meteora Data API, Raydium API)', () => {
-  it('derives 5m / 1h / 6h Meteora pool volume from real 5-minute candles', async () => {
-    const { windowsFromCandles } = await import('../src/worker/providers/pools/meteora-pools');
-    const candles = (meteoraOhlcv as { data: { timestamp: number; volume: number }[] }).data;
-    const end = (meteoraOhlcv as { end_time: number }).end_time * 1000;
-    const w = windowsFromCandles(candles, end);
-    const last = candles.find((c) => c.timestamp === Math.floor(end / 1000 / 300) * 300 - 300)!;
-    expect(w.m5).toBe(last.volume);
-    const hourSum = candles.filter((c) => c.timestamp >= end / 1000 - 3600).reduce((s, c) => s + c.volume, 0);
-    expect(w.h1).toBeCloseTo(hourSum, 6);
-    expect(w.h6).toBeGreaterThanOrEqual(w.h1);
+  it('5m and 6h Meteora volume AND collected LP fees from the real 5-minute history (same 72 complete buckets, explicit bounds)', async () => {
+    const { windowsFromHistory, historyRange, H6_BUCKETS } = await import('../src/worker/providers/pools/meteora-pools');
+    const fx = meteoraHistory as { start_time: number; end_time: number; data: { timestamp: number; volume: number; fees: number; protocol_fees: number }[] };
+    // The fixture was fetched with end_time = E (a bucket boundary): 72 complete buckets plus the partial one at E.
+    const nowMs = (fx.end_time + 47) * 1000;
+    expect(historyRange(nowMs)).toEqual({ start: fx.end_time - H6_BUCKETS * 300, boundary: fx.end_time, requestEnd: fx.end_time + 300 });
+    const w = windowsFromHistory(fx.data, nowMs);
+    const complete = fx.data.filter((b) => b.timestamp < fx.end_time);
+    expect(complete).toHaveLength(72);
+    // 6h = the 72 complete buckets plus the in-progress bucket at E (0 in this fixture, which was fetched with end_time = E): [E − 6 h, fetch time].
+    expect(w.h6).toMatchObject({ start: fx.end_time - 21_600, end: fx.end_time + 47, buckets: 72 });
+    expect(w.h6!.volume).toBeCloseTo(complete.reduce((s, b) => s + b.volume, 0), 6);
+    expect(w.h6!.fees!).toBeCloseTo(complete.reduce((s, b) => s + b.fees, 0), 6);
+    // The partial bucket at E exists in the response but is never counted; protocol fees are not LP fees and are not added.
+    expect(fx.data.find((b) => b.timestamp === fx.end_time)).toBeDefined();
+    expect(w.h6!.fees!).toBeLessThan(complete.reduce((s, b) => s + b.fees + b.protocol_fees, 0));
+    const last = complete[complete.length - 1]!;
+    expect(w.m5).toEqual({ volume: last.volume, fees: last.fees, start: fx.end_time - 300, end: fx.end_time });
+    // Without the newest complete bucket (history lagging) nothing is produced rather than a short window.
+    expect(windowsFromHistory(fx.data.filter((b) => b.timestamp !== fx.end_time - 300), nowMs)).toEqual({ m5: null, h6: null });
+    // The in-progress bucket (cumulative to the fetch) is added to 6h but never to 5m, which stays the last complete interval.
+    const withPartial = fx.data.map((b) => (b.timestamp === fx.end_time ? { ...b, volume: 1_234.5, fees: 0.4321 } : b));
+    const wp = windowsFromHistory(withPartial, nowMs);
+    expect(wp.h6!.volume).toBeCloseTo(w.h6!.volume + 1_234.5, 6);
+    expect(wp.h6!.fees!).toBeCloseTo(w.h6!.fees! + 0.4321, 6);
+    expect(wp.m5).toEqual(w.m5);
+    expect(wp.h6!.end - wp.h6!.start).toBe(21_600 + 47);
+    // Off-grid or out-of-range buckets are ignored; a null fee anywhere in the window makes the fee sum unavailable, never partial.
+    const noisy = [...fx.data, { ...last, timestamp: last.timestamp + 17 }, { ...last, timestamp: fx.end_time + 300 }];
+    expect(windowsFromHistory(noisy, nowMs).h6!.volume).toBeCloseTo(w.h6!.volume, 6);
+    const nullFee = fx.data.map((b) => (b.timestamp === fx.end_time - 900 ? { ...b, fees: null } : b));
+    expect(windowsFromHistory(nullFee as never, nowMs).h6!.fees).toBeNull();
   });
 
   it('normalises real Raydium pools (CLMM / CPMM program ids, 24h only, WSOL quote)', async () => {

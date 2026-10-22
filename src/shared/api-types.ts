@@ -40,7 +40,7 @@ export interface DexPresence {
   poolCount: number;
 }
 
-/** Highest LP Opportunity Score among an asset's eligible pools (selected timeframe). */
+/** Highest LP Opportunity Score among an asset's eligible Meteora pools for the selected timeframe. */
 export interface BestLpView {
   address: string;
   dexName: string;
@@ -81,9 +81,8 @@ export interface AssetListItem {
   split: VolumeSplitView | null;
   sparkline: SparkPoint[];
   transferFee: TransferFeeView | null;
-  /** Best LP Opportunity Score of the asset's Meteora pools over the last hour / 24 h (fixed, whatever timeframe is selected); null = none scoreable. */
-  bestLp1h: BestLpView | null;
-  bestLp24h: BestLpView | null;
+  /** Best LP Opportunity Score among the asset's Meteora pools for the selected timeframe; null = none scoreable. */
+  bestLp: BestLpView | null;
   /** The asset's main Meteora pools for the selected timeframe (by volume), and how many others it has; null = not requested (beyond the page). */
   meteora: { usdc: PoolView | null; sol: PoolView | null; otherCount: number } | null;
   /** Token links (explorers, GMGN). */
@@ -146,9 +145,15 @@ export interface PoolView {
   /** On-chain timeframes observed in full but not currently verified against the chain (shown as —). */
   unverified: Timeframe[];
   feeModel: FeeModel | null;
-  /** LP Opportunity Score over the last hour / 24 h (fixed windows, relative to every scoreable Meteora pool); null = not scoreable now. */
-  lp1h: LpScore | null;
-  lp24h: LpScore | null;
+  /** LP Opportunity Score for the selected timeframe (relative to every scoreable Meteora pool); null = not scoreable now. */
+  lp: LpScore | null;
+  /**
+   * Exact interval (unix seconds) behind a window built from Meteora's 5-minute history buckets.
+   * 5m: the last COMPLETE bucket [start, end) — it ended 0–5 min before the fetch (partial = false).
+   * 6h: [start, end] = the 72 complete buckets before the in-progress one plus the in-progress bucket,
+   * end = the fetch time (partial = true). Volume and fees of that timeframe cover exactly this interval.
+   */
+  windows: Partial<Record<Timeframe, { start: number; end: number; buckets: number; partial: boolean }>> | null;
   priceUsd: number | null;
   liquidityUsd: number | null;
   /** On-chain creation time (structural). */
@@ -260,6 +265,21 @@ export interface FiltersResponse {
   issuers: { id: string; name: string; count: number }[];
   assetTypes: { id: AssetType; count: number }[];
   dexes: { id: string; name: string; poolCount: number }[];
+}
+
+/**
+ * Public support configuration. Everything here is intentionally public: a Stripe hosted
+ * Payment Link, a receiving wallet address and the canonical USDC mint. No secret is involved.
+ */
+export interface SupportConfigResponse {
+  /** Stripe hosted Payment Link (card / Apple Pay / Google Pay); null = not configured. */
+  stripeUrl: string | null;
+  /** Public Solana address that receives SOL and USDC support; null = not configured. */
+  solanaAddress: string | null;
+  /** Canonical Solana mainnet USDC mint (for Solana Pay `spl-token`). */
+  usdcMint: string;
+  /** Label shown in wallets for a Solana Pay transfer request. */
+  label: string;
 }
 
 export interface ApiErrorBody {

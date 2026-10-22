@@ -12,6 +12,7 @@ import {
   WSOL,
   addr,
   dexApis,
+  historyBuckets,
   liveCore,
   market,
   meteoraPoolJson,
@@ -131,24 +132,18 @@ async function seed(opts: { script?: Partial<DexApiScript>; now?: () => number; 
     damm: { [TTWO]: [meteoraPoolJson({ address: DAMM_SOL, x: TTWO, xSymbol: 'TTWO', y: WSOL, ySymbol: 'SOL', volume: { '1h': 100, '24h': 2_000 }, baseFeePct: 0.25, damm: { dynamic: false } })] },
     raydium: [raydiumPoolJson({ id: RAY, mintA: TTWO, symA: 'TTWO', mintB: WSOL, symB: 'WSOL', feeRate: 0.0025, dayVolume: 60_000 })],
     orca: [orcaPoolJson({ address: ORCA, mintA: TTWO, symA: 'TTWO', mintB: USDC, symB: 'USDC', feeRate: 3000, adaptive: true, volume24h: 13_800, fees24h: 42 })],
-    candles: {
-      [M_USDC_BIG]: candles(),
-      [M_USDC_SMALL]: candles(),
-      [M_SOL]: candles(),
-      [DAMM_SOL]: candles(),
+    // 5-minute history: $100 of volume per bucket; DLMM pools collect $0.10 of LP fees per bucket, the DAMM v2 pool $0.25.
+    history: {
+      [M_USDC_BIG]: historyBuckets(Date.now(), { volume: 100, fees: 0.1 }),
+      [M_USDC_SMALL]: historyBuckets(Date.now(), { volume: 100, fees: 0.1 }),
+      [M_SOL]: historyBuckets(Date.now(), { volume: 100, fees: 0.1 }),
+      [DAMM_SOL]: historyBuckets(Date.now(), { volume: 100, fees: 0.25 }),
     },
     ...opts.script,
   };
   const calls: string[] = [];
   const core = liveCore({ tokens, fetchFn: dexApis(script, calls), ...(opts.now ? { now: opts.now } : {}), ...(opts.windows ? { windows: opts.windows } : {}) });
   return { ctx, core, api: testApp(core), calls, tokens, script };
-}
-
-/** 6 h of 5-minute candles at $100 each (current partial candle included). */
-function candles() {
-  const nowS = Math.floor(Date.now() / 1000);
-  const start = Math.floor(nowS / 300) * 300;
-  return Array.from({ length: 73 }, (_, i) => ({ timestamp: start - i * 300, volume: 100 }));
 }
 
 describe('live service', () => {
@@ -177,11 +172,26 @@ describe('live service', () => {
 
     const h1 = await api<AssetPoolsResponse>(`/api/assets/${TTWO}/pools?timeframe=1h`);
     expect(h1.meteora.usdc).toBe(M_USDC_SMALL); // $6k vs $2k in the last hour
-    // 5m and 6h come from candles (fetched because that timeframe is on screen).
+    // 5m and 6h come from Meteora's 5-minute history (fetched because that timeframe is on screen): volume AND the
+    // fees actually collected over the same 72 complete buckets — for dynamic-fee DLMM pools too (never volume × rate).
     const h6 = await api<AssetPoolsResponse>(`/api/assets/${TTWO}/pools?timeframe=6h`);
-    expect(h6.pools.find((p) => p.address === M_SOL)!.volumes['6h']).toBe(7_200);
-    expect(h6.pools.find((p) => p.address === M_SOL)!.fees['6h']).toBeNull(); // DLMM fee is dynamic: never estimated
-    expect(h6.pools.find((p) => p.address === DAMM_SOL)!.fees['6h']).toEqual({ usd: 18, estimated: true }); // fixed 0.25% DAMM v2
+    const sol6 = h6.pools.find((p) => p.address === M_SOL)!;
+    expect(sol6.volumes['6h']).toBe(7_200);
+    expect(sol6.fees['6h']!.usd).toBeCloseTo(7.2, 6);
+    expect(sol6.fees['6h']!.estimated).toBe(false);
+    expect(sol6.windows!['6h']).toMatchObject({ buckets: 72, partial: true }); // rolling: [E − 6 h, fetch time]
+    expect(sol6.windows!['6h']!.end - sol6.windows!['6h']!.start).toBeGreaterThanOrEqual(21_600);
+    expect(sol6.windows!['6h']!.end - sol6.windows!['6h']!.start).toBeLessThan(21_900);
+    const damm6 = h6.pools.find((p) => p.address === DAMM_SOL)!;
+    expect(damm6.fees['6h']!.usd).toBeCloseTo(18, 6); // collected $0.25 × 72, reported as collected (not an estimate)
+    expect(damm6.fees['6h']!.estimated).toBe(false);
+    const m5 = await api<AssetPoolsResponse>(`/api/assets/${TTWO}/pools?timeframe=5m`);
+    const sol5 = m5.pools.find((p) => p.address === M_SOL)!;
+    expect(sol5.volumes['5m']).toBe(100);
+    expect(sol5.fees['5m']).toEqual({ usd: 0.1, estimated: false });
+    expect(sol5.windows!['5m']!.end - sol5.windows!['5m']!.start).toBe(300);
+    expect(sol5.windows!['5m']!.partial).toBe(false); // the last COMPLETE interval, ended at a bucket boundary
+    expect(sol5.windows!['5m']!.end % 300).toBe(0);
   });
 
   it('8/9. Meteora share and top DEX at 24h; unavailable at 1h because Raydium/Orca publish 24h only', async () => {

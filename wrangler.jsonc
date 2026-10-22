@@ -9,7 +9,7 @@
   // Worker first; every other path is a static asset or falls back to index.html.
   "assets": {
     "not_found_handling": "single-page-application",
-    "run_worker_first": ["/api/*"]
+    "run_worker_first": ["/api/*", "/status", "/status/*", "/candidates", "/candidates/*"]
   },
 
   "d1_databases": [
@@ -53,8 +53,14 @@
     // off | probe (validate the key only) | on (expanded-asset audits, gap/missing-swap repair, restart recovery).
     // Off: only the on-chain collector uses it (the secret stays configured).
     "HELIUS_LANE": "off",
-    // Meteora-focused product: only Meteora pools are refreshed live and returned (all = every live source).
-    "LIVE_DEX_SCOPE": "meteora"
+    // Meteora-focused product: only Meteora pools are refreshed live, returned, discovered and refreshed in the
+    // background (all = every free source, incl. Raydium / Orca — the retained multi-DEX machinery).
+    "LIVE_DEX_SCOPE": "meteora",
+    // Support ("Buy me a coffee"): intentionally PUBLIC values served by GET /api/support — a Stripe hosted
+    // Payment Link (https://buy.stripe.com/…) and the receiving Solana wallet address. Empty = not configured
+    // (the Support page shows a "not set up yet" state). Never put a key or a private wallet here.
+    "SUPPORT_STRIPE_URL": "",
+    "SUPPORT_SOLANA_ADDRESS": ""
   },
 
   "observability": {

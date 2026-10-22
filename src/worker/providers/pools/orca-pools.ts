@@ -110,6 +110,7 @@ function parseList(json: unknown, label: string): unknown[] {
 export const orcaPoolSource: PoolSource = {
   id: ORCA_POOLS_ID,
   label: 'Orca public API (pools)',
+  family: 'orca',
   refreshPerTick: 80, // 2 batch calls of 40
 
   refreshes: (pool) => pool.dexId === DEX_ID,
