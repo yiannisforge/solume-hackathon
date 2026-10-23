@@ -46,6 +46,8 @@ export interface BestLpView {
   dexName: string;
   /** "TTWO / USDC". */
   pair: string | null;
+  /** "DLMM · Bin 5 · 0.02%": tells two pools of the same pair apart (an asset often has several TTWO / USDC pools). */
+  info: string | null;
   lp: LpScore;
 }
 
@@ -81,8 +83,12 @@ export interface AssetListItem {
   split: VolumeSplitView | null;
   sparkline: SparkPoint[];
   transferFee: TransferFeeView | null;
-  /** Best LP Opportunity Score among the asset's Meteora pools for the selected timeframe; null = none scoreable. */
-  bestLp: BestLpView | null;
+  /** Best LP Opportunity Score among the asset's SOL-quoted Meteora pools for the selected timeframe; null = none scoreable. */
+  bestLpSol: BestLpView | null;
+  /** Best LP Opportunity Score among the asset's canonical-USDC-quoted Meteora pools for the selected timeframe; null = none scoreable. */
+  bestLpUsdc: BestLpView | null;
+  /** Sort key: the highest selected-timeframe Vol/TVL among the asset's eligible Meteora pools (live volume, liquidity ≥ $100); null = none. */
+  volTvl: number | null;
   /** The asset's main Meteora pools for the selected timeframe (by volume), and how many others it has; null = not requested (beyond the page). */
   meteora: { usdc: PoolView | null; sol: PoolView | null; otherCount: number } | null;
   /** Token links (explorers, GMGN). */

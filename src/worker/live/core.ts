@@ -20,8 +20,8 @@
  * on screen); Raydium v3 and Orca (batched by pool address).
  */
 import { LIVE_MAX_AGE_MS, type Timeframe } from '../../shared/domain';
-import { USDC_MINT, WSOL_MINT, dexFamily } from '../../shared/eligibility';
-import { bestByAsset, scoreUniverse, type LpInput, type LpScore } from '../../shared/lp-score';
+import { USDC_MINT, WSOL_MINT, dexFamily, type QuoteKind } from '../../shared/eligibility';
+import { bestByAssetQuote, maxTurnoverByAsset, scoreUniverse, type BestPool, type LpInput, type LpScore } from '../../shared/lp-score';
 import type { FeeValue } from '../../shared/pools';
 import type { HttpClient } from '../lib/http';
 import type { Logger } from '../lib/log';
@@ -127,8 +127,12 @@ export interface LiveResponse {
   discovered: NormalizedPool[];
   /** LP Opportunity Score of the requested pools for request.tf, ranked against every scoreable live Meteora pool. */
   lp: Record<string, LpScore>;
-  /** Best LP score per asset for request.tf across the same universe. */
-  bestLp: Record<string, { address: string; dexId: string; score: LpScore }>;
+  /** Best LP score per asset and quote (SOL, USDC) for request.tf across the same universe — independent of each other. */
+  bestLp: Record<string, Partial<Record<QuoteKind, BestPool>>>;
+  /** Sort key: per asset, the highest request.tf Vol/TVL among its eligible Meteora pools (live volume, liquidity ≥ $100). */
+  volTvl: Record<string, number>;
+  /** Sort key: per asset, the sum of the current TVL of its live, displayable Meteora pools (same freshness as the pool rows). */
+  liquidity: Record<string, number>;
   /** The universe is live enough to rank request.tf (otherwise lp / bestLp are empty: scores warming up). */
   lpReady: boolean;
 }
@@ -604,7 +608,7 @@ export class LiveMarketCore {
       const sc = universe.scores.get(a);
       if (sc) lp[a] = sc;
     }
-    return { now, tokens, pools, discovered, lp, bestLp: universe.best, lpReady: universe.ready };
+    return { now, tokens, pools, discovered, lp, bestLp: universe.best, volTvl: universe.turnover, liquidity: universe.liquidity, lpReady: universe.ready };
   }
 
   /**
@@ -651,6 +655,7 @@ export class LiveMarketCore {
     const ready = coverage >= LIVE_TIMING.universeReadyShare || ((this.lpServing.get(tf) ?? false) && coverage >= LIVE_TIMING.universeHoldShare);
     this.lpServing.set(tf, ready);
     const inputs: LpInput[] = [];
+    const liquidity: Record<string, number> = {};
     if (ready) {
       for (const p of this.pools.values()) {
         if (p.missing || now - p.at > LIVE_MAX_AGE_MS) continue;
@@ -658,13 +663,19 @@ export class LiveMarketCore {
         if (dexFamily(p.dexId) !== LP_UNIVERSE_FAMILY) continue;
         // Same rule as the pool list: dust with no volume is not displayed, so not ranked.
         if ((p.liquidityUsd ?? 0) < 100 && !((p.volume['24h'] ?? 0) > 0) && !((p.volume[tf] ?? 0) > 0)) continue;
+        // Current TVL per asset (the liquidity sort key): the same ≤ 60 s pool state the rows show.
+        if (p.liquidityUsd !== null) {
+          const mint = QUOTES.has(p.baseMint) ? p.quoteMint : p.baseMint;
+          liquidity[mint] = (liquidity[mint] ?? 0) + p.liquidityUsd;
+        }
         const input = lpInputFor(this.withWindows(p, now), tf);
         if (input) inputs.push(input);
       }
     }
     const scores = scoreUniverse(inputs);
-    const best = Object.fromEntries(bestByAsset(inputs, scores));
-    const entry: LpUniverse = { at: now, ready, coverage, scores, best };
+    const best = Object.fromEntries(bestByAssetQuote(inputs, scores));
+    const turnover = Object.fromEntries(maxTurnoverByAsset(inputs));
+    const entry: LpUniverse = { at: now, ready, coverage, scores, best, turnover, liquidity };
     this.lpCache.set(tf, entry);
     return entry;
   }
@@ -717,7 +728,9 @@ interface LpUniverse {
   ready: boolean;
   coverage: number;
   scores: Map<string, LpScore>;
-  best: Record<string, { address: string; dexId: string; score: LpScore }>;
+  best: Record<string, Partial<Record<QuoteKind, BestPool>>>;
+  turnover: Record<string, number>;
+  liquidity: Record<string, number>;
 }
 
 function withTimeout<T>(p: Promise<T>, ms: number): Promise<T | undefined> {
@@ -764,5 +777,7 @@ export function lpInputFor(p: LivePool, tf: Timeframe): LpInput | null {
     if (fee && !fee.estimated) lpFees = { usd: fee.usd, source: 'native', estimated: false };
     else lpFees = estimate(numOr(meta.lpFeeShare));
   }
-  return { address: p.address, assetMint, dexId: p.dexId, volumeUsd: volume, lpFees, liquidityUsd: p.liquidityUsd, window: p.windows?.[tf] ?? null };
+  const quoteMint = QUOTES.has(p.baseMint) ? p.baseMint : p.quoteMint;
+  const quote: QuoteKind | null = quoteMint === USDC_MINT ? 'USDC' : quoteMint === WSOL_MINT ? 'SOL' : null;
+  return { address: p.address, assetMint, dexId: p.dexId, volumeUsd: volume, lpFees, liquidityUsd: p.liquidityUsd, window: p.windows?.[tf] ?? null, quote };
 }

@@ -48,7 +48,7 @@ export function lpTitle(lp: LpScore, timeframe: Timeframe, transferFee?: Transfe
     `${tf} Volume / TVL: ${formatTurnover(lp.turnover)}`,
     `${tf} Volume: ${formatUsdCompact(lp.volumeUsd)}`,
     `${tf} LP fees: ${formatUsdCompact(lp.lpFeesUsd)}`,
-    `Liquidity: ${formatUsdCompact(lp.liquidityUsd)}`,
+    `Current liquidity (TVL): ${formatUsdCompact(lp.liquidityUsd)} — the pool's state at its last refresh, the denominator for every timeframe`,
     `Fee source: ${SOURCE_LABEL[lp.feeSource]}${lp.feeSource === 'estimate' ? ' (live volume × fixed fee rate × LP share)' : ''}`,
     `Percentiles among ${lp.universe} eligible pools that traded in the last ${tf}: fee yield ${lp.percentiles.feeYield} · turnover ${lp.percentiles.turnover} · volume ${lp.percentiles.volume}`,
     '',

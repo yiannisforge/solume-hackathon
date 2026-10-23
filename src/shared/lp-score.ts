@@ -26,6 +26,8 @@ export interface LpInput {
   liquidityUsd: number | null;
   /** Exact interval behind the timeframe's volume and fees when they come from history buckets (Meteora 5m / 6h). */
   window?: LpWindowBounds | null;
+  /** The pool's quote side (canonical USDC or WSOL shown as SOL); the asset's scores are kept per quote. */
+  quote?: 'USDC' | 'SOL' | null;
 }
 
 /** [start, end] in unix seconds; partial = the in-progress bucket is included (current to the fetch); otherwise the interval ended at `end`. */
@@ -142,9 +144,15 @@ export function scoreUniverse(inputs: readonly LpInput[]): Map<string, LpScore> 
   return out;
 }
 
+export interface BestPool {
+  address: string;
+  dexId: string;
+  score: LpScore;
+}
+
 /** Highest-scoring pool per asset (ties: higher volume). */
-export function bestByAsset(inputs: readonly LpInput[], scores: Map<string, LpScore>): Map<string, { address: string; dexId: string; score: LpScore }> {
-  const best = new Map<string, { address: string; dexId: string; score: LpScore }>();
+export function bestByAsset(inputs: readonly LpInput[], scores: Map<string, LpScore>): Map<string, BestPool> {
+  const best = new Map<string, BestPool>();
   for (const p of inputs) {
     const s = scores.get(p.address);
     if (!s) continue;
@@ -152,4 +160,38 @@ export function bestByAsset(inputs: readonly LpInput[], scores: Map<string, LpSc
     if (!b || s.score > b.score.score || (s.score === b.score.score && s.volumeUsd > b.score.volumeUsd)) best.set(p.assetMint, { address: p.address, dexId: p.dexId, score: s });
   }
   return best;
+}
+
+/**
+ * Highest-scoring pool per asset AND quote (SOL, USDC), independently: an asset's SOL LP Score
+ * is its best SOL-quoted pool, its USDC LP Score its best USDC-quoted pool; neither substitutes
+ * for the other. Ties: higher volume.
+ */
+export function bestByAssetQuote(inputs: readonly LpInput[], scores: Map<string, LpScore>): Map<string, Partial<Record<'USDC' | 'SOL', BestPool>>> {
+  const best = new Map<string, Partial<Record<'USDC' | 'SOL', BestPool>>>();
+  for (const p of inputs) {
+    const s = scores.get(p.address);
+    if (!s || !p.quote) continue;
+    const forAsset = best.get(p.assetMint) ?? {};
+    const b = forAsset[p.quote];
+    if (!b || s.score > b.score.score || (s.score === b.score.score && s.volumeUsd > b.score.volumeUsd)) forAsset[p.quote] = { address: p.address, dexId: p.dexId, score: s };
+    best.set(p.assetMint, forAsset);
+  }
+  return best;
+}
+
+/**
+ * The asset's highest selected-timeframe Vol/TVL among its eligible pools — a sort key only. A pool
+ * contributes only with a live volume and at least MIN_SCORE_LIQUIDITY_USD of liquidity (no ratio is
+ * manufactured from a missing figure or dust liquidity).
+ */
+export function maxTurnoverByAsset(inputs: readonly LpInput[]): Map<string, number> {
+  const out = new Map<string, number>();
+  for (const p of inputs) {
+    if (p.volumeUsd === null || !Number.isFinite(p.volumeUsd) || p.liquidityUsd === null || !(p.liquidityUsd >= MIN_SCORE_LIQUIDITY_USD)) continue;
+    const t = p.volumeUsd / p.liquidityUsd;
+    const cur = out.get(p.assetMint);
+    if (cur === undefined || t > cur) out.set(p.assetMint, t);
+  }
+  return out;
 }

@@ -31,23 +31,38 @@ export function sortPoolsBy(pools: PoolView[], by: PoolSort, timeframe: Timefram
 
 const hhmm = (unixS: number) => new Date(unixS * 1000).toISOString().slice(11, 16);
 
+type Quote = 'SOL' | 'USDC';
+
+/** Which of the asset's two quote scores a pool supplies (a pool has one quote, so at most one). */
+function bestQuoteOf(a: Pick<AssetListItem, 'bestLpSol' | 'bestLpUsdc'>, address: string): Quote | null {
+  if (a.bestLpSol?.address === address) return 'SOL';
+  if (a.bestLpUsdc?.address === address) return 'USDC';
+  return null;
+}
+
 /**
- * "1H LP SCORE 97" with the pool it comes from, so the headline score is never ambiguous. At 5M the
- * box also names the complete 5-minute interval the score measures, since that is not a rolling window.
+ * "1H SOL LP SCORE 97" with the pool it comes from, so the headline score is never ambiguous: the asset's
+ * best pool of that quote (SOL or USDC), independently of the other quote. At 5M the box also names the
+ * complete 5-minute interval the score measures, since that is not a rolling window.
  */
-function LpHead({ best, timeframe, ready, transferFee }: { best: BestLpView | null; timeframe: Timeframe; ready: boolean; transferFee: AssetListItem['transferFee'] }) {
+function LpHead({ best, quote, timeframe, ready, transferFee }: { best: BestLpView | null; quote: Quote; timeframe: Timeframe; ready: boolean; transferFee: AssetListItem['transferFee'] }) {
   const tf = TIMEFRAME_LABEL_SHORT[timeframe];
   const w = best?.lp.window ?? null;
   return (
     <div
       className="lp-head"
-      title={`${tf} LP Score: the asset's best Meteora pool for the selected timeframe, ranked against every scoreable Meteora pool. ${best ? lpWindowText(best.lp, timeframe) : ''}`.trim()}
+      title={`${tf} ${quote} LP Score: the asset's best ${quote}-quoted Meteora pool for the selected timeframe, ranked against every scoreable Meteora pool (independent of the other quote). ${best ? lpWindowText(best.lp, timeframe) : ''}`.trim()}
     >
-      <span className="lp-head-label">{tf} LP Score</span>
+      <span className="lp-head-label">
+        {tf} {quote} LP Score
+      </span>
       <span className="lp-head-score">
         <BestLpCell best={best} timeframe={timeframe} ready={ready} transferFee={transferFee} />
       </span>
-      <span className="lp-head-src" title={best ? `${best.pair ?? ''} · ${best.dexName}` : undefined}>
+      <span
+        className="lp-head-src"
+        title={best ? `${[best.pair, best.dexName, best.info].filter(Boolean).join(' · ')} — pool ${best.address} (an asset can have several pools of the same pair; this is the one the score comes from)` : undefined}
+      >
         {best?.pair ?? ''}
       </span>
       {w && !w.partial ? (
@@ -98,7 +113,7 @@ function OtherPools({ a, timeframe, lpReady, onCount }: { a: AssetListItem; time
         ))}
       </div>
       {others.map((p) => (
-        <PoolRow key={p.address} pool={p} timeframe={timeframe} now={now} lpReady={lpReady && data.lpReady} transferFee={a.transferFee} best={p.address === a.bestLp?.address} />
+        <PoolRow key={p.address} pool={p} timeframe={timeframe} now={now} lpReady={lpReady && data.lpReady} transferFee={a.transferFee} bestQuote={bestQuoteOf(a, p.address)} />
       ))}
     </div>
   );
@@ -172,8 +187,17 @@ export const AssetCard = memo(function AssetCard({ a, timeframe, lpReady, others
   const change = live ? changeClass(a.priceChange) : 'flat';
   const top = [usdc ? { pool: usdc, role: 'Top USDC' } : null, sol ? { pool: sol, role: 'Top SOL' } : null].filter((x): x is { pool: PoolView; role: string } => x !== null);
   const shown = new Set(top.map((t) => t.pool.address));
-  // Where the headline score comes from when it is not one of the visible pools.
-  const hiddenNote = a.bestLp && !shown.has(a.bestLp.address) ? `Best ${tf} LP Score: ${a.bestLp.pair ?? 'another pool'}, in other pools` : null;
+  // Where a headline score comes from when its pool is not one of the visible pools.
+  const hiddenNote =
+    (
+      [
+        ['SOL', a.bestLpSol],
+        ['USDC', a.bestLpUsdc],
+      ] as const
+    )
+      .filter(([, b]) => b && !shown.has(b.address))
+      .map(([q, b]) => `Best ${tf} ${q} LP Score: ${[b!.pair ?? 'another pool', b!.info].filter(Boolean).join(' · ')}, in other pools`)
+      .join(' · ') || null;
   const otherCount = a.meteora?.otherCount ?? 0;
 
   return (
@@ -226,7 +250,8 @@ export const AssetCard = memo(function AssetCard({ a, timeframe, lpReady, others
           <TrendBox points={a.sparkline} timeframeLabel={tf} {...(live ? { trend: change } : {})} />
         </div>
         <div className="card-lp">
-          <LpHead best={a.bestLp} timeframe={timeframe} ready={lpReady} transferFee={a.transferFee} />
+          <LpHead best={a.bestLpSol} quote="SOL" timeframe={timeframe} ready={lpReady} transferFee={a.transferFee} />
+          <LpHead best={a.bestLpUsdc} quote="USDC" timeframe={timeframe} ready={lpReady} transferFee={a.transferFee} />
         </div>
       </header>
 
@@ -244,7 +269,7 @@ export const AssetCard = memo(function AssetCard({ a, timeframe, lpReady, others
                   now={now}
                   lpReady={lpReady}
                   transferFee={a.transferFee}
-                  best={t.pool.address === a.bestLp?.address}
+                  bestQuote={bestQuoteOf(a, t.pool.address)}
                 />
               ))}
             </>

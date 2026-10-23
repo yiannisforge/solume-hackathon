@@ -95,7 +95,10 @@ export function UpdatedCell({ pool }: { pool: PoolView }) {
     );
   }
   return (
-    <span className="tabular" title={`Data freshness: these values were fetched ${formatDate(pool.liveAt)}. The interval they measure is in the Volume, Fees and LP Score tooltips.`}>
+    <span
+      className="tabular"
+      title={`Data freshness: these values were fetched ${formatDate(pool.liveAt)} — the current TVL and the 1H / 24H volume and fees from one Meteora pool-state response, the 5M / 6H windows from the history call of the same refresh. The interval the volume and fees measure is in the Volume, Fees and LP Score tooltips; the TVL is current pool state, not a timeframe figure.`}
+    >
       {Math.max(0, Math.floor((now - pool.liveAt) / 1000))}s
     </span>
   );
@@ -136,16 +139,20 @@ export function PoolHead({ timeframe }: { timeframe: Timeframe }) {
       >
         Fees
       </span>
-      <span role="columnheader" className="num" title="Total liquidity in the pool (TVL)">
+      <span
+        role="columnheader"
+        className="num"
+        title="Current total liquidity in the pool (TVL): Meteora's current pool state at this row's last refresh (Updated), the same for every timeframe — never a 5M / 1H / 6H / 24H figure"
+      >
         Liquidity
       </span>
       <span role="columnheader" className="num" title={`LP Opportunity Score over the last ${tf}, relative to every scoreable Meteora pool for that timeframe`}>
         LP Score
       </span>
-      <span role="columnheader" className="num" title={`${tf} LP fees / liquidity (not annualised)`}>
+      <span role="columnheader" className="num" title={`${tf} LP fees / current liquidity (TVL), not annualised`}>
         LP Yield
       </span>
-      <span role="columnheader" className="num" title={`${tf} volume / liquidity`}>
+      <span role="columnheader" className="num" title={`${tf} volume / current liquidity (TVL)`}>
         Vol/TVL
       </span>
       <span role="columnheader" className="pool-info-head" title="Pool type, bin step and base fee">
@@ -167,12 +174,12 @@ interface PoolRowProps {
   transferFee?: TransferFeeView | null;
   /** "Top USDC" / "Top SOL". */
   role?: string;
-  /** This pool holds the asset's LP Score for the selected timeframe. */
-  best?: boolean;
+  /** This pool supplies the asset's SOL or USDC LP Score for the selected timeframe. */
+  bestQuote?: 'SOL' | 'USDC' | null;
 }
 
 /** One Meteora pool: selected-timeframe volume, fees, ratios and LP Score; only live (≤ 60 s) values. */
-export const PoolRow = memo(function PoolRow({ pool, timeframe, now, lpReady = true, transferFee, role, best }: PoolRowProps) {
+export const PoolRow = memo(function PoolRow({ pool, timeframe, now, lpReady = true, transferFee, role, bestQuote }: PoolRowProps) {
   const tf = TIMEFRAME_LABEL_SHORT[timeframe];
   const p = liveOnly(pool, now);
   const r = poolRatios(p, timeframe);
@@ -184,9 +191,9 @@ export const PoolRow = memo(function PoolRow({ pool, timeframe, now, lpReady = t
           {p.pair}
         </span>
         {role ? <span className="role">{role}</span> : null}
-        {best ? (
-          <span className="best-tag" title={`This pool holds the asset's ${tf} LP Score`}>
-            BEST
+        {bestQuote ? (
+          <span className="best-tag" title={`This pool supplies the asset's ${tf} ${bestQuote} LP Score (its best ${bestQuote}-quoted Meteora pool)`}>
+            BEST {bestQuote}
           </span>
         ) : null}
         <NewPoolBadge pool={p} />
@@ -216,10 +223,10 @@ export const PoolRow = memo(function PoolRow({ pool, timeframe, now, lpReady = t
         <LpScoreCell lp={p.lp} timeframe={timeframe} ready={lpReady} transferFee={transferFee} liquidityUsd={p.liquidityUsd} />
       </span>
       <span className="num" role="cell" data-label="Yield">
-        {r.yieldPct === null ? <span className="muted">—</span> : <span title={`${tf} LP fees / liquidity (not annualised)`}>{`${r.estimated ? '≈' : ''}${formatYield(r.yieldPct)}`}</span>}
+        {r.yieldPct === null ? <span className="muted">—</span> : <span title={`${tf} LP fees / current liquidity (TVL), not annualised`}>{`${r.estimated ? '≈' : ''}${formatYield(r.yieldPct)}`}</span>}
       </span>
       <span className="num" role="cell" data-label="Vol/TVL">
-        {r.turnover === null ? <span className="muted">—</span> : <span title={`${tf} volume / liquidity`}>{formatTurnover(r.turnover)}</span>}
+        {r.turnover === null ? <span className="muted">—</span> : <span title={`${tf} volume / current liquidity (TVL)`}>{formatTurnover(r.turnover)}</span>}
       </span>
       <span className="pool-info" role="cell">
         {p.enrichment?.summary ? <span title={p.enrichment.summary}>{p.enrichment.summary}</span> : <span className="muted">—</span>}

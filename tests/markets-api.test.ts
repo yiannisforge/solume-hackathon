@@ -181,4 +181,31 @@ describe('Markets API after eligibility rules', () => {
     // The retained multi-DEX scope (LIVE_DEX_SCOPE=all) still counts any eligible pool as a market.
     expect((await multiDex<AssetListResponse>('/api/assets?timeframe=1h')).items.map((a) => a.symbol).sort()).toEqual(['FEE', 'SYRUPUSDC', 'TTWO']);
   });
+
+  it('6. quote-pool filter: SOL / USDC / Both require eligible Meteora pools of that quote, in the query, combined with every other filter', async () => {
+    const { ctx, core } = await seed();
+    // FEE gets a Meteora SOL pool as well as its USDC pool; TTWO has a Meteora USDC pool and a Raydium SOL pool (Raydium never counts).
+    await ingestPools(ctx, [pool(addr('fee-sol'), { mint: FEE, symbol: 'FEE' }, { mint: WSOL, symbol: 'SOL' }, 'meteora', market({ '1h': 5, '24h': 50 }))], { via: 'reconciliation' });
+    await recomputeSummaries(ctx, [FEE]);
+    const api = testApp(core, { LIVE_DEX_SCOPE: 'meteora' });
+    const symbols = async (q: string) => (await api<AssetListResponse>(`/api/assets?timeframe=1h&${q}`)).items.map((a) => a.symbol).sort();
+    expect(await symbols('quote=all')).toEqual(['FEE', 'TTWO']);
+    expect(await symbols('quote=usdc')).toEqual(['FEE', 'TTWO']);
+    expect(await symbols('quote=sol')).toEqual(['FEE']); // TTWO's SOL pool is on Raydium: not an eligible Meteora pool
+    expect(await symbols('quote=both')).toEqual(['FEE']);
+    // The explicit quote filter takes precedence over "include assets without Meteora pools".
+    expect(await symbols('quote=sol&markets=all')).toEqual(['FEE']);
+    expect(await symbols('quote=usdc&markets=all')).toEqual(['FEE', 'TTWO']);
+    // Combined with search, issuer, type, fee and verification filters; counts follow the filtered set.
+    expect(await symbols('quote=sol&search=FEE')).toEqual(['FEE']);
+    expect(await symbols('quote=sol&search=TTWO')).toEqual([]);
+    expect(await symbols('quote=both&issuer=prestocks')).toEqual(['FEE']);
+    expect(await symbols('quote=both&issuer=backpack')).toEqual([]);
+    expect(await symbols('quote=usdc&type=stock')).toEqual(['TTWO']);
+    expect(await symbols('quote=usdc&fee=bearing')).toEqual(['FEE']);
+    expect(await symbols('quote=usdc&status=verified')).toEqual(['FEE', 'TTWO']);
+    expect((await api<AssetListResponse>('/api/assets?timeframe=1h&quote=sol')).total).toBe(1);
+    expect((await api<AssetListResponse>('/api/assets?timeframe=1h&quote=usdc&sort=symbol&direction=asc&limit=1&offset=1')).items.map((a) => a.symbol)).toEqual(['TTWO']);
+    await api<unknown>('/api/assets?quote=eth', 400);
+  });
 });

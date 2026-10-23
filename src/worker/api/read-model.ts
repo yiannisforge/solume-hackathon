@@ -81,10 +81,10 @@ const ASSET_FROM = `FROM assets a LEFT JOIN asset_market_summary s ON s.mint = a
  * volume; a pool never refreshed is given the benefit of the doubt). Pools on
  * Raydium, Orca, ZeroFi, Manifest or any other DEX do not count.
  */
-export function hasMeteoraPoolSql(assetMintExpr: string): string {
+export function hasMeteoraPoolSql(assetMintExpr: string, quote?: 'USDC' | 'SOL'): string {
   return `EXISTS (SELECT 1 FROM pools mp LEFT JOIN pool_market_state ms ON ms.network = mp.network AND ms.pool_address = mp.address
             WHERE mp.rwa_mint = ${assetMintExpr} AND mp.eligible = 1 AND ${dexFamilySql('mp.dex_id')} = 'meteora'
-              AND mp.quote_kind IN ('USDC', 'SOL')
+              AND ${quote ? `mp.quote_kind = '${quote}'` : `mp.quote_kind IN ('USDC', 'SOL')`}
               AND (ms.captured_at IS NULL OR COALESCE(ms.liquidity_usd, 0) >= 100 OR COALESCE(ms.volume_24h, 0) > 0 OR COALESCE(ms.volume_1h, 0) > 0))`;
 }
 
@@ -110,6 +110,9 @@ export async function matchingAssets(db: D1Database, q: AssetListQuery, now: num
   where.push(`a.verification_status IN (${statuses.map(bind).join(',')})`);
   // Default: only assets with at least one eligible Meteora USDC / SOL pool ("Include assets without Meteora pools" off).
   if (q.markets === 'active') where.push(hasMarketsSql(scope, 'a.mint'));
+  // Quote-pool filter (explicit, takes precedence over "include assets without Meteora pools"): eligible Meteora pools of that quote.
+  if (q.quote === 'sol' || q.quote === 'both') where.push(hasMeteoraPoolSql('a.mint', 'SOL'));
+  if (q.quote === 'usdc' || q.quote === 'both') where.push(hasMeteoraPoolSql('a.mint', 'USDC'));
   if (q.type.length > 0) where.push(`a.asset_type IN (${q.type.map(bind).join(',')})`);
   if (q.issuer.length > 0) where.push(`a.issuer_id IN (${q.issuer.map(bind).join(',')})`);
   if (q.dex.length > 0) where.push(`(${q.dex.map((d) => `s.dex_ids LIKE ${bind(`%,${esc(d)},%`)} ESCAPE '\\'`).join(' OR ')})`);

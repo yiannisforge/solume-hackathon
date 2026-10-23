@@ -169,7 +169,7 @@ describe('stale-while-revalidate', () => {
     await core.tick();
     const dip = await api<AssetListResponse>('/api/assets?timeframe=1h');
     expect(dip.lpReady).toBe(true);
-    expect(dip.items.find((a) => a.mint === TTWO)!.bestLp).not.toBeNull();
+    expect(dip.items.find((a) => a.mint === TTWO)!.bestLpUsdc).not.toBeNull();
     // Two more fail: 4 / 10 → not ready (and never served against a partial universe).
     failing.add(extra[1]!.mint);
     failing.add(extra[2]!.mint);

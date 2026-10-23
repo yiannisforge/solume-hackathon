@@ -1,6 +1,6 @@
 import { useCallback, useEffect, useMemo, useState } from 'react';
 import type { AssetListResponse, FiltersResponse } from '../../shared/api-types';
-import { ASSET_TYPE_LABELS, DEFAULT_TIMEFRAME, LP_SORT_ALIASES, SORT_FIELDS, TIMEFRAMES, type AssetSortField, type SortDirection, type Timeframe } from '../../shared/domain';
+import { ASSET_TYPE_LABELS, DEFAULT_TIMEFRAME, LP_SORT_ALIASES, QUOTE_FILTERS, SORT_FIELDS, TIMEFRAMES, type AssetSortField, type QuoteFilter, type SortDirection, type Timeframe } from '../../shared/domain';
 import { AssetCard } from '../components/AssetCard';
 import { EmptyState, ErrorBanner, SkeletonCards } from '../components/common';
 import { TIMEFRAME_SHORT, TimeframeSelect } from '../components/TimeframeSelect';
@@ -27,6 +27,7 @@ export function MarketsPage() {
   const issuer = qs.get('issuer') ?? '';
   const status = qs.get('status') ?? '';
   const fee = pick(qs.get('fee'), ['all', 'none', 'bearing'] as const, 'all');
+  const quote = pick<QuoteFilter>(qs.get('quote'), QUOTE_FILTERS, 'all');
   const newOnly = qs.get('new') === '1';
   const includeAll = qs.get('all') === '1';
   const [search, setSearch] = useState(qs.get('q') ?? '');
@@ -41,7 +42,7 @@ export function MarketsPage() {
   }, [search, setQs]);
 
   // Any filter/sort change returns to the first page.
-  const filterKey = [timeframe, sort, direction, type, issuer, status, fee, newOnly, includeAll, debounced].join('|');
+  const filterKey = [timeframe, sort, direction, type, issuer, status, fee, quote, newOnly, includeAll, debounced].join('|');
   const [pageState, setPageState] = useState({ key: filterKey, page: 0 });
   const page = pageState.key === filterKey ? pageState.page : 0;
   const setPage = (fn: (p: number) => number) => setPageState({ key: filterKey, page: fn(page) });
@@ -55,13 +56,14 @@ export function MarketsPage() {
       issuer,
       status,
       fee: fee === 'all' ? '' : fee,
+      quote: quote === 'all' ? '' : quote,
       new: newOnly ? '1' : '',
       search: debounced,
       markets: includeAll ? 'all' : 'active',
       limit: PAGE,
       offset: page * PAGE,
     }),
-    [timeframe, sort, direction, type, issuer, status, fee, newOnly, debounced, includeAll, page],
+    [timeframe, sort, direction, type, issuer, status, fee, quote, newOnly, debounced, includeAll, page],
   );
   // The previous response stays on screen while the next one is in flight (stale-while-revalidate);
   // cards keep rendering it with ITS timeframe, so labels and values never disagree during a switch.
@@ -99,11 +101,10 @@ export function MarketsPage() {
   // Sort: a field (its natural direction first) and an explicit direction toggle.
   const onSortField = (field: AssetSortField) => setQs({ sort: field === 'volume' ? null : field, dir: field === 'symbol' || field === 'name' ? 'asc' : null });
   const toggleDirection = () => setQs({ dir: direction === 'desc' ? 'asc' : 'desc' });
-  const sortValue = LP_SORT_ALIASES.has(sort) ? 'lp' : sort;
   const openMint = qs.get('open');
   // Stable, so memoised cards do not re-render when the page does.
   const onToggleOthers = useCallback((mint: string, open: boolean) => setQs({ open: open ? mint : null }), [setQs]);
-  const filtered = Boolean(type || issuer || status || fee !== 'all' || newOnly || debounced || includeAll);
+  const filtered = Boolean(type || issuer || status || fee !== 'all' || quote !== 'all' || newOnly || debounced || includeAll);
   const tf = TIMEFRAME_SHORT[timeframe];
 
   return (
@@ -146,6 +147,18 @@ export function MarketsPage() {
           <option value="bearing">Fee-bearing</option>
         </select>
         <select
+          className={quote !== 'all' ? 'is-set' : undefined}
+          value={quote}
+          onChange={(e) => setQs({ quote: e.target.value === 'all' ? null : e.target.value })}
+          aria-label="Quote pools"
+          title="Which quote currency the asset's eligible Meteora pools must include (SOL = WSOL, USDC = canonical USDC)"
+        >
+          <option value="all">Quote pools: All</option>
+          <option value="sol">Quote pools: SOL</option>
+          <option value="usdc">Quote pools: USDC</option>
+          <option value="both">Quote pools: Both</option>
+        </select>
+        <select
           className={status ? 'is-set' : undefined}
           value={status}
           onChange={(e) => setQs({ status: e.target.value || null })}
@@ -167,9 +180,12 @@ export function MarketsPage() {
           Include assets without Meteora pools
         </label>
         <span className="sort-ctl">
-          <select className={sortValue !== 'volume' ? 'is-set' : undefined} value={sortValue} onChange={(e) => onSortField(e.target.value as AssetSortField)} aria-label="Sort by">
+          <select className={sort !== 'volume' ? 'is-set' : undefined} value={sort} onChange={(e) => onSortField(e.target.value as AssetSortField)} aria-label="Sort by">
             <option value="volume">Sort: {tf} token volume</option>
-            <option value="lp">Sort: {tf} LP score</option>
+            <option value="lp_sol">Sort: {tf} SOL LP score</option>
+            <option value="lp_usdc">Sort: {tf} USDC LP score</option>
+            <option value="vol_tvl">Sort: {tf} Vol/TVL</option>
+            {LP_SORT_ALIASES.has(sort) ? <option value={sort}>Sort: {tf} LP score (best of SOL / USDC)</option> : null}
             <option value="change">Sort: {tf} change</option>
             <option value="price">Sort: price</option>
             <option value="liquidity">Sort: liquidity</option>
@@ -216,6 +232,7 @@ export function MarketsPage() {
                   issuer: null,
                   status: null,
                   fee: null,
+                  quote: null,
                   new: null,
                   all: null,
                   q: null,
@@ -246,8 +263,8 @@ export function MarketsPage() {
 
       <p className="footnote">
         Live = refreshed within the last 60 seconds; a value whose replacement has not arrived stays visible until then, after which it shows —. TOKEN VOLUME is
-        Jupiter&apos;s token-level volume across all of Solana, not Meteora pool volume. LP SCORE is the asset&apos;s best Meteora pool for the selected timeframe,
-        ranked against every scoreable Meteora pool for that timeframe.
+        Jupiter&apos;s token-level volume across all of Solana, not Meteora pool volume. SOL LP SCORE and USDC LP SCORE are the asset&apos;s best SOL-quoted and
+        best USDC-quoted Meteora pools for the selected timeframe, each ranked against every scoreable Meteora pool for that timeframe and independent of the other.
       </p>
     </div>
   );

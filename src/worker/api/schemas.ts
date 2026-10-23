@@ -1,6 +1,6 @@
 /** Validation for public API inputs. Everything user-supplied passes through here. */
 import { z } from 'zod';
-import { ASSET_TYPES, CANDIDATE_STATUSES, SORT_FIELDS, TIMEFRAMES } from '../../shared/domain';
+import { ASSET_TYPES, CANDIDATE_STATUSES, QUOTE_FILTERS, SORT_FIELDS, TIMEFRAMES } from '../../shared/domain';
 
 const csv = <T extends z.ZodType<unknown, string>>(item: T, max: number) =>
   z
@@ -26,6 +26,8 @@ export const assetListQuery = z.object({
   status: csv(z.enum(['verified', 'corroborated']), 2),
   search: z.string().trim().max(64).optional(),
   markets: z.enum(['active', 'all']).optional().default('active'),
+  /** Quote-pool filter: the asset must have an eligible Meteora pool quoted in SOL, in USDC, or both (all = either). */
+  quote: z.enum(QUOTE_FILTERS).optional().default('all'),
   fee: z.enum(['all', 'none', 'bearing']).optional().default('all'),
   new: z
     .enum(['0', '1', 'true', 'false'])

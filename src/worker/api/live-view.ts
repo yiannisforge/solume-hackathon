@@ -214,7 +214,9 @@ function rankValue(r: AssetWithRanking, live: LiveResponse, q: AssetListQuery): 
     case 'price':
       return t ? t.priceUsd : r.t_price;
     case 'liquidity':
-      return r.liquidity_usd;
+      // Current TVL (≤ 60 s) summed over the asset's live Meteora pools; the stored summary only while the live universe
+      // warms up (or while a Durable Object still on the previous code version answers without the field, right after a deploy).
+      return live.lpReady && live.liquidity ? (live.liquidity[r.mint] ?? null) : r.liquidity_usd;
     case 'pools':
       return r.pool_count ?? 0;
     case 'symbol':
@@ -223,9 +225,19 @@ function rankValue(r: AssetWithRanking, live: LiveResponse, q: AssetListQuery): 
       return r.name.toLowerCase();
     case 'first_seen':
       return r.first_seen;
-    default:
-      // lp (and its older aliases lp_1h / lp_24h / best_lp): the selected timeframe's LP Score.
-      return LP_SORT_ALIASES.has(q.sort) && live.lpReady ? (live.bestLp[r.mint]?.score.score ?? null) : null;
+    case 'lp_sol':
+      return live.lpReady ? (live.bestLp[r.mint]?.SOL?.score.score ?? null) : null;
+    case 'lp_usdc':
+      return live.lpReady ? (live.bestLp[r.mint]?.USDC?.score.score ?? null) : null;
+    case 'vol_tvl':
+      return live.lpReady ? (live.volTvl[r.mint] ?? null) : null;
+    default: {
+      // lp (and its older aliases lp_1h / lp_24h / best_lp): the better of the two quote scores (saved URLs only).
+      if (!LP_SORT_ALIASES.has(q.sort) || !live.lpReady) return null;
+      const b = live.bestLp[r.mint];
+      const scores = [b?.SOL?.score.score, b?.USDC?.score.score].filter((s): s is number => s !== undefined);
+      return scores.length > 0 ? Math.max(...scores) : null;
+    }
   }
 }
 
@@ -237,15 +249,16 @@ function compareRanked(a: number | string | null, b: number | string | null, dir
   return dir === 'asc' ? c : -c;
 }
 
-/** The asset's best-scoring Meteora pool for the selected timeframe, labelled "TTWO / USDC · Meteora" from its stored row. */
-function bestLpFor(r: AssetWithRanking, live: LiveResponse, rows: PoolWithStateRow[] | undefined): BestLpView | null {
-  const best = live.lpReady ? live.bestLp[r.mint] : undefined;
+/** The asset's best-scoring Meteora pool of one quote for the selected timeframe, labelled "TTWO / USDC · Meteora" from its stored row. */
+function bestLpFor(r: AssetWithRanking, live: LiveResponse, rows: PoolWithStateRow[] | undefined, quote: 'SOL' | 'USDC'): BestLpView | null {
+  const best = live.lpReady ? live.bestLp[r.mint]?.[quote] : undefined;
   if (!best) return null;
   const row = rows?.find((p) => p.address === best.address);
   return {
     address: best.address,
     dexName: dexFamilyName(dexFamily(best.dexId)),
     pair: row ? displayPair({ baseMint: row.base_mint, quoteMint: row.quote_mint, baseSymbol: row.base_symbol, quoteSymbol: row.quote_symbol }, r.mint, r.symbol) : null,
+    info: row ? (enrichmentFor(row, live.pools[row.address]).view?.summary ?? null) : null,
     lp: best.score,
   };
 }
@@ -284,7 +297,9 @@ function assetItem(
     split,
     sparkline: sparklineFor(r, tf),
     transferFee: mapTransferFee(r),
-    bestLp: bestLpFor(r, live, rows),
+    bestLpSol: bestLpFor(r, live, rows, 'SOL'),
+    bestLpUsdc: bestLpFor(r, live, rows, 'USDC'),
+    volTvl: live.lpReady ? (live.volTvl[r.mint] ?? null) : null,
     meteora,
     links: tokenLinks(r.mint),
     isNew: r.is_backfill === 0 && now - r.first_seen <= config.newBadgeMs,
@@ -333,7 +348,7 @@ export async function listAssetsLive(
   // The cards' LP Scores come from the same ranking that ordered the page (the headline request), so a
   // universe re-rank landing between the two live requests (e.g. at a 5-minute bucket boundary) cannot
   // make the displayed scores disagree with the sort order.
-  const merged: LiveResponse = { ...live, tokens, bestLp: headline.bestLp, lpReady: headline.lpReady };
+  const merged: LiveResponse = { ...live, tokens, bestLp: headline.bestLp, volTvl: headline.volTvl, liquidity: headline.liquidity, lpReady: headline.lpReady };
   const t = merged.now;
 
   let totalVolume = 0;

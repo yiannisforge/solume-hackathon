@@ -53,10 +53,18 @@ export type VerificationStatus = AssetStatus | 'candidate';
 export const CANDIDATE_STATUSES = ['candidate', 'review', 'rejected', 'promoted'] as const;
 export type CandidateStatus = (typeof CANDIDATE_STATUSES)[number];
 
-/** lp = the selected timeframe's LP Score; lp_1h / lp_24h / best_lp are older aliases of it (kept for saved URLs). */
-export const SORT_FIELDS = ['volume', 'price', 'change', 'liquidity', 'pools', 'symbol', 'name', 'first_seen', 'lp', 'lp_1h', 'lp_24h', 'best_lp'] as const;
+/**
+ * lp_sol / lp_usdc = the selected timeframe's SOL / USDC LP Score; vol_tvl = the asset's highest selected-timeframe
+ * Vol/TVL among its eligible Meteora pools. lp (and its older aliases lp_1h / lp_24h / best_lp) = the better of the
+ * two quote scores, kept for saved URLs only.
+ */
+export const SORT_FIELDS = ['volume', 'price', 'change', 'liquidity', 'pools', 'symbol', 'name', 'first_seen', 'lp_sol', 'lp_usdc', 'vol_tvl', 'lp', 'lp_1h', 'lp_24h', 'best_lp'] as const;
 export type AssetSortField = (typeof SORT_FIELDS)[number];
 export const LP_SORT_ALIASES: ReadonlySet<AssetSortField> = new Set<AssetSortField>(['lp', 'lp_1h', 'lp_24h', 'best_lp']);
+
+/** Quote-pool filter: which quote currency an asset's eligible Meteora pools must include. */
+export const QUOTE_FILTERS = ['all', 'sol', 'usdc', 'both'] as const;
+export type QuoteFilter = (typeof QUOTE_FILTERS)[number];
 
 export type SortDirection = 'asc' | 'desc';
 

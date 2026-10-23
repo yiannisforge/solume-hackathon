@@ -739,11 +739,6 @@ main {
   border-radius: var(--radius);
 }
 .trend-label {
-  font-size: 9.5px;
-  font-weight: 700;
-  letter-spacing: 0.08em;
-  text-transform: uppercase;
-  color: var(--muted);
   white-space: nowrap;
 }
 .trend-tf {
@@ -847,16 +842,17 @@ main {
   gap: 8px;
   padding-top: 10px;
 }
+/* Each card is outlined in a restrained Solume purple (1 px, no glow, no shadow) so neighbours read as separate units. */
 .card {
   background: var(--surface);
-  border: 1px solid var(--line);
+  border: 1px solid rgba(155, 108, 255, 0.38);
   border-radius: var(--radius);
   padding: 10px 12px 8px;
   content-visibility: auto;
   contain-intrinsic-size: auto 190px;
 }
 .card:hover {
-  border-color: var(--line-2);
+  border-color: rgba(155, 108, 255, 0.65);
 }
 .card-skeleton {
   display: grid;
@@ -864,12 +860,12 @@ main {
   height: 150px;
   align-content: center;
 }
-/* Head: identity · market figures · price trend · the selected timeframe's LP Score. */
+/* Head: identity · market figures · price trend · the selected timeframe's SOL and USDC LP Scores. */
 .card-head {
   display: grid;
-  grid-template-columns: 34px minmax(170px, 270px) minmax(330px, 1fr) 140px auto;
+  grid-template-columns: 34px minmax(160px, 240px) minmax(300px, 1fr) 140px auto;
   align-items: center;
-  gap: 0 16px;
+  gap: 0 14px;
 }
 .card-id {
   min-width: 0;
@@ -898,14 +894,16 @@ main {
   gap: 0 22px;
   margin: 0;
 }
+/* Scan labels in Solume purple; the values keep their own (semantic) colours. */
 .card-market dt,
 .lp-head-label,
-.card-details dt {
+.card-details dt,
+.trend-label {
   font-size: 9.5px;
   font-weight: 700;
   letter-spacing: 0.08em;
   text-transform: uppercase;
-  color: var(--muted);
+  color: var(--accent-text);
 }
 .card-market dd {
   margin: 1px 0 0;
@@ -929,7 +927,7 @@ main {
 }
 .lp-head {
   display: grid;
-  min-width: 118px;
+  min-width: 124px;
   padding: 3px 10px 4px;
   background: var(--recess);
   border: 1px solid var(--line);
