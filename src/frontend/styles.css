@@ -842,14 +842,15 @@ main {
 /* Each card is outlined in a restrained Solume purple (1 px, no glow, no shadow) so neighbours read as separate units. */
 .card {
   background: var(--surface);
-  border: 1px solid rgba(155, 108, 255, 0.38);
+  /* The strongest border in the card: the complete asset's boundary (nested pool blocks, score and trend boxes stay subordinate). */
+  border: 1px solid rgba(155, 108, 255, 0.5);
   border-radius: var(--radius);
   padding: 10px 12px 8px;
   content-visibility: auto;
   contain-intrinsic-size: auto 190px;
 }
 .card:hover {
-  border-color: rgba(155, 108, 255, 0.65);
+  border-color: rgba(155, 108, 255, 0.72);
 }
 .card-skeleton {
   display: grid;
@@ -1758,6 +1759,16 @@ main {
   .card {
     padding: 8px 8px 6px;
     contain-intrinsic-size: auto 480px;
+    /* Stacked layout: a 2 px, clearly purple outer border so one complete asset is obvious against the next (same radius, no shadow). */
+    border-width: 2px;
+    border-color: rgba(155, 108, 255, 0.66);
+  }
+  .card:hover {
+    border-color: rgba(155, 108, 255, 0.85);
+  }
+  /* The 5M interval is already named inside the score boxes; the narrow header keeps "Live · Xs" only (the tooltip keeps the explanation). */
+  .status-pill .pill-window {
+    display: none;
   }
   .card-head {
     grid-template-columns: 34px minmax(0, 1fr);
