@@ -1,18 +1,14 @@
 import { useCallback, useEffect, useMemo, useState } from 'react';
-import type { AssetListResponse, FiltersResponse } from '../../shared/api-types';
+import type { FiltersResponse } from '../../shared/api-types';
 import { ASSET_TYPE_LABELS, DEFAULT_TIMEFRAME, LP_SORT_ALIASES, QUOTE_FILTERS, SORT_FIELDS, TIMEFRAMES, type AssetSortField, type QuoteFilter, type SortDirection, type Timeframe } from '../../shared/domain';
-import { AssetCard } from '../components/AssetCard';
-import { EmptyState, ErrorBanner, SkeletonCards } from '../components/common';
+import { AssetBatch } from '../components/AssetBatch';
+import { EmptyState, ErrorBanner } from '../components/common';
+import { LoadMore } from '../components/LoadMore';
 import { TIMEFRAME_SHORT, TimeframeSelect } from '../components/TimeframeSelect';
 import { useApi } from '../hooks/useApi';
 import { useQueryState } from '../hooks/useRouter';
 import { formatUsdCompact } from '../lib/format';
-import { reportLive } from '../lib/live';
-
-/** The visible page is what the live service keeps refreshed (≤ 60 s). */
-const PAGE = 50;
-/** Poll often enough that values shown are always well inside the 60 s window. */
-const POLL_MS = 10_000;
+import { BATCH, excludedBefore, hasMore, lastBatch, loadedCount, type BatchSummary, type Summaries } from '../lib/paging';
 
 function pick<T extends string>(value: string | null, allowed: readonly T[], fallback: T): T {
   return value && (allowed as readonly string[]).includes(value) ? (value as T) : fallback;
@@ -41,11 +37,23 @@ export function MarketsPage() {
     return () => window.clearTimeout(id);
   }, [search, setQs]);
 
-  // Any filter/sort change returns to the first page.
+  // Any filter / sort / timeframe change starts again from the first 20; batches of the previous state are dropped, never appended to.
   const filterKey = [timeframe, sort, direction, type, issuer, status, fee, quote, newOnly, includeAll, debounced].join('|');
-  const [pageState, setPageState] = useState({ key: filterKey, page: 0 });
-  const page = pageState.key === filterKey ? pageState.page : 0;
-  const setPage = (fn: (p: number) => number) => setPageState({ key: filterKey, page: fn(page) });
+  const [loadState, setLoadState] = useState({ key: filterKey, count: 1 });
+  const count = loadState.key === filterKey ? loadState.count : 1;
+  const [summaryState, setSummaryState] = useState<{ key: string; byOffset: Summaries }>({ key: filterKey, byOffset: {} });
+  const summaries: Summaries = summaryState.key === filterKey ? summaryState.byOffset : {};
+  const onSummary = useCallback((key: string, offset: number, summary: BatchSummary | null) => {
+    setSummaryState((s) => {
+      const byOffset = s.key === key ? { ...s.byOffset } : {};
+      if (summary === null) {
+        if (s.key !== key) return s;
+        byOffset[offset] = undefined;
+      } else byOffset[offset] = summary;
+      return { key, byOffset };
+    });
+  }, []);
+  const loadNext = useCallback(() => setLoadState((s) => (s.key === filterKey ? { key: filterKey, count: s.count + 1 } : { key: filterKey, count: 2 })), [filterKey]);
 
   const params = useMemo(
     () => ({
@@ -60,43 +68,17 @@ export function MarketsPage() {
       new: newOnly ? '1' : '',
       search: debounced,
       markets: includeAll ? 'all' : 'active',
-      limit: PAGE,
-      offset: page * PAGE,
     }),
-    [timeframe, sort, direction, type, issuer, status, fee, quote, newOnly, debounced, includeAll, page],
+    [timeframe, sort, direction, type, issuer, status, fee, quote, newOnly, debounced, includeAll],
   );
-  // The previous response stays on screen while the next one is in flight (stale-while-revalidate);
-  // cards keep rendering it with ITS timeframe, so labels and values never disagree during a switch.
-  const assets = useApi<AssetListResponse>('/api/assets', params, POLL_MS);
   const filters = useApi<FiltersResponse>('/api/filters', {}, 120_000);
-  const data = assets.data;
-  const shownTf: Timeframe = data?.timeframe ?? timeframe;
 
-  // The cards' contribution to the header indicator: oldest live value shown (headline and
-  // visible pools), or "updating" when a headline or a visible pool has no live value yet.
-  useEffect(() => {
-    if (!data) return reportLive('markets', { oldestAt: null, refreshing: true });
-    let oldest: number | null = null;
-    let refreshing = false;
-    // At 5M the Meteora figures measure the last COMPLETE 5-minute interval: shown beside the indicator.
-    let window: { label: string; start: number; end: number } | null = null;
-    const take = (at: number | null) => {
-      if (at !== null) oldest = oldest === null ? at : Math.min(oldest, at);
-    };
-    for (const a of data.items) {
-      if (a.headlineStatus === 'refreshing') refreshing = true;
-      take(a.headlineAt);
-      for (const p of [a.meteora?.usdc, a.meteora?.sol]) {
-        if (!p) continue;
-        if (p.liveAt === null) refreshing = true;
-        take(p.liveAt);
-        const w = p.windows?.[data.timeframe];
-        if (!window && w && !w.partial && p.liveAt !== null) window = { label: `${TIMEFRAME_SHORT[data.timeframe]} pools measure`, start: w.start, end: w.end };
-      }
-    }
-    reportLive('markets', { oldestAt: oldest, refreshing, window });
-  }, [data]);
-  useEffect(() => () => reportLive('markets', null), []);
+  const first = summaries[0];
+  const last = lastBatch(summaries, count);
+  const loaded = loadedCount(summaries);
+  const total = first?.status === 'ok' ? first.total : null;
+  const shownTf: Timeframe = first?.stats?.timeframe ?? timeframe;
+  const refreshing = Object.values(summaries).some((s) => s?.refreshing);
 
   // Sort: a field (its natural direction first) and an explicit direction toggle.
   const onSortField = (field: AssetSortField) => setQs({ sort: field === 'volume' ? null : field, dir: field === 'symbol' || field === 'name' ? 'asc' : null });
@@ -197,30 +179,39 @@ export function MarketsPage() {
           </button>
         </span>
         <div className="market-stats">
-          {assets.refreshing ? <span className="spinner" aria-label="Updating" title="Updating in the background; current values stay visible" /> : null}
-          {data ? (
+          {refreshing ? <span className="spinner" aria-label="Updating" title="Updating in the background; current values stay visible" /> : null}
+          {first?.status === 'ok' && first.stats ? (
             <>
               <span>
-                <b>{data.total}</b> {data.total === 1 ? 'asset' : 'assets'}
+                <b>{first.total}</b> {first.total === 1 ? 'asset' : 'assets'}
               </span>
-              <span title={`Sum of live (≤ 60 s) Jupiter token-level volume for the selected timeframe over ${data.liveCount} assets with live data — not Meteora pool volume`}>
-                <b>{formatUsdCompact(data.totalVolume)}</b> {TIMEFRAME_SHORT[shownTf]} token volume
+              <span title={`Sum of live (≤ 60 s) Jupiter token-level volume for the selected timeframe over ${first.stats.liveCount} assets with live data — not Meteora pool volume`}>
+                <b>{formatUsdCompact(first.stats.totalVolume)}</b> {TIMEFRAME_SHORT[shownTf]} token volume
               </span>
             </>
           ) : null}
         </div>
       </div>
 
-      {assets.error ? <ErrorBanner message={assets.error} onRetry={assets.reload} /> : null}
+      {first?.status === 'error' ? <ErrorBanner message={first.error ?? 'Request failed'} onRetry={first.reload} /> : null}
 
-      <div className="card-list">
-        {assets.loading && !data ? <SkeletonCards count={6} /> : null}
-        {(data?.items ?? []).map((a) => (
-          <AssetCard key={a.mint} a={a} timeframe={shownTf} lpReady={data?.lpReady ?? true} othersOpen={openMint === a.mint} onToggleOthers={onToggleOthers} />
+      <div className="card-list" key={filterKey}>
+        {Array.from({ length: count }, (_, i) => i * BATCH).map((offset) => (
+          <AssetBatch
+            key={offset}
+            filterKey={filterKey}
+            offset={offset}
+            params={params}
+            timeframe={timeframe}
+            openMint={openMint}
+            onToggleOthers={onToggleOthers}
+            exclude={excludedBefore(summaries, offset)}
+            onSummary={onSummary}
+          />
         ))}
       </div>
 
-      {data && data.items.length === 0 ? (
+      {first?.status === 'ok' && first.mints.length === 0 ? (
         <EmptyState title={filtered ? 'No assets match these filters' : 'No tokenized-asset markets discovered yet'}>
           {filtered ? (
             <button
@@ -247,25 +238,17 @@ export function MarketsPage() {
         </EmptyState>
       ) : null}
 
-      {data && data.total > PAGE ? (
-        <div className="pager">
-          <button type="button" onClick={() => setPage((p) => Math.max(0, p - 1))} disabled={page === 0}>
-            ← Prev
-          </button>
-          <span className="muted">
-            {data.offset + 1}–{data.offset + data.items.length} of {data.total}
-          </span>
-          <button type="button" onClick={() => setPage((p) => p + 1)} disabled={data.offset + data.items.length >= data.total}>
-            Next →
-          </button>
-        </div>
+      {total !== null && total > 0 ? (
+        <LoadMore
+          loaded={loaded}
+          total={total}
+          canLoad={hasMore(last)}
+          loading={count > 1 && last?.status !== 'ok' && last?.status !== 'error'}
+          error={count > 1 && last?.status === 'error' ? (last.error ?? 'Request failed') : null}
+          onLoad={loadNext}
+          onRetry={() => last?.reload()}
+        />
       ) : null}
-
-      <p className="footnote">
-        Live = refreshed within the last 60 seconds; a value whose replacement has not arrived stays visible until then, after which it shows —. TOKEN VOLUME is
-        Jupiter&apos;s token-level volume across all of Solana, not Meteora pool volume. SOL LP SCORE and USDC LP SCORE are the asset&apos;s best SOL-quoted and
-        best USDC-quoted Meteora pools for the selected timeframe, each ranked against every scoreable Meteora pool for that timeframe and independent of the other.
-      </p>
     </div>
   );
 }

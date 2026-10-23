@@ -145,7 +145,7 @@ main {
   gap: 12px;
   min-width: 0;
 }
-/* Brand lockup: mark (26 px) + geometric SOLUME wordmark (13 px cap height), both SVG (public/brand/). */
+/* Brand lockup: the approved mark (26 px, transparent PNG at 4×) + geometric SOLUME wordmark (13 px cap height, SVG), both in public/brand/. */
 .wordmark {
   display: flex;
   align-items: center;
@@ -503,8 +503,7 @@ main {
   border-color: rgba(155, 108, 255, 0.5);
 }
 
-.link-button,
-.pager button {
+.link-button {
   height: var(--h-ctl);
   padding: 0 10px;
   background: transparent;
@@ -514,25 +513,10 @@ main {
   font-size: 12px;
   cursor: pointer;
 }
-.link-button:hover,
-.pager button:hover:not(:disabled) {
+.link-button:hover {
   border-color: var(--accent);
   color: var(--text);
 }
-.pager {
-  display: flex;
-  align-items: center;
-  justify-content: flex-end;
-  gap: 10px;
-  padding: 10px 0 0;
-  font-size: 12px;
-  font-variant-numeric: tabular-nums;
-}
-.pager button:disabled {
-  opacity: 0.35;
-  cursor: default;
-}
-
 .spinner {
   width: 10px;
   height: 10px;
@@ -842,6 +826,15 @@ main {
   gap: 8px;
   padding-top: 10px;
 }
+/* Each progressive batch is a column of cards with the same 8 px gap, so cards never touch within or between batches. */
+.card-batch {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+}
+.card-batch:empty {
+  display: none;
+}
 /* Each card is outlined in a restrained Solume purple (1 px, no glow, no shadow) so neighbours read as separate units. */
 .card {
   background: var(--surface);
@@ -927,11 +920,27 @@ main {
 }
 .lp-head {
   display: grid;
+  /* Rows packed at the top: a box stretched to its sibling's height must not spread the slack into the heading row. */
+  align-content: start;
   min-width: 124px;
   padding: 3px 10px 4px;
   background: var(--recess);
   border: 1px solid var(--line);
   border-radius: var(--radius);
+}
+.lp-head-label {
+  display: flex;
+  align-items: center;
+  gap: 5px;
+  line-height: 13px;
+  white-space: nowrap;
+}
+/* The quote logo (SOL in a black circle / USDC blue circle): a 13 px disc on the heading line, no extra height. */
+.lp-head-quote {
+  flex: none;
+  width: 13px;
+  height: 13px;
+  border-radius: 50%;
 }
 .lp-head-score {
   line-height: 1.2;
@@ -1430,29 +1439,136 @@ main {
   }
 }
 
-/* ---------- Footer ---------- */
-.footer {
+/* End of the loaded list: understated — a quiet button / status line, never a pager. */
+.load-more {
   display: flex;
-  flex-wrap: wrap;
+  align-items: center;
   justify-content: center;
-  gap: 4px;
-  padding: 12px var(--gutter);
-  border-top: 1px solid var(--line);
-  color: var(--faint);
-  font-size: 11.5px;
+  gap: 12px;
+  min-height: 40px;
+  margin: 8px 0 0;
+  padding: 6px 0;
+  font-size: 12px;
+  font-variant-numeric: tabular-nums;
+  color: var(--muted);
 }
-.footer a {
+.load-more.is-error {
+  color: var(--text-2);
+}
+.load-more .spinner {
+  width: 12px;
+  height: 12px;
+}
+.load-next {
+  color: var(--accent-text);
+  border-color: rgba(155, 108, 255, 0.45);
+}
+.load-next:focus-visible {
+  outline: 1px solid var(--accent);
+  outline-offset: 2px;
+}
+
+/* ---------- About ---------- */
+.about .page-head {
+  padding-bottom: 4px;
+}
+/* Flat sections separated by hairline Solume-purple rules: scannable, no cards. */
+.about-section {
+  padding: 12px 0 14px;
+  border-top: 1px solid rgba(155, 108, 255, 0.22);
+}
+.about-section h2 {
+  margin: 0 0 8px;
+  font-size: 10.5px;
+  font-weight: 700;
+  letter-spacing: 0.1em;
+  text-transform: uppercase;
+  color: var(--accent-text);
+}
+.about-body p {
+  margin: 0 0 8px;
+  max-width: 76ch;
+  color: var(--text-2);
+  font-size: 13px;
+  line-height: 1.6;
+}
+.about-body p:last-child {
+  margin-bottom: 0;
+}
+.about-body strong {
+  color: var(--text);
+  font-weight: 600;
+}
+.about-steps {
+  list-style: none;
+  margin: 0;
+  padding: 0;
+  counter-reset: step;
+  display: grid;
+  gap: 6px;
+}
+.about-steps li {
+  counter-increment: step;
+  display: grid;
+  grid-template-columns: 20px minmax(0, 1fr);
+  gap: 10px;
+  align-items: start;
+  padding: 6px 10px 6px 8px;
+  background: var(--recess);
+  border: 1px solid var(--line);
+  border-radius: var(--radius);
+  color: var(--text-2);
+  font-size: 13px;
+  line-height: 1.5;
+}
+.about-steps li::before {
+  content: counter(step);
+  display: grid;
+  place-items: center;
+  width: 20px;
+  height: 20px;
+  margin-top: 0;
+  border: 1px solid rgba(155, 108, 255, 0.5);
+  border-radius: 50%;
+  color: var(--accent-text);
+  font-size: 11px;
+  font-weight: 700;
+  font-variant-numeric: tabular-nums;
+}
+.about-rows {
+  margin: 0;
+  display: grid;
+  border-top: 1px solid var(--line);
+}
+.about-body p + .about-rows {
+  margin-top: 8px;
+}
+.about-row {
+  display: grid;
+  grid-template-columns: 160px minmax(0, 1fr);
+  gap: 12px;
+  padding: 7px 0;
+  border-bottom: 1px solid var(--line);
+}
+.about-row dt {
+  color: var(--text);
+  font-weight: 600;
+  font-size: 12.5px;
+  line-height: 1.55;
+}
+.about-row dd {
+  margin: 0;
+  color: var(--text-2);
+  font-size: 12.5px;
+  line-height: 1.55;
+}
+.about-support {
+  font-size: 12px;
   color: var(--muted);
 }
 
 /* ---------- Responsive ---------- */
-.show-sm {
-  display: none;
-}
 @media (max-width: 1180px) {
-  .hide-md {
-    display: none;
-  }
   .card-head {
     grid-template-columns: 34px minmax(0, 1fr) auto;
     row-gap: 8px;
@@ -1487,92 +1603,235 @@ main {
     width: 100%;
   }
 }
+
+/* Tablet and below: each pool becomes a compact labelled block (no squeezed table, no horizontal scroll). */
 @media (max-width: 960px) {
-  /* Pool rows become labelled stacks. */
   .pool-row.pool-head {
     display: none;
   }
   .pool-row {
-    display: flex;
+    display: grid;
+    grid-template-columns: repeat(3, minmax(0, 1fr));
+    gap: 5px 10px;
+    padding: 8px 10px;
+    margin: 0 0 6px;
+    background: var(--recess);
+    border: 1px solid var(--line);
+    border-radius: var(--radius);
+  }
+  .pool-row.is-primary {
+    border-color: rgba(155, 108, 255, 0.28);
+  }
+  .pool-row > .pool-pair {
+    grid-column: 1 / -1;
     flex-wrap: wrap;
-    gap: 2px 0;
-    padding: 6px 2px;
+    row-gap: 3px;
+    padding: 0;
+    white-space: normal;
   }
-  .pool-row > * {
-    flex: 0 0 25%;
+  .pool-row > [data-label] {
+    display: grid;
+    gap: 1px;
     text-align: left !important;
-  }
-  .pool-row > .pool-pair,
-  .pool-row > .pool-links {
-    flex-basis: 100%;
+    font-size: 12.5px;
   }
   .pool-row > [data-label]::before {
-    content: attr(data-label) ' ';
+    content: attr(data-label);
     font-size: 9.5px;
+    font-weight: 600;
     letter-spacing: 0.06em;
     text-transform: uppercase;
     color: var(--muted);
   }
+  .pool-row .lp-cell {
+    justify-content: flex-start;
+  }
   .pool-row > .pool-info {
-    display: none;
+    display: grid;
+    grid-column: 1 / 3;
+    white-space: normal;
+    overflow: visible;
+    font-size: 10.5px;
+  }
+  .pool-row > .pool-links {
+    grid-column: 3;
+    justify-self: end;
+    align-self: end;
+  }
+  .other-pools {
+    margin-top: 4px;
   }
 }
 
+/* Phones: two-row header, wrapped filter bar, vertical cards with full-width trend and paired score boxes. */
 @media (max-width: 760px) {
   :root {
     --gutter: 10px;
   }
-  .hide-sm {
-    display: none;
-  }
   .header {
-    gap: 12px;
+    height: auto;
+    min-height: var(--h-header);
+    flex-wrap: wrap;
+    gap: 0 10px;
+  }
+  .brand {
+    flex: 1 1 auto;
+    height: var(--h-header);
   }
   .tagline {
     display: none;
   }
+  .status-pill {
+    height: var(--h-header);
+  }
+  .nav {
+    order: 3;
+    flex: 1 1 100%;
+    height: 34px;
+    border-top: 1px solid var(--line);
+  }
+  .nav a {
+    flex: 1;
+    justify-content: center;
+    padding: 0 6px;
+    font-size: 12px;
+    white-space: nowrap;
+  }
+  /* Filter bar: timeframe and totals first, a full-width search, then the selects two to a row. */
+  .market-toolbar {
+    gap: 6px;
+  }
+  .tf-select {
+    order: 0;
+    margin-right: 0;
+  }
+  .tf-select button {
+    height: 30px;
+    min-width: 44px;
+  }
+  .market-stats {
+    order: 1;
+    width: auto;
+    margin-left: auto;
+    gap: 10px;
+  }
   .market-toolbar input[type='search'] {
+    order: 2;
     flex: 1 1 100%;
     width: auto;
+    height: 30px;
   }
   .market-toolbar select {
-    flex: 1 1 calc(50% - 6px);
+    order: 3;
+    flex: 1 1 calc(50% - 3px);
+    width: auto;
     max-width: none;
+    height: 30px;
   }
+  .market-toolbar .toggle {
+    order: 4;
+    flex: 1 1 calc(50% - 3px);
+    height: auto;
+    min-height: 30px;
+    padding: 0 4px;
+    white-space: normal;
+    line-height: 1.2;
+  }
+  .sort-ctl {
+    order: 5;
+    flex: 1 1 100%;
+  }
+  .sort-ctl select,
+  .market-toolbar select[aria-label='Sort by'] {
+    flex: 1 1 auto;
+    width: auto;
+  }
+  .dir-btn {
+    height: 30px;
+    width: 34px;
+  }
+  /* Cards: identity, 2 × 2 market metrics, full-width price trend, the two score boxes, pools, details (same 8 px gap as desktop). */
   .card {
     padding: 8px 8px 6px;
+    contain-intrinsic-size: auto 480px;
   }
   .card-head {
     grid-template-columns: 34px minmax(0, 1fr);
+    gap: 8px 10px;
+  }
+  .card-market {
+    grid-column: 1 / -1;
+    grid-row: 2;
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+    gap: 6px 12px;
+  }
+  .card-spark {
+    grid-column: 1 / -1;
+    grid-row: 3;
+    display: block;
+  }
+  .trend-box {
+    width: 100%;
   }
   .card-lp {
     grid-column: 1 / -1;
-    grid-row: 3;
+    grid-row: 4;
+    flex-wrap: wrap;
   }
   .lp-head {
-    flex: 1;
+    flex: 1 1 150px;
+    min-width: 0;
   }
-  .card-market {
-    grid-template-columns: repeat(2, minmax(0, 1fr));
+  .lp-head-src {
+    max-width: none;
+  }
+  .card-others {
     gap: 4px 12px;
   }
-  .card-spark {
-    display: none;
+  .card-foot {
+    gap: 6px 12px;
   }
-  .pool-row > [data-label] {
-    flex-basis: 33.33%;
+  .card-details {
+    gap: 4px 12px;
+  }
+  .card-details > div {
+    min-height: 26px;
   }
   .ver-toggle {
     margin-left: 0;
   }
-  .market-toolbar select[aria-label='Sort by'] {
-    width: auto;
+  /* Service icons: a 26 px tap target around the same 16 px logo. */
+  .svc-link {
+    width: 26px;
+    height: 26px;
+  }
+  .links {
+    gap: 4px;
+  }
+  .pool-row {
+    padding: 7px 8px;
+    gap: 5px 8px;
+  }
+  .page {
+    padding-bottom: 16px;
+  }
+  .about-row {
+    grid-template-columns: minmax(0, 1fr);
+    gap: 2px;
   }
   .status-list li {
     grid-template-columns: minmax(0, 1fr);
     gap: 2px;
   }
-  .nav a.nav-support .heart + * {
-    display: none;
+}
+
+@media (max-width: 480px) {
+  .market-stats {
+    order: 1;
+    flex: 1 1 100%;
+    margin-left: 0;
+  }
+  .card-title .symbol {
+    font-size: 14px;
   }
 }

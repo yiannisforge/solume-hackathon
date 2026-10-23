@@ -77,8 +77,8 @@ export function App() {
               navigate('/');
             }}
           >
-            {/* Brand lockup: the mark (same artwork as the favicon) and the SOLUME wordmark. */}
-            <img className="brand-mark" src="/brand/solume-mark.svg" alt="" width={18} height={26} />
+            {/* Brand lockup: the approved mark (the artwork itself, trimmed to a transparent 4× PNG; same artwork as the favicon) and the SOLUME wordmark. */}
+            <img className="brand-mark" src="/brand/solume-mark.png" alt="" width={18} height={26} />
             <img className="brand-word" src="/brand/solume-wordmark.svg" alt="Solume" width={115} height={13} />
           </a>
           <span className="tagline">Tokenized markets on Meteora</span>
@@ -99,29 +99,6 @@ export function App() {
         <StatusPill />
       </header>
       <main>{page}</main>
-      <footer className="footer">
-        <span>Read-only market discovery · not investment advice</span>
-        <span className="sep">·</span>
-        <a
-          href="/about"
-          onClick={(e) => {
-            e.preventDefault();
-            navigate('/about');
-          }}
-        >
-          About
-        </a>
-        <span className="sep">·</span>
-        <a
-          href="/support"
-          onClick={(e) => {
-            e.preventDefault();
-            navigate('/support');
-          }}
-        >
-          Support Solume
-        </a>
-      </footer>
     </div>
   );
 }

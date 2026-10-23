@@ -209,3 +209,35 @@ describe('Markets API after eligibility rules', () => {
     await api<unknown>('/api/assets?quote=eth', 400);
   });
 });
+
+describe('7. progressive loading (server-side pages)', () => {
+  it('consecutive limit / offset pages of one query cover every asset once, in a stable order, with the same total; a page past the end is empty', async () => {
+    const { core } = await seed();
+    const api = testApp(core, { LIVE_DEX_SCOPE: 'meteora' });
+    const base = '/api/assets?timeframe=1h&markets=all&sort=symbol&direction=asc';
+    const all = await api<AssetListResponse>(`${base}&limit=50`);
+    expect(all.total).toBeGreaterThanOrEqual(3);
+    const seen: string[] = [];
+    let offset = 0;
+    let pages = 0;
+    for (;;) {
+      const page = await api<AssetListResponse>(`${base}&limit=1&offset=${offset}`);
+      expect(page.total).toBe(all.total); // the filtered count never changes from page to page
+      expect(page.offset).toBe(offset);
+      if (page.items.length === 0) break;
+      seen.push(...page.items.map((a) => a.mint));
+      offset += page.items.length;
+      pages++;
+    }
+    expect(pages).toBe(all.total);
+    expect(new Set(seen).size).toBe(seen.length); // no duplicates
+    expect(seen).toEqual(all.items.map((a) => a.mint)); // no skipped assets, same order as the one-shot list
+    const beyond = await api<AssetListResponse>(`${base}&limit=20&offset=${all.total + 20}`);
+    expect(beyond.items).toEqual([]);
+    expect(beyond.total).toBe(all.total);
+    // A filter change is a different query with its own count, from offset 0.
+    const filtered = await api<AssetListResponse>('/api/assets?timeframe=1h&quote=usdc&limit=20&offset=0');
+    expect(filtered.offset).toBe(0);
+    expect(filtered.total).toBeLessThan(all.total);
+  });
+});

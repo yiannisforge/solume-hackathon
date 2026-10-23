@@ -228,7 +228,7 @@ export const PoolRow = memo(function PoolRow({ pool, timeframe, now, lpReady = t
       <span className="num" role="cell" data-label="Vol/TVL">
         {r.turnover === null ? <span className="muted">—</span> : <span title={`${tf} volume / current liquidity (TVL)`}>{formatTurnover(r.turnover)}</span>}
       </span>
-      <span className="pool-info" role="cell">
+      <span className="pool-info" role="cell" data-label="Pool">
         {p.enrichment?.summary ? <span title={p.enrichment.summary}>{p.enrichment.summary}</span> : <span className="muted">—</span>}
       </span>
       <span className="num" role="cell" data-label="Upd">

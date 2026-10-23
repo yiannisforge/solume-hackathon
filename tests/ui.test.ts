@@ -4,6 +4,7 @@ import { describe, expect, it } from 'vitest';
 import type { AssetListItem, BestLpView, PoolView } from '../src/shared/api-types';
 import type { LpScore } from '../src/shared/lp-score';
 import { AssetCard } from '../src/frontend/components/AssetCard';
+import { AboutPage } from '../src/frontend/pages/AboutPage';
 import { Links, SERVICE_ICONS, TokenIcon, tokenInitials } from '../src/frontend/components/common';
 import { Sparkline, TrendBox, seriesTrend } from '../src/frontend/components/Sparkline';
 import { TimeframeSelect } from '../src/frontend/components/TimeframeSelect';
@@ -144,6 +145,9 @@ describe('Markets UI (cards)', () => {
       const html = card(tf, asset());
       expect(html).toContain(`>${tf.toUpperCase()} SOL LP Score<`);
       expect(html).toContain(`>${tf.toUpperCase()} USDC LP Score<`);
+      // Quote identifiers on the headings: self-hosted SOL (black disc) and USDC logos, labelled for assistive tech and tooltips.
+      expect(html).toContain('class="lp-head-quote" src="/icons/quote-sol.svg" alt="SOL" title="SOL"');
+      expect(html).toContain('class="lp-head-quote" src="/icons/quote-usdc.svg" alt="USDC" title="USDC"');
       expect(html).not.toMatch(/>1H LP<|>24H LP<|>[0-9A-Z]+ LP Score</);
       expect(html).toMatch(/class="lp-score lp-t1 ">97</); // USDC
       expect(html).toMatch(/class="lp-score lp-t3 ">60</); // SOL
@@ -328,5 +332,64 @@ describe('Markets UI (cards)', () => {
     expect(warn).toContain('fee-warn');
     expect(warn).toContain('⚠ 1.00%');
     expect(renderToStaticMarkup(createElement(TransferFeeBadge, { fee: { ...base, hasTransferFee: true, currentBps: 0, mutable: true } }))).toContain('0% · mutable');
+  });
+});
+
+describe('About page and site chrome', () => {
+  const about = renderToStaticMarkup(createElement(AboutPage));
+  const text = about.replace(/<[^>]+>/g, ' ').replace(/\s+/g, ' ');
+
+  it('semantic headings: one h1, then one h2 per section in reading order', () => {
+    expect((about.match(/<h1/g) ?? []).length).toBe(1);
+    const h2s = [...about.matchAll(/<h2 id="about-[a-z]+">([^<]+)<\/h2>/g)].map((m) => m[1]);
+    expect(h2s).toEqual(['What is Solume?', 'How to use Solume', 'LP Score', 'Timeframes', 'Token volume vs pool volume', 'Liquidity (TVL)', 'Verification', 'Transfer fees', 'Live data', 'Disclaimer']);
+    expect(about).not.toContain('<h3');
+    expect((about.match(/<section class="about-section" aria-labelledby="about-/g) ?? []).length).toBe(10);
+    expect((about.match(/<ol class="about-steps">/g) ?? []).length).toBe(1);
+    expect((about.match(/<li>/g) ?? []).length).toBe(5); // the five "how to use" steps
+  });
+
+  it('LP Score: a relative ranking with the unchanged 65 / 25 / 10 weights, 0–100, no promise of profit, independent SOL / USDC scores, fees shown separately', () => {
+    expect(text).toContain('relative opportunity ranking , not a predicted return');
+    expect(text).toContain('pools that generate more LP fees and trading activity relative to the liquidity competing for those fees generally rank more highly');
+    expect(text).toContain('fee efficiency (65 %), trading volume relative to liquidity (25 %) and absolute volume (10 %)');
+    expect(text).toContain('0 – 100');
+    expect(text).toMatch(/Does not mean guaranteed profit/);
+    expect(text).toContain('calculated independently, each from the asset’s pools quoted in that currency');
+    expect(text).toContain('Shown separately beside the score, never hidden inside it');
+  });
+
+  it('timeframes: 5M = the last complete five-minute interval (Meteora buckets), 1H / 24H rolling, 6H = 72 complete intervals plus the in-progress one', () => {
+    expect(text).toContain('most recent complete five-minute interval');
+    expect(text).toContain('fixed five-minute buckets');
+    expect(text).toContain('The exact interval is shown in the scanner');
+    expect(text).toContain('rolling one-hour and 24-hour figures');
+    expect(text).toContain('last 72 complete intervals plus the in-progress one');
+  });
+
+  it('token volume vs pool volume, current TVL on every timeframe, the two public verification states, transfer fees, live data and the disclaimer', () => {
+    expect(text).toContain('It is not Meteora volume');
+    expect(text).toContain('trading activity for that specific Meteora pool');
+    expect(text).toContain('current total value locked in that Meteora pool');
+    expect(text).toContain('means the same thing on 5M, 1H, 6H and 24H');
+    expect(text).toContain('Verified The exact Solana mint has been confirmed by the issuer or another first-party source');
+    expect(text).toContain('Verified independently The exact mint has sufficient corroborating evidence from trusted independent sources');
+    expect(text).not.toMatch(/Candidate|Rejected|evidence weight|Durable Object|cron|D1\b/);
+    expect(text).toContain('Token-2022 assets charge a transfer fee whenever tokens move');
+    expect(text).toContain('the token’s authority may be able to change it');
+    expect(text).toContain('live only when it was refreshed within the last 60 seconds');
+    expect(text).toContain('never flashed to “—” just because an update is in progress');
+    expect(text).toContain('Solume stops showing it as current');
+    expect(text).toContain('Updated Xs');
+    expect(text).toContain('5M uses the last complete five-minute interval');
+    expect(text).toContain('not financial advice. LP Scores are comparative indicators only and do not predict profit');
+  });
+
+  it('no footer: the card has no footer element and no old footer wording appears in the card or About', () => {
+    const card = renderToStaticMarkup(createElement(AssetCard, { a: asset(), timeframe: '1h', lpReady: true, othersOpen: false, onToggleOthers: () => undefined }));
+    for (const html of [card, about]) {
+      expect(html).not.toContain('<footer');
+      expect(html).not.toMatch(/Read-only market discovery|not investment advice|Support Solume|Live = refreshed/);
+    }
   });
 });

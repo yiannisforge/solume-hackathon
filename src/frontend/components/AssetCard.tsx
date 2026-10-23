@@ -54,6 +54,8 @@ function LpHead({ best, quote, timeframe, ready, transferFee }: { best: BestLpVi
       title={`${tf} ${quote} LP Score: the asset's best ${quote}-quoted Meteora pool for the selected timeframe, ranked against every scoreable Meteora pool (independent of the other quote). ${best ? lpWindowText(best.lp, timeframe) : ''}`.trim()}
     >
       <span className="lp-head-label">
+        {/* Quote identifier only (self-hosted): the Solana mark in a black circle, or the USDC logo. */}
+        <img className="lp-head-quote" src={quote === 'SOL' ? '/icons/quote-sol.svg' : '/icons/quote-usdc.svg'} alt={quote} title={quote} width={13} height={13} decoding="async" />
         {tf} {quote} LP Score
       </span>
       <span className="lp-head-score">
@@ -291,7 +293,7 @@ export const AssetCard = memo(function AssetCard({ a, timeframe, lpReady, others
         </div>
       ) : null}
 
-      <footer className="card-foot">
+      <div className="card-foot">
         <dl className="card-details">
           <div>
             <dt>Issuer</dt>
@@ -327,7 +329,7 @@ export const AssetCard = memo(function AssetCard({ a, timeframe, lpReady, others
         <button type="button" className="row-toggle ver-toggle" aria-expanded={verOpen} onClick={() => setVerOpen((v) => !v)}>
           Verification details <span className="chevron">{verOpen ? '▾' : '›'}</span>
         </button>
-      </footer>
+      </div>
       {verOpen ? <Verification mint={a.mint} timeframe={timeframe} /> : null}
     </article>
   );

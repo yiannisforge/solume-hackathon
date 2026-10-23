@@ -223,6 +223,25 @@ log();
   log(`- sort=liquidity top cards: ${sums.map((s) => `${s.symbol} ${usd(s.sum)}`).join(' · ')}`);
   check(sums.length > 0 && sums.every((s, i) => i === 0 || s.sum <= sums[i - 1].sum * 1.05), `cards sorted by liquidity are in descending order of live Meteora pool TVL (within refresh drift)`);
 }
+
+// ---- Progressive loading: batches of 20 cover the filtered total exactly once; no site footer ----
+{
+  log();
+  log(`## Progressive loading (20 per batch) and site chrome`);
+  log();
+  const seen = [];
+  let total = null;
+  for (let offset = 0; offset < 2_000; offset += 20) {
+    const r = await get(`${BASE}/api/assets?timeframe=1h&limit=20&offset=${offset}`);
+    if (total !== null && r.total !== total) log(`- total moved from ${total} to ${r.total} between batches (assets admitted / retired meanwhile)`);
+    total = r.total;
+    if (r.items.length === 0) break;
+    seen.push(...r.items.map((a) => a.mint));
+  }
+  check(total !== null && new Set(seen).size === seen.length && Math.abs(seen.length - total) <= 1, `${Math.ceil(seen.length / 20)} batches of 20 hold ${seen.length} distinct assets for a total of ${total} (no duplicates, none skipped)`);
+  const shell = await (await fetch(`${BASE}/`)).text();
+  check(!/Read-only market discovery|Live = refreshed|Support Solume/.test(bundle + shell) && !/<footer/.test(shell), 'no site footer and no old footer wording in the served app shell or bundle');
+}
 log();
 
 // ---- Filtering ------------------------------------------------------------------------------
