@@ -287,8 +287,9 @@ export interface SupportConfigResponse {
   solanaAddress: string | null;
   /** Canonical Solana mainnet USDC mint (for Solana Pay `spl-token`). */
   usdcMint: string;
-  /** Label shown in wallets for a Solana Pay transfer request. */
+  /** Label and message shown in wallets for a Solana Pay transfer request (public metadata; no memo). */
   label: string;
+  message: string;
 }
 
 export interface ApiErrorBody {

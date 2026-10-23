@@ -9,8 +9,9 @@
  */
 import { USDC_MINT } from './eligibility';
 
-export const SUPPORT_LABEL = 'Solume support';
-export const SUPPORT_MESSAGE = 'Thank you for supporting Solume';
+/** Public metadata a wallet may show for the transfer request (no memo: it would cost wallet compatibility). */
+export const SUPPORT_LABEL = 'Solume';
+export const SUPPORT_MESSAGE = 'Support Solume';
 
 export type SupportAsset = 'SOL' | 'USDC';
 

@@ -15,6 +15,7 @@ import type { z } from 'zod';
 import type { ApiErrorBody, AssetDetailResponse, StatusResponse, SupportConfigResponse } from '../../shared/api-types';
 import { LIVE_MAX_AGE_MS } from '../../shared/domain';
 import { USDC_MINT } from '../../shared/eligibility';
+import { SUPPORT_LABEL, SUPPORT_MESSAGE } from '../../shared/support';
 import { loadConfig } from '../config';
 import type { Env } from '../env';
 import { createJobContext, JOB_NAMES, runJob, type JobName } from '../jobs/runner';
@@ -123,7 +124,7 @@ export function createApp(opts: AppOptions = {}) {
   /** Public support configuration: intentionally public values only (Payment Link, receiving address, USDC mint). */
   app.get('/api/support', (c) => {
     const s = c.get('config').support;
-    const body: SupportConfigResponse = { stripeUrl: s.stripeUrl, solanaAddress: s.solanaAddress, usdcMint: USDC_MINT, label: 'Solume support' };
+    const body: SupportConfigResponse = { stripeUrl: s.stripeUrl, solanaAddress: s.solanaAddress, usdcMint: USDC_MINT, label: SUPPORT_LABEL, message: SUPPORT_MESSAGE };
     c.header('cache-control', 'public, max-age=300');
     return c.json(body);
   });

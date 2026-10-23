@@ -59,8 +59,9 @@
     // Support ("Buy me a coffee"): intentionally PUBLIC values served by GET /api/support — a Stripe hosted
     // Payment Link (https://buy.stripe.com/…) and the receiving Solana wallet address. Empty = not configured
     // (the Support page shows a "not set up yet" state). Never put a key or a private wallet here.
-    "SUPPORT_STRIPE_URL": "",
-    "SUPPORT_SOLANA_ADDRESS": ""
+    // Support page (public values only): the Stripe hosted Payment Link and the dedicated public Solume support wallet.
+    "SUPPORT_STRIPE_URL": "https://buy.stripe.com/14A28k5uA4amc0U2NGgbm01",
+    "SUPPORT_SOLANA_ADDRESS": "F6n783LDjKHsCQehb5XRJ7ARGfE9b3oGeDqGBmdjUJor"
   },
 
   "observability": {

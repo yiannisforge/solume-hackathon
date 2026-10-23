@@ -204,9 +204,13 @@ main {
   font-weight: 500;
 }
 .nav a.nav-support .heart {
-  color: var(--down);
+  color: var(--accent-text);
   font-size: 11px;
   margin-right: 5px;
+}
+/* After "Open in wallet" on a browser with no wallet registered for solana: — a quiet pointer, not an error. */
+.support-note {
+  margin: 0;
 }
 .nav a.nav-support:hover,
 .nav a.nav-support.active {

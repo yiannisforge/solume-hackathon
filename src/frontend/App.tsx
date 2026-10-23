@@ -93,7 +93,7 @@ export function App() {
             <span className="heart" aria-hidden="true">
               ♥
             </span>
-            Buy me a coffee
+            Like Solume? Buy me a coffee!
           </NavLink>
         </nav>
         <StatusPill />

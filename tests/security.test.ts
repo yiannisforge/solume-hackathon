@@ -48,7 +48,7 @@ describe('API-key / secret exposure', () => {
       expect(leaks(await res.text()), path).toEqual([]);
     }
     const support = (await (await app.request('/api/support', {}, withSecrets)).json()) as SupportConfigResponse;
-    expect(support).toEqual({ stripeUrl: PUBLIC.SUPPORT_STRIPE_URL, solanaAddress: PUBLIC.SUPPORT_SOLANA_ADDRESS, usdcMint: 'EPjFWdd5AufqSSqeM2qN1xzybapC8G4wEGGkZwyTDt1v', label: 'Solume support' });
+    expect(support).toEqual({ stripeUrl: PUBLIC.SUPPORT_STRIPE_URL, solanaAddress: PUBLIC.SUPPORT_SOLANA_ADDRESS, usdcMint: 'EPjFWdd5AufqSSqeM2qN1xzybapC8G4wEGGkZwyTDt1v', label: 'Solume', message: 'Support Solume' });
   });
 
   it('operational endpoints are owner-only: 404 without a configured token, 401 without / with a wrong bearer token', async () => {

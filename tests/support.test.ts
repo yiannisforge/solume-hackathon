@@ -5,7 +5,7 @@ import { renderToStaticMarkup } from 'react-dom/server';
 import { describe, expect, it } from 'vitest';
 import type { SupportConfigResponse } from '../src/shared/api-types';
 import { USDC_MINT } from '../src/shared/eligibility';
-import { SUPPORT_LABEL, isStripePaymentLink, normalizeAmount, solanaPayUrl } from '../src/shared/support';
+import { SUPPORT_LABEL, SUPPORT_MESSAGE, isStripePaymentLink, normalizeAmount, solanaPayUrl } from '../src/shared/support';
 import { QrSvg } from '../src/frontend/pages/SupportPage';
 import { addr, liveCore, testApp } from './helpers';
 
@@ -19,7 +19,7 @@ describe('Solana Pay transfer requests', () => {
     expect(p.get('amount')).toBe('0.05');
     expect(p.get('spl-token')).toBeNull();
     expect(p.get('label')).toBe(SUPPORT_LABEL);
-    expect(sol).toContain('label=Solume%20support'); // percent-encoded spaces, never "+"
+    expect(sol).toContain('label=Solume&message=Support%20Solume'); // public metadata; percent-encoded spaces, never "+"; no memo
     const usdc = solanaPayUrl(WALLET, 'USDC', '5')!;
     expect(new URLSearchParams(usdc.slice(usdc.indexOf('?') + 1)).get('spl-token')).toBe(USDC_MINT);
     expect(USDC_MINT).toBe('EPjFWdd5AufqSSqeM2qN1xzybapC8G4wEGGkZwyTDt1v');
@@ -53,8 +53,9 @@ describe('Solana Pay transfer requests', () => {
 
   it('GET /api/support serves the public configuration, or nulls when it is not configured (graceful state)', async () => {
     const core = liveCore();
-    const unset = await testApp(core)<SupportConfigResponse>('/api/support');
-    expect(unset).toEqual({ stripeUrl: null, solanaAddress: null, usdcMint: USDC_MINT, label: SUPPORT_LABEL });
+    // Production vars now carry the public values, so the unconfigured case is forced explicitly.
+    const unset = await testApp(core, { SUPPORT_STRIPE_URL: '', SUPPORT_SOLANA_ADDRESS: '' })<SupportConfigResponse>('/api/support');
+    expect(unset).toEqual({ stripeUrl: null, solanaAddress: null, usdcMint: USDC_MINT, label: SUPPORT_LABEL, message: SUPPORT_MESSAGE });
     const set = await testApp(core, { SUPPORT_STRIPE_URL: 'https://buy.stripe.com/abc', SUPPORT_SOLANA_ADDRESS: WALLET })<SupportConfigResponse>('/api/support');
     expect(set).toMatchObject({ stripeUrl: 'https://buy.stripe.com/abc', solanaAddress: WALLET });
     // Anything that is not a Stripe Payment Link or a Solana address is dropped, not served.

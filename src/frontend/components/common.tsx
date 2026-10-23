@@ -13,10 +13,14 @@ export function CopyButton({ value, label }: { value: string; label?: string }) 
       aria-label={`Copy ${label ?? 'address'}`}
       onClick={(e) => {
         e.stopPropagation();
-        void navigator.clipboard?.writeText(value).then(() => {
-          setCopied(true);
-          window.setTimeout(() => setCopied(false), 1200);
-        });
+        void navigator.clipboard
+          ?.writeText(value)
+          .then(() => {
+            setCopied(true);
+            window.setTimeout(() => setCopied(false), 1200);
+          })
+          // A browser that denies clipboard access just leaves the ⧉ unchanged (the value is visible beside it).
+          .catch(() => undefined);
       }}
     >
       {copied ? '✓' : '⧉'}
