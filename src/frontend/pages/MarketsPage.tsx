@@ -167,6 +167,8 @@ export function MarketsPage() {
             <option value="lp_sol">Sort: {tf} SOL LP score</option>
             <option value="lp_usdc">Sort: {tf} USDC LP score</option>
             <option value="vol_tvl">Sort: {tf} Vol/TVL</option>
+            <option value="sol_pool_volume">Sort: {tf} SOL pool volume</option>
+            <option value="usdc_pool_volume">Sort: {tf} USDC pool volume</option>
             {LP_SORT_ALIASES.has(sort) ? <option value={sort}>Sort: {tf} LP score (best of SOL / USDC)</option> : null}
             <option value="change">Sort: {tf} change</option>
             <option value="price">Sort: price</option>

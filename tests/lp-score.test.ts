@@ -312,7 +312,7 @@ describe('LP score universe (API)', () => {
   });
 
   it('scores do not depend on the page, filter or expanded asset; SOL and USDC LP SCOREs are the best pool of each quote; sortable per quote and by Vol/TVL', async () => {
-    const { api } = await seed();
+    const { api, core } = await seed();
     const all = await api<AssetListResponse>('/api/assets?timeframe=24h');
     expect(all.lpReady).toBe(true);
     const page2 = await api<AssetListResponse>('/api/assets?timeframe=24h&limit=1&offset=1');
@@ -353,6 +353,31 @@ describe('LP score universe (API)', () => {
     expect(byTurnover.items[0]!.volTvl).toBeCloseTo(12, 6);
     expect(byTurnover.items[1]!.volTvl).toBeCloseTo(80_000 / 12_000, 6);
     expect((await api<AssetListResponse>('/api/assets?timeframe=24h&sort=vol_tvl&direction=asc')).items.map((a) => a.mint)).toEqual([TTWO, SPCX]);
+    // SOL / USDC pool volume: the highest selected-timeframe volume among the asset's live eligible Meteora pools of that quote (never a sum);
+    // an asset without such a pool has no value and sorts last in both directions. TTWO: USDC 150k / SOL 80k at 24H; SPCX: USDC 30k, no SOL pool.
+    const byUsdcVol = await api<AssetListResponse>('/api/assets?timeframe=24h&sort=usdc_pool_volume');
+    expect(byUsdcVol.items.map((a) => [a.symbol, a.usdcPoolVolume, a.solPoolVolume])).toEqual([
+      ['TTWO', 150_000, 80_000],
+      ['SPCX', 30_000, null],
+    ]);
+    expect((await api<AssetListResponse>('/api/assets?timeframe=24h&sort=usdc_pool_volume&direction=asc')).items.map((a) => a.mint)).toEqual([SPCX, TTWO]);
+    expect((await api<AssetListResponse>('/api/assets?timeframe=24h&sort=sol_pool_volume')).items.map((a) => a.mint)).toEqual([TTWO, SPCX]);
+    expect((await api<AssetListResponse>('/api/assets?timeframe=24h&sort=sol_pool_volume&direction=asc')).items.map((a) => a.mint)).toEqual([TTWO, SPCX]); // no SOL pool → still last
+    // The same keys follow the timeframe: 1H uses Meteora's 1H pool volumes (TTWO USDC 9k > SPCX USDC 4k; TTWO SOL 500), 5M the last complete bucket (TTWO USDC 1,000; SOL 50).
+    const h1 = await api<AssetListResponse>('/api/assets?timeframe=1h&sort=usdc_pool_volume');
+    expect(h1.items.map((a) => [a.symbol, a.usdcPoolVolume, a.solPoolVolume])).toEqual([
+      ['TTWO', 9_000, 500],
+      ['SPCX', 4_000, null],
+    ]);
+    await api<AssetListResponse>('/api/assets?timeframe=5m&limit=1'); // 5M history is fetched once the timeframe is wanted…
+    await core.tick(); // …by the next background pass
+    const m5 = await api<AssetListResponse>('/api/assets?timeframe=5m&sort=sol_pool_volume');
+    expect(m5.items[0]).toMatchObject({ symbol: 'TTWO', usdcPoolVolume: 1_000, solPoolVolume: 50 });
+    // Composition with the quote filter: the filter decides membership, the sort only the order.
+    expect((await api<AssetListResponse>('/api/assets?timeframe=24h&quote=sol&sort=sol_pool_volume')).items.map((a) => a.mint)).toEqual([TTWO]);
+    expect((await api<AssetListResponse>('/api/assets?timeframe=24h&quote=both&sort=sol_pool_volume')).items.map((a) => a.mint)).toEqual([TTWO]);
+    expect((await api<AssetListResponse>('/api/assets?timeframe=24h&quote=usdc&sort=usdc_pool_volume&direction=asc')).items.map((a) => a.mint)).toEqual([SPCX, TTWO]);
+    expect((await api<AssetListResponse>('/api/assets?timeframe=24h&quote=all&sort=usdc_pool_volume&search=SPCX')).items.map((a) => a.mint)).toEqual([SPCX]);
     // Liquidity: the current (≤ 60 s) TVL summed over the asset's live Meteora pools, not the stored summary.
     expect((await api<AssetListResponse>('/api/assets?timeframe=24h&sort=liquidity')).items.map((a) => a.mint)).toEqual([TTWO, SPCX]); // TTWO 90k + 12k vs SPCX 2.5k
     expect((await api<AssetListResponse>('/api/assets?timeframe=24h&sort=liquidity&direction=asc')).items.map((a) => a.mint)).toEqual([SPCX, TTWO]);

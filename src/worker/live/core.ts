@@ -133,6 +133,12 @@ export interface LiveResponse {
   volTvl: Record<string, number>;
   /** Sort key: per asset, the sum of the current TVL of its live, displayable Meteora pools (same freshness as the pool rows). */
   liquidity: Record<string, number>;
+  /**
+   * Sort keys: per asset and quote, the highest request.tf volume among its live, displayable Meteora pools of that
+   * quote (SOL = WSOL-quoted, USDC = canonical-USDC-quoted) — the same value the pool rows show, never a sum; absent
+   * when the asset has no such pool with a live volume for the timeframe.
+   */
+  poolVolume: Record<string, Partial<Record<QuoteKind, number>>>;
   /** The universe is live enough to rank request.tf (otherwise lp / bestLp are empty: scores warming up). */
   lpReady: boolean;
 }
@@ -608,7 +614,7 @@ export class LiveMarketCore {
       const sc = universe.scores.get(a);
       if (sc) lp[a] = sc;
     }
-    return { now, tokens, pools, discovered, lp, bestLp: universe.best, volTvl: universe.turnover, liquidity: universe.liquidity, lpReady: universe.ready };
+    return { now, tokens, pools, discovered, lp, bestLp: universe.best, volTvl: universe.turnover, liquidity: universe.liquidity, poolVolume: universe.poolVolume, lpReady: universe.ready };
   }
 
   /**
@@ -672,10 +678,25 @@ export class LiveMarketCore {
         if (input) inputs.push(input);
       }
     }
+    // Highest selected-timeframe pool volume per asset and quote (the SOL / USDC pool-volume sort keys): the same live
+    // (≤ 60 s) figure the pool rows display, over the same displayable Meteora pools; independent of LP readiness.
+    const poolVolume: Record<string, Partial<Record<QuoteKind, number>>> = {};
+    for (const p of this.pools.values()) {
+      if (p.missing || now - p.at > LIVE_MAX_AGE_MS) continue;
+      if (dexFamily(p.dexId) !== LP_UNIVERSE_FAMILY) continue;
+      if ((p.liquidityUsd ?? 0) < 100 && !((p.volume['24h'] ?? 0) > 0) && !((p.volume[tf] ?? 0) > 0)) continue;
+      const quoteMint = QUOTES.has(p.baseMint) ? p.baseMint : p.quoteMint;
+      const quote: QuoteKind | null = quoteMint === USDC_MINT ? 'USDC' : quoteMint === WSOL_MINT ? 'SOL' : null;
+      const volume = this.withWindows(p, now).volume[tf];
+      if (quote === null || volume === null) continue;
+      const mint = QUOTES.has(p.baseMint) ? p.quoteMint : p.baseMint;
+      const cur = (poolVolume[mint] ??= {});
+      if (cur[quote] === undefined || volume > cur[quote]) cur[quote] = volume;
+    }
     const scores = scoreUniverse(inputs);
     const best = Object.fromEntries(bestByAssetQuote(inputs, scores));
     const turnover = Object.fromEntries(maxTurnoverByAsset(inputs));
-    const entry: LpUniverse = { at: now, ready, coverage, scores, best, turnover, liquidity };
+    const entry: LpUniverse = { at: now, ready, coverage, scores, best, turnover, liquidity, poolVolume };
     this.lpCache.set(tf, entry);
     return entry;
   }
@@ -731,6 +752,7 @@ interface LpUniverse {
   best: Record<string, Partial<Record<QuoteKind, BestPool>>>;
   turnover: Record<string, number>;
   liquidity: Record<string, number>;
+  poolVolume: Record<string, Partial<Record<QuoteKind, number>>>;
 }
 
 function withTimeout<T>(p: Promise<T>, ms: number): Promise<T | undefined> {

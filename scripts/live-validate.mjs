@@ -224,6 +224,58 @@ log();
   check(sums.length > 0 && sums.every((s, i) => i === 0 || s.sum <= sums[i - 1].sum * 1.05), `cards sorted by liquidity are in descending order of live Meteora pool TVL (within refresh drift)`);
 }
 
+// ---- SOL / USDC pool-volume sorts: asset value = max selected-timeframe volume over its eligible pools of that quote ----
+{
+  log();
+  log(`## SOL / USDC pool-volume sorts (every timeframe; value = max over the asset's eligible Meteora pools of that quote, never a sum)`);
+  log();
+  const sortKey = { SOL: 'sol_pool_volume', USDC: 'usdc_pool_volume' };
+  const field = { SOL: 'solPoolVolume', USDC: 'usdcPoolVolume' };
+  for (const tf of ['5m', '1h', '6h', '24h']) {
+    for (const q of ['SOL', 'USDC']) {
+      const desc = await get(`${BASE}/api/assets?timeframe=${tf}&sort=${sortKey[q]}&limit=50`);
+      const vals = desc.items.map((a) => a[field[q]]);
+      const firstNull = vals.indexOf(null);
+      const nums = vals.filter((v) => v !== null);
+      check(nums.length > 0 && nums.every((v, i) => i === 0 || v <= nums[i - 1]) && (firstNull === -1 || vals.slice(firstNull).every((v) => v === null)), `${tf}: sort=${sortKey[q]} descending — ${nums.length} valued assets in descending order (top ${nums.slice(0, 4).map((v) => usd(v)).join(', ')}), ${vals.length - nums.length} without a ${q} pool value at the end`);
+      const asc = await get(`${BASE}/api/assets?timeframe=${tf}&sort=${sortKey[q]}&direction=asc&limit=50`);
+      const avals = asc.items.map((a) => a[field[q]]);
+      const anums = avals.filter((v) => v !== null);
+      const aFirstNull = avals.indexOf(null);
+      check(anums.every((v, i) => i === 0 || v >= anums[i - 1]) && (aFirstNull === -1 || avals.slice(aFirstNull).every((v) => v === null)) && (anums.length === 0 || avals[0] !== null), `${tf}: sort=${sortKey[q]} ascending — smallest valid value first (${anums.length ? usd(anums[0]) : '-'}), assets without a value still last`);
+      // Proof on the pools endpoint for the top cards: value = max(selected-timeframe volume of eligible Meteora pools of that quote).
+      const proofs = [];
+      for (const a of desc.items.slice(0, 5)) {
+        const p = await get(`${BASE}/api/assets/${a.mint}/pools?timeframe=${tf}`);
+        const pools = p.pools.filter((x) => x.family === 'meteora' && x.quoteKind === q && x.liveAt !== null && x.volumes[tf] !== null);
+        const max = pools.length ? Math.max(...pools.map((x) => x.volumes[tf])) : null;
+        proofs.push({ symbol: a.symbol, served: a[field[q]], max, n: pools.length, sum: pools.reduce((s, x) => s + x.volumes[tf], 0) });
+      }
+      log(`- ${tf} ${q}: ${proofs.map((r) => `${r.symbol} ${usd(r.served)} = max of ${r.n} ${q} pools ${usd(r.max)}${r.n > 1 ? ` (sum would be ${usd(r.sum)})` : ''}`).join(' · ')}`);
+      const distinguishable = proofs.filter((r) => r.n > 1 && !near(r.max, r.sum, 0.001));
+      check(proofs.every((r) => r.max !== null && near(r.served, r.max, 0.25)), `${tf} ${q}: served value = max over eligible ${q} pools for the top ${proofs.length} cards (within refresh drift)`);
+      if (distinguishable.length > 0) check(distinguishable.every((r) => !near(r.served, r.sum, 0.001)), `${tf} ${q}: the value is the maximum, not the sum (${distinguishable.map((r) => `${r.symbol} ${usd(r.served)} ≠ Σ ${usd(r.sum)}`).join(', ')})`);
+      else log(`- ${tf} ${q}: max = sum for these cards (their other ${q} pools had no ${tf} volume), so max-vs-sum cannot be told apart here`);
+    }
+  }
+  // Composition with the quote filter, search, issuer and type; progressive loading under the new sort.
+  const solOnly = await get(`${BASE}/api/assets?timeframe=1h&quote=sol&sort=sol_pool_volume&limit=50`);
+  check(solOnly.items.every((a) => a.solPoolVolume !== null || a.meteora?.sol) && solOnly.items.map((a) => a.solPoolVolume ?? -1).every((v, i, arr) => i === 0 || v <= arr[i - 1] || v === -1), `quote=sol + sort=sol_pool_volume: ${solOnly.total} assets, every one with an eligible SOL pool, ordered by its highest SOL pool volume`);
+  const bothSol = await get(`${BASE}/api/assets?timeframe=1h&quote=both&sort=sol_pool_volume&limit=50`);
+  check(bothSol.items.every((a) => a.meteora?.sol && a.meteora?.usdc) && bothSol.items.filter((a) => a.solPoolVolume !== null).map((a) => a.solPoolVolume).every((v, i, arr) => i === 0 || v <= arr[i - 1]), `quote=both + sort=sol_pool_volume: ${bothSol.total} assets with both quotes, ordered by the SOL pool volume only`);
+  const allUsdc = await get(`${BASE}/api/assets?timeframe=1h&quote=all&sort=usdc_pool_volume&limit=100`);
+  const uvals = allUsdc.items.map((a) => a.usdcPoolVolume);
+  const uNull = uvals.indexOf(null);
+  check(uNull > 0 && uvals.slice(uNull).every((v) => v === null), `quote=all + sort=usdc_pool_volume: ${uNull} assets with a USDC pool volume first, ${uvals.length - uNull} without one at the end (of ${allUsdc.total})`);
+  const combo = await get(`${BASE}/api/assets?timeframe=1h&sort=usdc_pool_volume&issuer=backpack&type=stock&search=T`);
+  check(combo.items.every((a) => a.issuerId === 'backpack' && a.assetType === 'stock' && /t/i.test(`${a.symbol} ${a.name}`)) && combo.items.map((a) => a.usdcPoolVolume ?? -1).every((v, i, arr) => i === 0 || v <= arr[i - 1] || v === -1), `sort=usdc_pool_volume + issuer=backpack + type=stock + search=T → ${combo.items.map((a) => a.symbol).join(', ') || 'none'} (filtered, ordered)`);
+  const b1 = await get(`${BASE}/api/assets?timeframe=1h&sort=sol_pool_volume&limit=20&offset=0`);
+  const b2 = await get(`${BASE}/api/assets?timeframe=1h&sort=sol_pool_volume&limit=20&offset=20`);
+  const lastOf1 = b1.items[b1.items.length - 1]?.solPoolVolume ?? null;
+  const firstOf2 = b2.items[0]?.solPoolVolume ?? null;
+  check(b1.total === b2.total && new Set([...b1.items, ...b2.items].map((a) => a.mint)).size === b1.items.length + b2.items.length && (firstOf2 === null || (lastOf1 !== null && firstOf2 <= lastOf1)), `progressive loading under sort=sol_pool_volume: batches 0 and 20 are disjoint (${b1.items.length} + ${b2.items.length} of ${b1.total}) and the second continues the order (${usd(lastOf1)} → ${usd(firstOf2)})`);
+}
+
 // ---- Progressive loading: batches of 20 cover the filtered total exactly once; no site footer ----
 {
   log();

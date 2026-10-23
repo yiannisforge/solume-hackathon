@@ -89,6 +89,9 @@ export interface AssetListItem {
   bestLpUsdc: BestLpView | null;
   /** Sort key: the highest selected-timeframe Vol/TVL among the asset's eligible Meteora pools (live volume, liquidity ≥ $100); null = none. */
   volTvl: number | null;
+  /** Sort keys: the highest selected-timeframe volume among the asset's live eligible Meteora SOL-quoted / USDC-quoted pools (the pool rows' own figure, never a sum); null = no such pool with a live volume. */
+  solPoolVolume: number | null;
+  usdcPoolVolume: number | null;
   /** The asset's main Meteora pools for the selected timeframe (by volume), and how many others it has; null = not requested (beyond the page). */
   meteora: { usdc: PoolView | null; sol: PoolView | null; otherCount: number } | null;
   /** Token links (explorers, GMGN). */

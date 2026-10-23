@@ -58,7 +58,7 @@ export type CandidateStatus = (typeof CANDIDATE_STATUSES)[number];
  * Vol/TVL among its eligible Meteora pools. lp (and its older aliases lp_1h / lp_24h / best_lp) = the better of the
  * two quote scores, kept for saved URLs only.
  */
-export const SORT_FIELDS = ['volume', 'price', 'change', 'liquidity', 'pools', 'symbol', 'name', 'first_seen', 'lp_sol', 'lp_usdc', 'vol_tvl', 'lp', 'lp_1h', 'lp_24h', 'best_lp'] as const;
+export const SORT_FIELDS = ['volume', 'price', 'change', 'liquidity', 'pools', 'symbol', 'name', 'first_seen', 'lp_sol', 'lp_usdc', 'vol_tvl', 'sol_pool_volume', 'usdc_pool_volume', 'lp', 'lp_1h', 'lp_24h', 'best_lp'] as const;
 export type AssetSortField = (typeof SORT_FIELDS)[number];
 export const LP_SORT_ALIASES: ReadonlySet<AssetSortField> = new Set<AssetSortField>(['lp', 'lp_1h', 'lp_24h', 'best_lp']);
 

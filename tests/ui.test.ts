@@ -102,6 +102,8 @@ const asset = (overrides: Partial<AssetListItem> = {}): AssetListItem => ({
   bestLpSol: best('P-SOL', 'TTWO / SOL', 60),
   bestLpUsdc: best('P-USDC', 'TTWO / USDC', 97),
   volTvl: 4,
+  solPoolVolume: 10_600,
+  usdcPoolVolume: 105_000,
   meteora: { usdc: pool('P-USDC', 'TTWO / USDC'), sol: pool('P-SOL', 'TTWO / SOL', { quoteKind: 'SOL', lp: lp(60) }), otherCount: 4 },
   links: [
     { label: 'Solscan', url: 'https://solscan.io/token/TTWofwAge91oFhZs7kpQdyrVRkmevgM88xijGvQFbKo' },
