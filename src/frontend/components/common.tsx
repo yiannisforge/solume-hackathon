@@ -2,14 +2,15 @@ import { useState, type ReactNode } from 'react';
 import { STATUS_DISPLAY, type AssetStatus, type CandidateStatus } from '../../shared/domain';
 import type { ExternalLink } from '../../shared/api-types';
 import { safeHref, shortAddress } from '../lib/format';
+import { Icon } from './Icon';
 
 export function CopyButton({ value, label }: { value: string; label?: string }) {
   const [copied, setCopied] = useState(false);
   return (
     <button
       type="button"
-      className="copy"
-      title={`Copy ${label ?? 'address'}`}
+      className={copied ? 'copy is-copied' : 'copy'}
+      title={copied ? 'Copied' : `Copy ${label ?? 'address'}`}
       aria-label={`Copy ${label ?? 'address'}`}
       onClick={(e) => {
         e.stopPropagation();
@@ -19,11 +20,11 @@ export function CopyButton({ value, label }: { value: string; label?: string }) 
             setCopied(true);
             window.setTimeout(() => setCopied(false), 1200);
           })
-          // A browser that denies clipboard access just leaves the ⧉ unchanged (the value is visible beside it).
+          // A browser that denies clipboard access just leaves the icon unchanged (the value is visible beside it).
           .catch(() => undefined);
       }}
     >
-      {copied ? '✓' : '⧉'}
+      <Icon name={copied ? 'check' : 'copy'} size={13} />
     </button>
   );
 }
@@ -58,7 +59,7 @@ export function StatusBadge({ status }: { status: AssetStatus | CandidateStatus 
   );
 }
 
-export function Badge({ children, tone = 'accent', title }: { children: ReactNode; tone?: 'accent' | 'muted' | 'warn'; title?: string }) {
+export function Badge({ children, tone = 'accent', title }: { children: ReactNode; tone?: 'accent' | 'muted' | 'warn' | 'signal'; title?: string }) {
   return (
     <span className={`badge badge-${tone}`} title={title}>
       {children}

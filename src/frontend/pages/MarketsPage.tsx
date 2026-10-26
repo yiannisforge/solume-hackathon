@@ -3,6 +3,7 @@ import type { FiltersResponse } from '../../shared/api-types';
 import { ASSET_TYPE_LABELS, DEFAULT_TIMEFRAME, LP_SORT_ALIASES, QUOTE_FILTERS, SORT_FIELDS, TIMEFRAMES, type AssetSortField, type QuoteFilter, type SortDirection, type Timeframe } from '../../shared/domain';
 import { AssetBatch } from '../components/AssetBatch';
 import { EmptyState, ErrorBanner } from '../components/common';
+import { Icon } from '../components/Icon';
 import { LoadMore } from '../components/LoadMore';
 import { TIMEFRAME_SHORT, TimeframeSelect } from '../components/TimeframeSelect';
 import { useApi } from '../hooks/useApi';
@@ -28,6 +29,8 @@ export function MarketsPage() {
   const includeAll = qs.get('all') === '1';
   const [search, setSearch] = useState(qs.get('q') ?? '');
   const [debounced, setDebounced] = useState(search);
+  // Narrow screens fold the filter row behind a "Filters" button; wide screens always show it (CSS).
+  const [filtersOpen, setFiltersOpen] = useState(false);
 
   useEffect(() => {
     const id = window.setTimeout(() => {
@@ -86,113 +89,155 @@ export function MarketsPage() {
   const openMint = qs.get('open');
   // Stable, so memoised cards do not re-render when the page does.
   const onToggleOthers = useCallback((mint: string, open: boolean) => setQs({ open: open ? mint : null }), [setQs]);
-  const filtered = Boolean(type || issuer || status || fee !== 'all' || quote !== 'all' || newOnly || debounced || includeAll);
+  const activeFilters = [type, issuer, status, fee !== 'all', quote !== 'all', newOnly, includeAll].filter(Boolean).length;
+  const filtered = activeFilters > 0 || Boolean(debounced);
   const tf = TIMEFRAME_SHORT[timeframe];
+  const clearFilters = () =>
+    setQs({
+      type: null,
+      issuer: null,
+      status: null,
+      fee: null,
+      quote: null,
+      new: null,
+      all: null,
+      q: null,
+    });
 
   return (
     <div className="page markets">
-      <div className="market-toolbar">
-        <TimeframeSelect value={timeframe} onChange={(v) => setQs({ tf: v === DEFAULT_TIMEFRAME ? null : v })} />
-        <input
-          type="search"
-          className={debounced ? 'is-set' : undefined}
-          placeholder="Search symbol, name or mint"
-          value={search}
-          onChange={(e) => setSearch(e.target.value)}
-          aria-label="Search assets"
-          maxLength={64}
-        />
-        <select className={type ? 'is-set' : undefined} value={type} onChange={(e) => setQs({ type: e.target.value || null })} aria-label="Asset type">
-          <option value="">All types</option>
-          {(filters.data?.assetTypes ?? []).map((t) => (
-            <option key={t.id} value={t.id}>
-              {ASSET_TYPE_LABELS[t.id]} ({t.count})
-            </option>
-          ))}
-        </select>
-        <select className={issuer ? 'is-set' : undefined} value={issuer} onChange={(e) => setQs({ issuer: e.target.value || null })} aria-label="Issuer">
-          <option value="">All issuers</option>
-          {(filters.data?.issuers ?? []).map((i) => (
-            <option key={i.id} value={i.id}>
-              {i.name} ({i.count})
-            </option>
-          ))}
-        </select>
-        <select
-          className={fee !== 'all' ? 'is-set' : undefined}
-          value={fee}
-          onChange={(e) => setQs({ fee: e.target.value === 'all' ? null : e.target.value })}
-          aria-label="Transfer fee"
-        >
-          <option value="all">Transfer fee: all</option>
-          <option value="none">No fee</option>
-          <option value="bearing">Fee-bearing</option>
-        </select>
-        <select
-          className={quote !== 'all' ? 'is-set' : undefined}
-          value={quote}
-          onChange={(e) => setQs({ quote: e.target.value === 'all' ? null : e.target.value })}
-          aria-label="Quote pools"
-          title="Which quote currency the asset's eligible Meteora pools must include (SOL = WSOL, USDC = canonical USDC)"
-        >
-          <option value="all">Quote pools: All</option>
-          <option value="sol">Quote pools: SOL</option>
-          <option value="usdc">Quote pools: USDC</option>
-          <option value="both">Quote pools: Both</option>
-        </select>
-        <select
-          className={status ? 'is-set' : undefined}
-          value={status}
-          onChange={(e) => setQs({ status: e.target.value || null })}
-          aria-label="Verification status"
-        >
-          <option value="">All verified</option>
-          <option value="verified">Verified (issuer)</option>
-          <option value="corroborated">Verified (independent)</option>
-        </select>
-        <label className={`toggle ${newOnly ? 'is-set' : ''}`}>
-          <input type="checkbox" checked={newOnly} onChange={(e) => setQs({ new: e.target.checked ? '1' : null })} />
-          New only
-        </label>
-        <label
-          className={`toggle ${includeAll ? 'is-set' : ''}`}
-          title="Off: only assets with at least one eligible Meteora USDC or SOL pool. On: every verified asset, including those without a Meteora pool."
-        >
-          <input type="checkbox" checked={includeAll} onChange={(e) => setQs({ all: e.target.checked ? '1' : null })} />
-          Include assets without Meteora pools
-        </label>
-        <span className="sort-ctl">
-          <select className={sort !== 'volume' ? 'is-set' : undefined} value={sort} onChange={(e) => onSortField(e.target.value as AssetSortField)} aria-label="Sort by">
-            <option value="volume">Sort: {tf} token volume</option>
-            <option value="lp_sol">Sort: {tf} SOL LP score</option>
-            <option value="lp_usdc">Sort: {tf} USDC LP score</option>
-            <option value="vol_tvl">Sort: {tf} Vol/TVL</option>
-            <option value="sol_vol_tvl">Sort: {tf} SOL Vol/TVL</option>
-            <option value="usdc_vol_tvl">Sort: {tf} USDC Vol/TVL</option>
-            <option value="sol_pool_volume">Sort: {tf} SOL pool volume</option>
-            <option value="usdc_pool_volume">Sort: {tf} USDC pool volume</option>
-            {LP_SORT_ALIASES.has(sort) ? <option value={sort}>Sort: {tf} LP score (best of SOL / USDC)</option> : null}
-            <option value="change">Sort: {tf} change</option>
-            <option value="price">Sort: price</option>
-            <option value="liquidity">Sort: liquidity</option>
-            <option value="symbol">Sort: symbol</option>
-            <option value="first_seen">Sort: newest</option>
-          </select>
-          <button type="button" className="dir-btn" onClick={toggleDirection} aria-label={direction === 'desc' ? 'Descending (click for ascending)' : 'Ascending (click for descending)'} title={direction === 'desc' ? 'Descending' : 'Ascending'}>
-            {direction === 'desc' ? '↓' : '↑'}
+      <div className="toolbar">
+        <div className="toolbar-row toolbar-primary">
+          <TimeframeSelect value={timeframe} onChange={(v) => setQs({ tf: v === DEFAULT_TIMEFRAME ? null : v })} />
+          <label className={`search ${debounced ? 'is-set' : ''}`}>
+            <Icon name="search" size={14} />
+            <input type="search" placeholder="Search symbol, name or mint" value={search} onChange={(e) => setSearch(e.target.value)} aria-label="Search assets" maxLength={64} />
+          </label>
+          <span className="sort-ctl">
+            <span className="ctl-label" aria-hidden="true">
+              Sort
+            </span>
+            <select className={sort !== 'volume' ? 'is-set' : undefined} value={sort} onChange={(e) => onSortField(e.target.value as AssetSortField)} aria-label="Sort by">
+              <option value="volume">{tf} token volume</option>
+              <option value="lp_sol">{tf} SOL LP score</option>
+              <option value="lp_usdc">{tf} USDC LP score</option>
+              <option value="vol_tvl">{tf} Vol/TVL</option>
+              <option value="sol_vol_tvl">{tf} SOL Vol/TVL</option>
+              <option value="usdc_vol_tvl">{tf} USDC Vol/TVL</option>
+              <option value="sol_pool_volume">{tf} SOL pool volume</option>
+              <option value="usdc_pool_volume">{tf} USDC pool volume</option>
+              {LP_SORT_ALIASES.has(sort) ? <option value={sort}>{tf} LP score (best of SOL / USDC)</option> : null}
+              <option value="change">{tf} change</option>
+              <option value="price">Price</option>
+              <option value="liquidity">Liquidity</option>
+              <option value="symbol">Symbol</option>
+              <option value="first_seen">Newest</option>
+            </select>
+            <button
+              type="button"
+              className="dir-btn"
+              onClick={toggleDirection}
+              aria-label={direction === 'desc' ? 'Descending (click for ascending)' : 'Ascending (click for descending)'}
+              title={direction === 'desc' ? 'Descending' : 'Ascending'}
+            >
+              <Icon name={direction === 'desc' ? 'arrow-down' : 'arrow-up'} size={14} />
+            </button>
+          </span>
+          <button
+            type="button"
+            className={`filters-toggle ${activeFilters > 0 ? 'is-set' : ''}`}
+            aria-expanded={filtersOpen}
+            aria-controls="market-filters"
+            onClick={() => setFiltersOpen((v) => !v)}
+          >
+            <Icon name="filter" size={14} />
+            Filters
+            {activeFilters > 0 ? <span className="count">{activeFilters}</span> : null}
           </button>
-        </span>
-        <div className="market-stats">
-          {refreshing ? <span className="spinner" aria-label="Updating" title="Updating in the background; current values stay visible" /> : null}
-          {first?.status === 'ok' && first.stats ? (
-            <>
-              <span>
-                <b>{first.total}</b> {first.total === 1 ? 'asset' : 'assets'}
-              </span>
-              <span title={`Sum of live (≤ 60 s) Jupiter token-level volume for the selected timeframe over ${first.stats.liveCount} assets with live data — not Meteora pool volume`}>
-                <b>{formatUsdCompact(first.stats.totalVolume)}</b> {TIMEFRAME_SHORT[shownTf]} token volume
-              </span>
-            </>
+          <div className="market-stats">
+            {refreshing ? <span className="spinner" aria-label="Updating" title="Updating in the background; current values stay visible" /> : null}
+            {first?.status === 'ok' && first.stats ? (
+              <>
+                <span className="stat">
+                  <b>{first.total}</b>
+                  <span className="stat-label">{first.total === 1 ? 'asset' : 'assets'}</span>
+                </span>
+                <span
+                  className="stat"
+                  title={`Sum of live (≤ 60 s) Jupiter token-level volume for the selected timeframe over ${first.stats.liveCount} assets with live data — not Meteora pool volume`}
+                >
+                  <b>{formatUsdCompact(first.stats.totalVolume)}</b>
+                  <span className="stat-label">{TIMEFRAME_SHORT[shownTf]} token volume</span>
+                </span>
+              </>
+            ) : null}
+          </div>
+        </div>
+        <div id="market-filters" className={`toolbar-row toolbar-filters ${filtersOpen ? 'is-open' : ''}`}>
+          <select className={type ? 'is-set' : undefined} value={type} onChange={(e) => setQs({ type: e.target.value || null })} aria-label="Asset type">
+            <option value="">All types</option>
+            {(filters.data?.assetTypes ?? []).map((t) => (
+              <option key={t.id} value={t.id}>
+                {ASSET_TYPE_LABELS[t.id]} ({t.count})
+              </option>
+            ))}
+          </select>
+          <select className={issuer ? 'is-set' : undefined} value={issuer} onChange={(e) => setQs({ issuer: e.target.value || null })} aria-label="Issuer">
+            <option value="">All issuers</option>
+            {(filters.data?.issuers ?? []).map((i) => (
+              <option key={i.id} value={i.id}>
+                {i.name} ({i.count})
+              </option>
+            ))}
+          </select>
+          <select
+            className={quote !== 'all' ? 'is-set' : undefined}
+            value={quote}
+            onChange={(e) => setQs({ quote: e.target.value === 'all' ? null : e.target.value })}
+            aria-label="Quote pools"
+            title="Which quote currency the asset's eligible Meteora pools must include (SOL = WSOL, USDC = canonical USDC)"
+          >
+            <option value="all">Quote pools: All</option>
+            <option value="sol">Quote pools: SOL</option>
+            <option value="usdc">Quote pools: USDC</option>
+            <option value="both">Quote pools: Both</option>
+          </select>
+          <select
+            className={fee !== 'all' ? 'is-set' : undefined}
+            value={fee}
+            onChange={(e) => setQs({ fee: e.target.value === 'all' ? null : e.target.value })}
+            aria-label="Transfer fee"
+          >
+            <option value="all">Transfer fee: all</option>
+            <option value="none">No transfer fee</option>
+            <option value="bearing">Fee-bearing</option>
+          </select>
+          <select
+            className={status ? 'is-set' : undefined}
+            value={status}
+            onChange={(e) => setQs({ status: e.target.value || null })}
+            aria-label="Verification status"
+          >
+            <option value="">All verified</option>
+            <option value="verified">Verified (issuer)</option>
+            <option value="corroborated">Verified (independent)</option>
+          </select>
+          <label className={`toggle ${newOnly ? 'is-set' : ''}`}>
+            <input type="checkbox" checked={newOnly} onChange={(e) => setQs({ new: e.target.checked ? '1' : null })} />
+            New only
+          </label>
+          <label
+            className={`toggle ${includeAll ? 'is-set' : ''}`}
+            title="Off: only assets with at least one eligible Meteora USDC or SOL pool. On: every verified asset, including those without a Meteora pool."
+          >
+            <input type="checkbox" checked={includeAll} onChange={(e) => setQs({ all: e.target.checked ? '1' : null })} />
+            Include assets without Meteora pools
+          </label>
+          {filtered ? (
+            <button type="button" className="clear-btn" onClick={clearFilters}>
+              <Icon name="x" size={12} />
+              Clear
+            </button>
           ) : null}
         </div>
       </div>
@@ -218,22 +263,7 @@ export function MarketsPage() {
       {first?.status === 'ok' && first.mints.length === 0 ? (
         <EmptyState title={filtered ? 'No assets match these filters' : 'No tokenized-asset markets discovered yet'}>
           {filtered ? (
-            <button
-              type="button"
-              className="link-button"
-              onClick={() =>
-                setQs({
-                  type: null,
-                  issuer: null,
-                  status: null,
-                  fee: null,
-                  quote: null,
-                  new: null,
-                  all: null,
-                  q: null,
-                })
-              }
-            >
+            <button type="button" className="link-button" onClick={clearFilters}>
               Clear filters
             </button>
           ) : (

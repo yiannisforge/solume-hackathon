@@ -1,4 +1,5 @@
 import type { MouseEvent, ReactNode } from 'react';
+import { Icon } from './components/Icon';
 import { navigate, usePathname } from './hooks/useRouter';
 import { useNow } from './hooks/useNow';
 import { liveLabel, useLiveParts, windowLabel } from './lib/live';
@@ -12,14 +13,14 @@ const NAV = [
   { path: '/about', label: 'About' },
 ];
 
-function NavLink({ to, children, active, className }: { to: string; children: ReactNode; active: boolean; className?: string }) {
+function NavLink({ to, children, active, className, title }: { to: string; children: ReactNode; active: boolean; className?: string; title?: string }) {
   const onClick = (e: MouseEvent<HTMLAnchorElement>) => {
     if (e.metaKey || e.ctrlKey || e.shiftKey || e.button !== 0) return;
     e.preventDefault();
     navigate(to);
   };
   return (
-    <a href={to} onClick={onClick} className={`${active ? 'active' : ''} ${className ?? ''}`.trim() || undefined} aria-current={active ? 'page' : undefined}>
+    <a href={to} onClick={onClick} className={`${active ? 'active' : ''} ${className ?? ''}`.trim() || undefined} aria-current={active ? 'page' : undefined} title={title}>
       {children}
     </a>
   );
@@ -42,7 +43,7 @@ function StatusPill() {
       title={`Live · Xs = data freshness: every current value on screen was fetched within the last 60 seconds (X = the oldest). Updating = a replacement is on its way and still-fresh values stay visible.${win ? ` ${win}: the Meteora pool figures at 5M measure the last complete 5-minute interval, which ended before the fetch — not a rolling 5 minutes ending now.` : ''}`}
     >
       <span className="dot" />
-      {state.label}
+      <span className="pill-label">{state.label}</span>
       {win ? <span className="pill-window"> · {win}</span> : null}
     </span>
   );
@@ -89,11 +90,9 @@ export function App() {
               {n.label}
             </NavLink>
           ))}
-          <NavLink to="/support" active={path === '/support'} className="nav-support">
-            <span className="heart" aria-hidden="true">
-              ♥
-            </span>
-            Like Solume? Buy me a coffee!
+          <NavLink to="/support" active={path === '/support'} className="nav-support" title="Like Solume? Buy me a coffee">
+            <Icon name="heart" size={13} className="heart" />
+            Support
           </NavLink>
         </nav>
         <StatusPill />

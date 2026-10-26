@@ -6,10 +6,11 @@ import { useLiveExpiry } from '../hooks/useNow';
 import { changeClass, formatDate, formatPct, formatPrice, formatUsdCompact, timeAgo } from '../lib/format';
 import { isLiveAt } from '../lib/live';
 import { Address, Badge, ErrorBanner, Links, TokenIcon } from './common';
-import { BestLpCell, lpWindowText } from './LpScore';
+import { Icon } from './Icon';
+import { BestLpCell, ScoreMeter, lpWindowText } from './LpScore';
 import { PoolHead, PoolRow } from './PoolRows';
 import { TrendBox } from './Sparkline';
-import { TransferFeeBadge, TransferFeeText } from './TransferFee';
+import { TransferFeeText } from './TransferFee';
 
 const STRENGTH_LABEL: Record<string, string> = {
   first_party: 'Issuer source',
@@ -61,6 +62,7 @@ function LpHead({ best, quote, timeframe, ready, transferFee }: { best: BestLpVi
       <span className="lp-head-score">
         <BestLpCell best={best} timeframe={timeframe} ready={ready} transferFee={transferFee} />
       </span>
+      {best ? <ScoreMeter score={best.lp.score} size="lg" /> : <span className="lp-meter-empty" aria-hidden="true" />}
       <span
         className="lp-head-src"
         title={best ? `${[best.pair, best.dexName, best.info].filter(Boolean).join(' · ')} — pool ${best.address} (an asset can have several pools of the same pair; this is the one the score comes from)` : undefined}
@@ -102,7 +104,7 @@ function OtherPools({ a, timeframe, lpReady, onCount }: { a: AssetListItem; time
   return (
     <div className="other-pools">
       <div className="seg other-sort" role="group" aria-label="Sort other pools">
-        <span className="seg-label">Sort</span>
+        <span className="seg-label">Sort other pools</span>
         {(
           [
             ['volume', `${tf} Volume`],
@@ -172,8 +174,8 @@ interface CardProps {
 }
 
 /**
- * One token: identity, selected-timeframe market figures and price trend, the
- * selected-timeframe LP Score, its main Meteora pools, then compact token details.
+ * One token: identity, selected-timeframe market figures and price trend, the two
+ * selected-timeframe LP Scores (SOL / USDC), compact token details, then its main Meteora pools.
  * Memoised: re-renders only when its data changes or one of its values reaches the
  * 60 s live limit — a refresh in flight never blanks a still-valid value.
  */
@@ -204,26 +206,28 @@ export const AssetCard = memo(function AssetCard({ a, timeframe, lpReady, others
 
   return (
     <article className="card" aria-label={`${a.symbol} — ${a.underlyingName ?? a.name}`}>
-      <header className="card-head">
-        <TokenIcon url={a.logoUrl} symbol={a.symbol} size="lg" />
+      <div className="card-head">
         <div className="card-id">
-          <div className="card-title">
-            <span className="symbol">{a.symbol}</span>
-            {a.status === 'corroborated' ? (
-              <span className="corroborated-mark" title="Verified (independent): exact mint confirmed by sufficient trusted independent evidence; no issuer source">
-                ◇
-              </span>
-            ) : null}
-            {a.isNew ? (
-              <Badge>NEW ASSET</Badge>
-            ) : a.hasNewPool ? (
-              <Badge tone="muted" title="First eligible pool for this asset on a DEX, in the last 24 h">
-                NEW POOL
-              </Badge>
-            ) : null}
-          </div>
-          <div className="card-name" title={a.name}>
-            {a.underlyingName ?? a.name}
+          <TokenIcon url={a.logoUrl} symbol={a.symbol} size="lg" />
+          <div className="card-id-text">
+            <div className="card-title">
+              <span className="symbol">{a.symbol}</span>
+              {a.status === 'corroborated' ? (
+                <span className="corroborated-mark" title="Verified (independent): exact mint confirmed by sufficient trusted independent evidence; no issuer source">
+                  <Icon name="diamond" size={10} />
+                </span>
+              ) : null}
+              {a.isNew ? (
+                <Badge>NEW ASSET</Badge>
+              ) : a.hasNewPool ? (
+                <Badge tone="muted" title="First eligible pool for this asset on a DEX, in the last 24 h">
+                  NEW POOL
+                </Badge>
+              ) : null}
+            </div>
+            <div className="card-name" title={a.name}>
+              {a.underlyingName ?? a.name}
+            </div>
           </div>
         </div>
         <dl className="card-market">
@@ -241,12 +245,6 @@ export const AssetCard = memo(function AssetCard({ a, timeframe, lpReady, others
             </dt>
             <dd className="num strong">{live ? formatUsdCompact(a.volume) : '—'}</dd>
           </div>
-          <div>
-            <dt>Transfer fee</dt>
-            <dd>
-              <TransferFeeBadge fee={a.transferFee} />
-            </dd>
-          </div>
         </dl>
         <div className="card-spark">
           <TrendBox points={a.sparkline} timeframeLabel={tf} {...(live ? { trend: change } : {})} />
@@ -255,7 +253,48 @@ export const AssetCard = memo(function AssetCard({ a, timeframe, lpReady, others
           <LpHead best={a.bestLpSol} quote="SOL" timeframe={timeframe} ready={lpReady} transferFee={a.transferFee} />
           <LpHead best={a.bestLpUsdc} quote="USDC" timeframe={timeframe} ready={lpReady} transferFee={a.transferFee} />
         </div>
-      </header>
+        <div className="card-meta">
+          <dl className="card-details">
+            <div>
+              <dt>Issuer</dt>
+              <dd>{a.issuer ?? '—'}</dd>
+            </div>
+            <div>
+              <dt>Type</dt>
+              <dd>{ASSET_TYPE_LABELS[a.assetType]}</dd>
+            </div>
+            <div>
+              <dt>Mint</dt>
+              <dd>
+                <Address value={a.mint} label="mint address" />
+              </dd>
+            </div>
+            <div>
+              <dt>Verified</dt>
+              <dd className={`verified verified-${a.status}`}>
+                <Icon name={a.status === 'verified' ? 'shield' : 'diamond'} size={12} />
+                {a.status === 'verified' ? 'Issuer' : a.status === 'corroborated' ? 'Independent' : a.status}
+              </dd>
+            </div>
+            <div>
+              <dt>Transfer fee</dt>
+              <dd>
+                <TransferFeeText fee={a.transferFee} />
+              </dd>
+            </div>
+            <div>
+              <dt>Links</dt>
+              <dd>
+                <Links links={a.links} subject="token" />
+              </dd>
+            </div>
+          </dl>
+          <button type="button" className="row-toggle ver-toggle" aria-expanded={verOpen} onClick={() => setVerOpen((v) => !v)}>
+            Verification details <Icon name={verOpen ? 'chevron-down' : 'chevron-right'} size={12} className="chevron" />
+          </button>
+        </div>
+      </div>
+      {verOpen ? <Verification mint={a.mint} timeframe={timeframe} /> : null}
 
       {a.meteora ? (
         <div className="card-pools" role="table" aria-label={`${a.symbol} Meteora pools`}>
@@ -282,7 +321,7 @@ export const AssetCard = memo(function AssetCard({ a, timeframe, lpReady, others
             <div className="card-others">
               {otherCount > 0 ? (
                 <button type="button" className="row-toggle" aria-expanded={othersOpen} onClick={() => onToggleOthers(a.mint, !othersOpen)}>
-                  <span className="chevron">{othersOpen ? '▾' : '▸'}</span>
+                  <Icon name={othersOpen ? 'chevron-down' : 'chevron-right'} size={12} className="chevron" />
                   {othersOpen ? `Hide other pools (${loadedOthers ?? otherCount})` : `View other pools (${otherCount})`}
                 </button>
               ) : null}
@@ -292,45 +331,6 @@ export const AssetCard = memo(function AssetCard({ a, timeframe, lpReady, others
           {othersOpen && otherCount > 0 ? <OtherPools a={a} timeframe={timeframe} lpReady={lpReady} onCount={setLoadedOthers} /> : null}
         </div>
       ) : null}
-
-      <div className="card-foot">
-        <dl className="card-details">
-          <div>
-            <dt>Issuer</dt>
-            <dd>{a.issuer ?? '—'}</dd>
-          </div>
-          <div>
-            <dt>Type</dt>
-            <dd>{ASSET_TYPE_LABELS[a.assetType]}</dd>
-          </div>
-          <div>
-            <dt>Mint</dt>
-            <dd>
-              <Address value={a.mint} label="mint address" />
-            </dd>
-          </div>
-          <div>
-            <dt>Verified</dt>
-            <dd>{a.status === 'verified' ? 'Issuer' : a.status === 'corroborated' ? 'Independent' : a.status}</dd>
-          </div>
-          <div>
-            <dt>Transfer fee</dt>
-            <dd>
-              <TransferFeeText fee={a.transferFee} />
-            </dd>
-          </div>
-          <div>
-            <dt>Links</dt>
-            <dd>
-              <Links links={a.links} subject="token" />
-            </dd>
-          </div>
-        </dl>
-        <button type="button" className="row-toggle ver-toggle" aria-expanded={verOpen} onClick={() => setVerOpen((v) => !v)}>
-          Verification details <span className="chevron">{verOpen ? '▾' : '›'}</span>
-        </button>
-      </div>
-      {verOpen ? <Verification mint={a.mint} timeframe={timeframe} /> : null}
     </article>
   );
 });

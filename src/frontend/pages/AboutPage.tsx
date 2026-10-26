@@ -32,12 +32,37 @@ function Row({ term, children }: { term: ReactNode; children: ReactNode }) {
  * The public explanation of what Solume shows and how to read it: short sections a reader can
  * scan, in the product's own terms. No internal pipeline, candidate or operational detail.
  */
+const TOC: { id: string; title: string }[] = [
+  { id: "what", title: "What is Solume?" },
+  { id: "how", title: "How to use Solume" },
+  { id: "lp", title: "LP Score" },
+  { id: "timeframes", title: "Timeframes" },
+  { id: "volume", title: "Token volume vs pool volume" },
+  { id: "liquidity", title: "Liquidity (TVL)" },
+  { id: "verification", title: "Verification" },
+  { id: "fees", title: "Transfer fees" },
+  { id: "live", title: "Live data" },
+  { id: "disclaimer", title: "Disclaimer" },
+];
+
 export function AboutPage() {
   return (
-    <div className="page narrow about">
+    <div className="page about">
       <div className="page-head">
         <h1>About Solume</h1>
+        <p className="page-lede">How to read the scanner, in the product's own terms.</p>
       </div>
+      <div className="about-layout">
+      <nav className="about-toc" aria-label="On this page">
+        <ul>
+          {TOC.map((t) => (
+            <li key={t.id} className="about-toc-item">
+              <a href={`#about-${t.id}`}>{t.title}</a>
+            </li>
+          ))}
+        </ul>
+      </nav>
+      <div className="about-content">
 
       <Section id="what" title="What is Solume?">
         <p>
@@ -248,6 +273,8 @@ export function AboutPage() {
           </a>
         </p>
       </Section>
+      </div>
+      </div>
     </div>
   );
 }

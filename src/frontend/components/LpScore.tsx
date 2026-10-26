@@ -2,6 +2,7 @@ import type { BestLpView, TransferFeeView } from '../../shared/api-types';
 import { TIMEFRAME_LABEL_SHORT, type Timeframe } from '../../shared/domain';
 import { LP_WEIGHTS, MIN_SCORE_LIQUIDITY_USD, THIN_LIQUIDITY_USD, type LpScore } from '../../shared/lp-score';
 import { formatUsdCompact } from '../lib/format';
+import { Icon } from './Icon';
 import { feePercent } from './TransferFee';
 
 const SOURCE_LABEL: Record<LpScore['feeSource'], string> = {
@@ -81,6 +82,20 @@ export function lpTier(score: number): string {
   return 'lp-t4';
 }
 
+/**
+ * The score as a bar (0–100) beside the numeral, so a tier reads by length as well as by colour.
+ * An inline SVG (presentation attributes only) keeps it within the site's strict style-src policy.
+ */
+export function ScoreMeter({ score, size = 'sm' }: { score: number; size?: 'sm' | 'lg' }) {
+  const v = Math.max(0, Math.min(100, score));
+  return (
+    <svg className={`lp-meter lp-meter-${size}`} viewBox="0 0 100 4" preserveAspectRatio="none" aria-hidden="true" focusable="false">
+      <rect className="lp-meter-track" x="0" y="0" width="100" height="4" rx="2" />
+      <rect className={`lp-meter-fill ${lpTier(v)}`} x="0" y="0" width={v} height="4" rx="2" />
+    </svg>
+  );
+}
+
 const TAX_TITLE = 'Token-2022 transfer fee charged on every transfer (deposits, withdrawals, swaps). Not included in the LP score.';
 
 /** "⚠ 1.00% transfer fee" — shown with the asset's scores whenever the asset charges one. */
@@ -106,7 +121,7 @@ function TaxMark({ fee }: { fee: TransferFeeView | null | undefined }) {
   if (!fee || fee.currentBps <= 0) return null;
   return (
     <span className="tax-mark" title={`⚠ ${feePercent(fee.currentBps)} transfer fee. ${TAX_TITLE}`}>
-      ⚠
+      <Icon name="warn" size={12} />
     </span>
   );
 }
@@ -137,6 +152,7 @@ export function LpScoreCell({
     <span className="lp-cell" title={lpTitle(lp, timeframe, transferFee)}>
       <ThinBadge lp={lp} />
       <TaxMark fee={transferFee} />
+      <ScoreMeter score={lp.score} />
       <span className={`lp-score ${lpTier(lp.score)} ${lp.estimated ? 'is-est' : ''}`}>{scoreText(lp)}</span>
     </span>
   );

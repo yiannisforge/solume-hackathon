@@ -3,6 +3,7 @@ import { useEffect, useMemo, useRef, useState } from 'react';
 import type { SupportConfigResponse } from '../../shared/api-types';
 import { SUPPORT_DECIMALS, isStripePaymentLink, normalizeAmount, solanaPayUrl, type SupportAsset } from '../../shared/support';
 import { CopyButton } from '../components/common';
+import { Icon } from '../components/Icon';
 import { useApi } from '../hooks/useApi';
 
 /** QR code of a value as inline SVG (dark modules as one path): nothing external, nothing rasterised. */
@@ -106,7 +107,7 @@ export function SupportPage() {
             </p>
             {stripe ? (
               <a className="support-btn" href={stripe} target="_blank" rel="noopener noreferrer">
-                ♥ Buy me a coffee
+                <Icon name="heart" size={13} /> Buy me a coffee
               </a>
             ) : (
               <p className="muted support-unset">Card support is not set up yet.</p>
@@ -120,7 +121,9 @@ export function SupportPage() {
               <strong>{asset === 'SOL' ? 'SOL on Solana' : 'USDC on Solana'}</strong> — a direct transfer to the public Solume support wallet, as an unsigned Solana Pay
               request your wallet reviews and signs. No wallet connection is needed on this page; choose an amount, or leave it blank and set it in your wallet.
             </p>
-            <p className="warn-text support-warn">Only send {asset} on Solana.</p>
+            <p className="warn-text support-warn">
+              <Icon name="warn" size={12} /> Only send {asset} on Solana.
+            </p>
             {address && payUrl !== null ? (
               <div className="support-crypto">
                 <QrSvg value={payUrl} />

@@ -1,4 +1,5 @@
 import type { TransferFeeView } from '../../shared/api-types';
+import { Icon } from './Icon';
 
 export function feePercent(bps: number): string {
   return `${(bps / 100).toFixed(2)}%`;
@@ -45,7 +46,7 @@ export function TransferFeeText({ fee, label = false }: { fee: TransferFeeView |
         className="warn-text"
         title="Token-2022 transfer fee charged on every transfer, including deposits, withdrawals and swaps; repeated LP actions compound it. Not included in the LP score."
       >
-        ⚠ {pre}
+        <Icon name="warn" size={12} /> {pre}
         {feePercent(fee.currentBps)}
         {fee.mutable ? ' · mutable' : ''}
       </span>
@@ -54,7 +55,7 @@ export function TransferFeeText({ fee, label = false }: { fee: TransferFeeView |
   if (fee.pendingBps && fee.pendingBps > 0) {
     return (
       <span className="warn-text" title={`A ${feePercent(fee.pendingBps)} transfer fee takes effect at epoch ${fee.pendingEpoch}`}>
-        {pre}0% → ⚠ {feePercent(fee.pendingBps)} at epoch {fee.pendingEpoch}
+        <Icon name="warn" size={12} /> {pre}0% → {feePercent(fee.pendingBps)} at epoch {fee.pendingEpoch}
       </span>
     );
   }

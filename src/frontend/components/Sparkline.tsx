@@ -17,7 +17,10 @@ export function seriesTrend(points: SparkPoint[]): 'up' | 'down' | 'flat' {
   return changeClass(((last - first) / first) * 100);
 }
 
-/** Tiny SVG trend line — direction only, no axes. */
+/**
+ * Tiny SVG trend line — direction only, no axes. The drawing stretches to its box (the trend
+ * box is wider on phones) while the stroke and the endpoint keep their size.
+ */
 export function Sparkline({ points, width = 96, height = 28, trend }: Props) {
   if (points.length < 2) {
     return (
@@ -39,18 +42,19 @@ export function Sparkline({ points, width = 96, height = 28, trend }: Props) {
   const innerW = width - pad * 2;
   const innerH = height - pad * 2;
 
-  const d = points
-    .map((p, i) => {
-      const x = pad + ((p[0] - minX) / spanX) * innerW;
-      const y = pad + (1 - (p[1] - minY + offsetY) / spanY) * innerH;
-      return `${i === 0 ? 'M' : 'L'}${x.toFixed(1)},${y.toFixed(1)}`;
-    })
-    .join(' ');
+  const xy = points.map((p) => [pad + ((p[0] - minX) / spanX) * innerW, pad + (1 - (p[1] - minY + offsetY) / spanY) * innerH] as const);
+  const d = xy.map(([x, y], i) => `${i === 0 ? 'M' : 'L'}${x.toFixed(1)},${y.toFixed(1)}`).join(' ');
+  const first = xy[0]!;
+  const last = xy[xy.length - 1]!;
+  // A faint fill under the line and an emphasised endpoint: the current price is the point that matters.
+  const area = `${d} L${last[0].toFixed(1)},${(height - pad).toFixed(1)} L${first[0].toFixed(1)},${(height - pad).toFixed(1)} Z`;
 
   const cls = trend ?? seriesTrend(points);
   return (
-    <svg className={`spark ${cls}`} width={width} height={height} viewBox={`0 0 ${width} ${height}`} role="img" aria-label={`Price trend ${cls}`}>
-      <path d={d} fill="none" strokeWidth="1.5" strokeLinejoin="round" strokeLinecap="round" />
+    <svg className={`spark ${cls}`} width={width} height={height} viewBox={`0 0 ${width} ${height}`} preserveAspectRatio="none" role="img" aria-label={`Price trend ${cls}`}>
+      <path className="spark-area" d={area} stroke="none" />
+      <path d={d} fill="none" strokeWidth="1.5" strokeLinejoin="round" strokeLinecap="round" vectorEffect="non-scaling-stroke" />
+      <path className="spark-end" d={`M${last[0].toFixed(1)},${last[1].toFixed(1)}h0.01`} fill="none" strokeWidth="4" strokeLinecap="round" vectorEffect="non-scaling-stroke" />
     </svg>
   );
 }
