@@ -231,6 +231,12 @@ function rankValue(r: AssetWithRanking, live: LiveResponse, q: AssetListQuery): 
       return live.lpReady ? (live.bestLp[r.mint]?.USDC?.score.score ?? null) : null;
     case 'vol_tvl':
       return live.lpReady ? (live.volTvl[r.mint] ?? null) : null;
+    // Highest per-pool selected-timeframe Vol/TVL among the asset's live eligible Meteora pools of that quote (each pool's
+    // own volume / its current TVL; never summed); a valid 0x is a value, null = no such pool.
+    case 'sol_vol_tvl':
+      return live.volTvlByQuote?.[r.mint]?.SOL ?? null;
+    case 'usdc_vol_tvl':
+      return live.volTvlByQuote?.[r.mint]?.USDC ?? null;
     // Highest selected-timeframe volume among the asset's live eligible Meteora pools of that quote (never a sum); null = none.
     case 'sol_pool_volume':
       return live.poolVolume?.[r.mint]?.SOL ?? null;
@@ -307,6 +313,8 @@ function assetItem(
     volTvl: live.lpReady ? (live.volTvl[r.mint] ?? null) : null,
     solPoolVolume: live.poolVolume?.[r.mint]?.SOL ?? null,
     usdcPoolVolume: live.poolVolume?.[r.mint]?.USDC ?? null,
+    solVolTvl: live.volTvlByQuote?.[r.mint]?.SOL ?? null,
+    usdcVolTvl: live.volTvlByQuote?.[r.mint]?.USDC ?? null,
     meteora,
     links: tokenLinks(r.mint),
     isNew: r.is_backfill === 0 && now - r.first_seen <= config.newBadgeMs,
@@ -355,7 +363,16 @@ export async function listAssetsLive(
   // The cards' LP Scores come from the same ranking that ordered the page (the headline request), so a
   // universe re-rank landing between the two live requests (e.g. at a 5-minute bucket boundary) cannot
   // make the displayed scores disagree with the sort order.
-  const merged: LiveResponse = { ...live, tokens, bestLp: headline.bestLp, volTvl: headline.volTvl, liquidity: headline.liquidity, poolVolume: headline.poolVolume, lpReady: headline.lpReady };
+  const merged: LiveResponse = {
+    ...live,
+    tokens,
+    bestLp: headline.bestLp,
+    volTvl: headline.volTvl,
+    liquidity: headline.liquidity,
+    poolVolume: headline.poolVolume,
+    volTvlByQuote: headline.volTvlByQuote,
+    lpReady: headline.lpReady,
+  };
   const t = merged.now;
 
   let totalVolume = 0;

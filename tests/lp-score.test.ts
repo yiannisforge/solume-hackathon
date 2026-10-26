@@ -353,6 +353,26 @@ describe('LP score universe (API)', () => {
     expect(byTurnover.items[0]!.volTvl).toBeCloseTo(12, 6);
     expect(byTurnover.items[1]!.volTvl).toBeCloseTo(80_000 / 12_000, 6);
     expect((await api<AssetListResponse>('/api/assets?timeframe=24h&sort=vol_tvl&direction=asc')).items.map((a) => a.mint)).toEqual([TTWO, SPCX]);
+    // SOL / USDC Vol/TVL: the highest per-pool ratio (volume / that pool's current TVL) among the asset's eligible pools of that quote — never
+    // summed volume over summed TVL. 24H: TTWO USDC 150k / 90k = 1.667, SOL 80k / 12k = 6.667; SPCX USDC 30k / 2.5k = 12, no SOL pool.
+    const byUsdcRatio = await api<AssetListResponse>('/api/assets?timeframe=24h&sort=usdc_vol_tvl');
+    expect(byUsdcRatio.items.map((a) => a.mint)).toEqual([SPCX, TTWO]);
+    expect(byUsdcRatio.items[0]!.usdcVolTvl).toBeCloseTo(12, 6);
+    expect(byUsdcRatio.items[1]!.usdcVolTvl).toBeCloseTo(150_000 / 90_000, 6);
+    expect(byUsdcRatio.items[1]!.solVolTvl).toBeCloseTo(80_000 / 12_000, 6);
+    expect(byUsdcRatio.items[0]!.solVolTvl).toBeNull();
+    expect(byUsdcRatio.items[1]!.volTvl).toBeCloseTo(80_000 / 12_000, 6); // the generic Vol/TVL is unchanged: max over both quotes
+    expect((await api<AssetListResponse>('/api/assets?timeframe=24h&sort=usdc_vol_tvl&direction=asc')).items.map((a) => a.mint)).toEqual([TTWO, SPCX]);
+    expect((await api<AssetListResponse>('/api/assets?timeframe=24h&sort=sol_vol_tvl')).items.map((a) => a.mint)).toEqual([TTWO, SPCX]);
+    expect((await api<AssetListResponse>('/api/assets?timeframe=24h&sort=sol_vol_tvl&direction=asc')).items.map((a) => a.mint)).toEqual([TTWO, SPCX]); // no SOL pool → still last
+    // 1H: TTWO USDC 9k / 90k = 0.1, SOL 500 / 12k = 0.0417; SPCX USDC 4k / 2.5k = 1.6.
+    const h1Ratio = await api<AssetListResponse>('/api/assets?timeframe=1h&sort=usdc_vol_tvl');
+    expect(h1Ratio.items.map((a) => [a.symbol, Number(a.usdcVolTvl!.toFixed(4)), a.solVolTvl === null ? null : Number(a.solVolTvl.toFixed(4))])).toEqual([
+      ['SPCX', 1.6, null],
+      ['TTWO', 0.1, 0.0417],
+    ]);
+    expect((await api<AssetListResponse>('/api/assets?timeframe=24h&quote=both&sort=usdc_vol_tvl')).items.map((a) => a.mint)).toEqual([TTWO]);
+    expect((await api<AssetListResponse>('/api/assets?timeframe=24h&quote=sol&sort=sol_vol_tvl')).items.map((a) => a.mint)).toEqual([TTWO]);
     // SOL / USDC pool volume: the highest selected-timeframe volume among the asset's live eligible Meteora pools of that quote (never a sum);
     // an asset without such a pool has no value and sorts last in both directions. TTWO: USDC 150k / SOL 80k at 24H; SPCX: USDC 30k, no SOL pool.
     const byUsdcVol = await api<AssetListResponse>('/api/assets?timeframe=24h&sort=usdc_pool_volume');

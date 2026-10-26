@@ -21,7 +21,7 @@
  */
 import { LIVE_MAX_AGE_MS, type Timeframe } from '../../shared/domain';
 import { USDC_MINT, WSOL_MINT, dexFamily, type QuoteKind } from '../../shared/eligibility';
-import { bestByAssetQuote, maxTurnoverByAsset, scoreUniverse, type BestPool, type LpInput, type LpScore } from '../../shared/lp-score';
+import { MIN_SCORE_LIQUIDITY_USD, bestByAssetQuote, maxTurnoverByAsset, scoreUniverse, type BestPool, type LpInput, type LpScore } from '../../shared/lp-score';
 import type { FeeValue } from '../../shared/pools';
 import type { HttpClient } from '../lib/http';
 import type { Logger } from '../lib/log';
@@ -139,6 +139,12 @@ export interface LiveResponse {
    * when the asset has no such pool with a live volume for the timeframe.
    */
   poolVolume: Record<string, Partial<Record<QuoteKind, number>>>;
+  /**
+   * Sort keys: per asset and quote, the highest request.tf Vol/TVL (pool volume / that pool's current TVL, each pool on
+   * its own — never summed volume over summed TVL) among its live, displayable Meteora pools of that quote with ≥ $100
+   * of liquidity: the same ratio the pool rows display. A valid 0x is a value; no such pool = absent.
+   */
+  volTvlByQuote: Record<string, Partial<Record<QuoteKind, number>>>;
   /** The universe is live enough to rank request.tf (otherwise lp / bestLp are empty: scores warming up). */
   lpReady: boolean;
 }
@@ -614,7 +620,19 @@ export class LiveMarketCore {
       const sc = universe.scores.get(a);
       if (sc) lp[a] = sc;
     }
-    return { now, tokens, pools, discovered, lp, bestLp: universe.best, volTvl: universe.turnover, liquidity: universe.liquidity, poolVolume: universe.poolVolume, lpReady: universe.ready };
+    return {
+      now,
+      tokens,
+      pools,
+      discovered,
+      lp,
+      bestLp: universe.best,
+      volTvl: universe.turnover,
+      liquidity: universe.liquidity,
+      poolVolume: universe.poolVolume,
+      volTvlByQuote: universe.volTvlByQuote,
+      lpReady: universe.ready,
+    };
   }
 
   /**
@@ -681,6 +699,9 @@ export class LiveMarketCore {
     // Highest selected-timeframe pool volume per asset and quote (the SOL / USDC pool-volume sort keys): the same live
     // (≤ 60 s) figure the pool rows display, over the same displayable Meteora pools; independent of LP readiness.
     const poolVolume: Record<string, Partial<Record<QuoteKind, number>>> = {};
+    // …and the highest per-pool Vol/TVL per asset and quote (the SOL / USDC Vol/TVL sort keys): each pool's own
+    // volume / current TVL with ≥ $100 of liquidity, exactly as its row shows it; maxima, never sums.
+    const volTvlByQuote: Record<string, Partial<Record<QuoteKind, number>>> = {};
     for (const p of this.pools.values()) {
       if (p.missing || now - p.at > LIVE_MAX_AGE_MS) continue;
       if (dexFamily(p.dexId) !== LP_UNIVERSE_FAMILY) continue;
@@ -692,11 +713,16 @@ export class LiveMarketCore {
       const mint = QUOTES.has(p.baseMint) ? p.quoteMint : p.baseMint;
       const cur = (poolVolume[mint] ??= {});
       if (cur[quote] === undefined || volume > cur[quote]) cur[quote] = volume;
+      if (p.liquidityUsd !== null && p.liquidityUsd >= MIN_SCORE_LIQUIDITY_USD) {
+        const ratio = volume / p.liquidityUsd;
+        const r = (volTvlByQuote[mint] ??= {});
+        if (r[quote] === undefined || ratio > r[quote]) r[quote] = ratio;
+      }
     }
     const scores = scoreUniverse(inputs);
     const best = Object.fromEntries(bestByAssetQuote(inputs, scores));
     const turnover = Object.fromEntries(maxTurnoverByAsset(inputs));
-    const entry: LpUniverse = { at: now, ready, coverage, scores, best, turnover, liquidity, poolVolume };
+    const entry: LpUniverse = { at: now, ready, coverage, scores, best, turnover, liquidity, poolVolume, volTvlByQuote };
     this.lpCache.set(tf, entry);
     return entry;
   }
@@ -753,6 +779,7 @@ interface LpUniverse {
   turnover: Record<string, number>;
   liquidity: Record<string, number>;
   poolVolume: Record<string, Partial<Record<QuoteKind, number>>>;
+  volTvlByQuote: Record<string, Partial<Record<QuoteKind, number>>>;
 }
 
 function withTimeout<T>(p: Promise<T>, ms: number): Promise<T | undefined> {

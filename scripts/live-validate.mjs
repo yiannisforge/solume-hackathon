@@ -258,6 +258,51 @@ log();
       else log(`- ${tf} ${q}: max = sum for these cards (their other ${q} pools had no ${tf} volume), so max-vs-sum cannot be told apart here`);
     }
   }
+  // SOL / USDC Vol/TVL: per asset and quote the highest PER-POOL ratio (volume / that pool's current TVL) — never summed volume over summed TVL.
+  const ratioKey = { SOL: 'sol_vol_tvl', USDC: 'usdc_vol_tvl' };
+  const ratioField = { SOL: 'solVolTvl', USDC: 'usdcVolTvl' };
+  for (const tf of ['5m', '1h', '6h', '24h']) {
+    for (const q of ['SOL', 'USDC']) {
+      const desc = await get(`${BASE}/api/assets?timeframe=${tf}&sort=${ratioKey[q]}&limit=100`);
+      const vals = desc.items.map((a) => a[ratioField[q]]);
+      const firstNull = vals.indexOf(null);
+      const nums = vals.filter((v) => v !== null);
+      check(nums.length > 0 && nums.every((v, i) => i === 0 || v <= nums[i - 1]) && (firstNull === -1 || vals.slice(firstNull).every((v) => v === null)), `${tf}: sort=${ratioKey[q]} descending — ${nums.length} valued assets in descending order (top ${nums.slice(0, 4).map((v) => `${v.toFixed(2)}x`).join(', ')}), ${vals.length - nums.length} without a ${q} ratio at the end`);
+      const asc = await get(`${BASE}/api/assets?timeframe=${tf}&sort=${ratioKey[q]}&direction=asc&limit=100`);
+      const avals = asc.items.map((a) => a[ratioField[q]]);
+      const anums = avals.filter((v) => v !== null);
+      const aFirstNull = avals.indexOf(null);
+      const zeros = anums.filter((v) => v === 0).length;
+      check(anums.every((v, i) => i === 0 || v >= anums[i - 1]) && (aFirstNull === -1 || avals.slice(aFirstNull).every((v) => v === null)) && (anums.length === 0 || avals[0] !== null), `${tf}: sort=${ratioKey[q]} ascending — smallest valid ratio first (${anums.length ? `${anums[0].toFixed(2)}x` : '-'}; ${zeros} genuine 0x values rank as values, ahead of the ${avals.length - anums.length} unavailable ones at the end)`);
+      // Proof on the pools endpoint: served ratio = max over eligible pools of that quote of (row volume / row TVL), and not Σvolume / ΣTVL.
+      const proofs = [];
+      for (const a of desc.items.slice(0, 6)) {
+        const p = await get(`${BASE}/api/assets/${a.mint}/pools?timeframe=${tf}`);
+        const pools = p.pools.filter((x) => x.family === 'meteora' && x.quoteKind === q && x.liveAt !== null && x.volumes[tf] !== null && x.liquidityUsd !== null && x.liquidityUsd >= 100);
+        const ratios = pools.map((x) => x.volumes[tf] / x.liquidityUsd);
+        const max = ratios.length ? Math.max(...ratios) : null;
+        const sumRatio = pools.length ? pools.reduce((s, x) => s + x.volumes[tf], 0) / pools.reduce((s, x) => s + x.liquidityUsd, 0) : null;
+        proofs.push({ symbol: a.symbol, served: a[ratioField[q]], max, n: pools.length, sumRatio });
+      }
+      log(`- ${tf} ${q} Vol/TVL: ${proofs.map((r) => `${r.symbol} ${r.served?.toFixed(3)}x = max of ${r.n} pool ratios ${r.max?.toFixed(3)}x${r.n > 1 ? ` (Σvol/ΣTVL would be ${r.sumRatio?.toFixed(3)}x)` : ''}`).join(' · ')}`);
+      check(proofs.every((r) => r.max !== null && near(r.served, r.max, 0.25)), `${tf} ${q}: served Vol/TVL = max over eligible ${q} pools of each pool's own volume / TVL for the top ${proofs.length} cards (within refresh drift)`);
+      const distinguishable = proofs.filter((r) => r.n > 1 && !near(r.max, r.sumRatio, 0.01));
+      if (distinguishable.length > 0) check(distinguishable.every((r) => !near(r.served, r.sumRatio, 0.01)), `${tf} ${q}: it is the per-pool maximum, not Σvolume / ΣTVL (${distinguishable.map((r) => `${r.symbol} ${r.served.toFixed(3)}x ≠ ${r.sumRatio.toFixed(3)}x`).join(', ')})`);
+      else log(`- ${tf} ${q}: max and Σ/Σ coincide for these cards, so they cannot be told apart here`);
+    }
+  }
+  const bothUsdcRatio = await get(`${BASE}/api/assets?timeframe=1h&quote=both&sort=usdc_vol_tvl&limit=50`);
+  check(bothUsdcRatio.items.every((a) => a.meteora?.sol && a.meteora?.usdc) && bothUsdcRatio.items.filter((a) => a.usdcVolTvl !== null).map((a) => a.usdcVolTvl).every((v, i, arr) => i === 0 || v <= arr[i - 1]), `quote=both + sort=usdc_vol_tvl: ${bothUsdcRatio.total} assets with both quotes, ordered by the USDC ratio only`);
+  const solRatioOnly = await get(`${BASE}/api/assets?timeframe=1h&quote=sol&sort=sol_vol_tvl&limit=50`);
+  check(solRatioOnly.items.every((a) => a.meteora?.sol) && solRatioOnly.items.filter((a) => a.solVolTvl !== null).map((a) => a.solVolTvl).every((v, i, arr) => i === 0 || v <= arr[i - 1]), `quote=sol + sort=sol_vol_tvl: ${solRatioOnly.total} assets with a SOL pool, ordered by the SOL ratio`);
+  const genericStill = await get(`${BASE}/api/assets?timeframe=1h&sort=vol_tvl&limit=20`);
+  check(genericStill.items.every((a, i) => i === 0 || (a.volTvl ?? -1) <= (genericStill.items[i - 1].volTvl ?? Infinity)) && genericStill.items.every((a) => a.volTvl === null || a.volTvl >= Math.max(a.solVolTvl ?? 0, a.usdcVolTvl ?? 0) - 1e-9), `generic sort=vol_tvl unchanged: descending, and each asset's generic value ≥ its SOL and USDC values (max over all eligible pools)`);
+  const r1 = await get(`${BASE}/api/assets?timeframe=1h&sort=usdc_vol_tvl&limit=20&offset=0`);
+  const r2 = await get(`${BASE}/api/assets?timeframe=1h&sort=usdc_vol_tvl&limit=20&offset=20`);
+  check(r1.total === r2.total && new Set([...r1.items, ...r2.items].map((a) => a.mint)).size === r1.items.length + r2.items.length && (r2.items[0]?.usdcVolTvl === null || (r1.items[r1.items.length - 1]?.usdcVolTvl ?? 0) >= (r2.items[0]?.usdcVolTvl ?? 0)), `progressive loading under sort=usdc_vol_tvl: batches 0 and 20 disjoint (${r1.items.length} + ${r2.items.length} of ${r1.total}), order continues (${r1.items[r1.items.length - 1]?.usdcVolTvl?.toFixed(3)}x → ${r2.items[0]?.usdcVolTvl?.toFixed(3)}x)`);
+  const combo2 = await get(`${BASE}/api/assets?timeframe=1h&sort=sol_vol_tvl&issuer=backpack&type=stock&search=T`);
+  check(combo2.items.every((a) => a.issuerId === 'backpack' && a.assetType === 'stock') && combo2.items.map((a) => a.solVolTvl ?? -1).every((v, i, arr) => i === 0 || v <= arr[i - 1] || v === -1), `sort=sol_vol_tvl + issuer=backpack + type=stock + search=T → ${combo2.items.slice(0, 8).map((a) => `${a.symbol} ${a.solVolTvl === null ? '—' : a.solVolTvl.toFixed(2) + 'x'}`).join(', ')}`);
+
   // Composition with the quote filter, search, issuer and type; progressive loading under the new sort.
   const solOnly = await get(`${BASE}/api/assets?timeframe=1h&quote=sol&sort=sol_pool_volume&limit=50`);
   check(solOnly.items.every((a) => a.solPoolVolume !== null || a.meteora?.sol) && solOnly.items.map((a) => a.solPoolVolume ?? -1).every((v, i, arr) => i === 0 || v <= arr[i - 1] || v === -1), `quote=sol + sort=sol_pool_volume: ${solOnly.total} assets, every one with an eligible SOL pool, ordered by its highest SOL pool volume`);
