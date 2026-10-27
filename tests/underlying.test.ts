@@ -7,7 +7,7 @@
 import { env } from 'cloudflare:workers';
 import { beforeEach, describe, expect, it } from 'vitest';
 import type { AssetListResponse } from '../src/shared/api-types';
-import { divergenceKind, divergencePct, sessionLabel } from '../src/shared/underlying';
+import { CLOSE_RISK_BANDS, DIVERGENCE_TOOLTIP, LIVE_RISK_BANDS, RISK_TOOLTIP, divergenceKind, divergencePct, divergenceRisk, sessionLabel } from '../src/shared/underlying';
 import { createApp } from '../src/worker/api/app';
 import { underlyingFallback, type LiveService } from '../src/worker/api/live-view';
 import { loadConfig } from '../src/worker/config';
@@ -106,6 +106,60 @@ describe('divergence', () => {
     expect(divergencePct(0, 10)).toBeNull();
     expect(divergencePct(10, 0)).toBeNull();
     expect(divergencePct(Number.NaN, 10)).toBeNull();
+  });
+});
+
+describe('divergence-risk classification (provisional heuristics, direction-blind)', () => {
+  const cases: [number, string | null, string | null][] = [
+    // [abs pct, live label, last-close label]
+    [0, null, null],
+    [0.49, null, null],
+    [0.5, 'NOTICEABLE DIVERGENCE', null],
+    [0.99, 'NOTICEABLE DIVERGENCE', null],
+    [1.0, 'ELEVATED CONVERGENCE RISK', 'NOTICEABLE DIVERGENCE'],
+    [1.99, 'ELEVATED CONVERGENCE RISK', 'NOTICEABLE DIVERGENCE'],
+    [2.0, 'HIGH CONVERGENCE RISK', 'ELEVATED REPRICING RISK'],
+    [3.99, 'HIGH CONVERGENCE RISK', 'ELEVATED REPRICING RISK'],
+    [4.0, 'EXTREME DIVERGENCE', 'HIGH REPRICING RISK'],
+    [12.5, 'EXTREME DIVERGENCE', 'HIGH REPRICING RISK'],
+  ];
+  it('every boundary, for a premium and the equal-sized discount, against a live reference and against the last close', () => {
+    for (const [pct, live, close] of cases) {
+      for (const signed of [pct, -pct]) {
+        const l = divergenceRisk(signed, false);
+        const c = divergenceRisk(signed, true);
+        expect(l.label, `${signed}% live`).toBe(live);
+        expect(c.label, `${signed}% close`).toBe(close);
+        expect(l.basis).toBe('live');
+        expect(c.basis).toBe('close');
+        expect(l.magnitude).toBe(pct);
+      }
+      // +X % and −X % are identical in every respect.
+      expect(divergenceRisk(pct, false)).toEqual(divergenceRisk(-pct, false));
+      expect(divergenceRisk(pct, true)).toEqual(divergenceRisk(-pct, true));
+    }
+  });
+  it('tones: amber for elevated, orange for high, red only for the extreme live band; never a colour for the direction itself', () => {
+    expect(divergenceRisk(1.5, false)).toMatchObject({ level: 'elevated', tone: 'amber' });
+    expect(divergenceRisk(2.5, false)).toMatchObject({ level: 'high', tone: 'orange' });
+    expect(divergenceRisk(5, false)).toMatchObject({ level: 'extreme', tone: 'red' });
+    expect(divergenceRisk(0.7, false)).toMatchObject({ level: 'noticeable', tone: 'muted' });
+    expect(divergenceRisk(2.5, true)).toMatchObject({ level: 'elevated', tone: 'amber', label: 'ELEVATED REPRICING RISK' });
+    expect(divergenceRisk(5, true)).toMatchObject({ level: 'high', tone: 'orange', label: 'HIGH REPRICING RISK' });
+    expect(CLOSE_RISK_BANDS.every((b) => b.label !== 'HIGH CONVERGENCE RISK' && b.tone !== 'red')).toBe(true);
+    expect(LIVE_RISK_BANDS.map((b) => b.from)).toEqual([4, 2, 1, 0.5, 0]);
+    expect(CLOSE_RISK_BANDS.map((b) => b.from)).toEqual([4, 2, 1, 0]);
+    // The worked examples from the brief.
+    expect(divergenceRisk(divergencePct(102, 100)!, false).label).toBe('HIGH CONVERGENCE RISK');
+    expect(divergenceRisk(divergencePct(98, 100)!, false).label).toBe('HIGH CONVERGENCE RISK');
+    expect(divergenceRisk(divergencePct(102, 100)!, true).label).toBe('ELEVATED REPRICING RISK');
+    expect(divergenceRisk(divergencePct(99.5, 100)!, true).label).toBeNull();
+    // Tooltip wording never promises convergence or profit.
+    for (const t of [DIVERGENCE_TOOLTIP.live, DIVERGENCE_TOOLTIP.close, RISK_TOOLTIP.live, RISK_TOOLTIP.close]) {
+      expect(t).not.toMatch(/arbitrage profit|guarantee|will converge|buy|sell/i);
+      expect(t).toMatch(/does not predict|may move|may adjust/);
+    }
+    expect(DIVERGENCE_TOOLTIP.close).toContain('last available closing price');
   });
 });
 

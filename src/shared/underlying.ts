@@ -184,3 +184,63 @@ export const UNAVAILABLE_TEXT: Record<UnderlyingUnavailable, string> = {
   price_jump: 'The underlying moved implausibly versus its previous close: divergence withheld pending verification',
   no_token_price: 'No live token price to compare',
 };
+
+// ---- Divergence-risk classification (provisional heuristics) -----------------------------
+//
+// Observational only: nothing here feeds the LP Score, Vol/TVL, sorts or rankings. The thresholds are
+// deliberately conservative STARTING heuristics, not statistically derived Solume thresholds; they are
+// meant to be refined with the accumulated 5-minute research snapshots. Direction never matters: +X %
+// and −X % carry the same severity. A gap against a live reference and a gap against a carried-over
+// close are classified differently, because a closed market's last close is intentionally stale and
+// a gap against it may simply be information released while the market was closed.
+
+export type DivergenceRiskLevel = 'none' | 'noticeable' | 'elevated' | 'high' | 'extreme';
+export type DivergenceRiskTone = 'muted' | 'amber' | 'orange' | 'red';
+
+export interface DivergenceRisk {
+  level: DivergenceRiskLevel;
+  /** Badge text (null for level none). */
+  label: string | null;
+  tone: DivergenceRiskTone;
+  /** live = a current reference for the session; close = the last close while the market is closed. */
+  basis: 'live' | 'close';
+  /** Absolute divergence in percent. */
+  magnitude: number;
+}
+
+/** Live / current reference: absolute divergence bands in percent (lower bound inclusive). */
+export const LIVE_RISK_BANDS: { from: number; level: DivergenceRiskLevel; label: string | null; tone: DivergenceRiskTone }[] = [
+  { from: 4, level: 'extreme', label: 'EXTREME DIVERGENCE', tone: 'red' },
+  { from: 2, level: 'high', label: 'HIGH CONVERGENCE RISK', tone: 'orange' },
+  { from: 1, level: 'elevated', label: 'ELEVATED CONVERGENCE RISK', tone: 'amber' },
+  { from: 0.5, level: 'noticeable', label: 'NOTICEABLE DIVERGENCE', tone: 'muted' },
+  { from: 0, level: 'none', label: null, tone: 'muted' },
+];
+
+/** Last-close reference: wider bands, and "repricing" rather than "convergence" wording (the underlying may gap). */
+export const CLOSE_RISK_BANDS: { from: number; level: DivergenceRiskLevel; label: string | null; tone: DivergenceRiskTone }[] = [
+  { from: 4, level: 'high', label: 'HIGH REPRICING RISK', tone: 'orange' },
+  { from: 2, level: 'elevated', label: 'ELEVATED REPRICING RISK', tone: 'amber' },
+  { from: 1, level: 'noticeable', label: 'NOTICEABLE DIVERGENCE', tone: 'muted' },
+  { from: 0, level: 'none', label: null, tone: 'muted' },
+];
+
+/** Classify a divergence by its ABSOLUTE size and the kind of reference it was measured against. */
+export function divergenceRisk(pct: number, againstClose: boolean): DivergenceRisk {
+  const magnitude = Math.abs(pct);
+  const bands = againstClose ? CLOSE_RISK_BANDS : LIVE_RISK_BANDS;
+  const band = bands.find((b) => magnitude >= b.from) ?? bands[bands.length - 1]!;
+  return { level: band.level, label: band.label, tone: band.tone, basis: againstClose ? 'close' : 'live', magnitude };
+}
+
+export const DIVERGENCE_TOOLTIP = {
+  live: 'Premium means the token is trading above the underlying reference price. Discount means it is trading below. This does not predict which price will move — the token, the underlying, or both may adjust as prices converge.',
+  close:
+    'Premium means the token is trading above the underlying reference price. Discount means it is trading below. This does not predict which price will move — the token, the underlying, or both may adjust as prices converge. When the underlying market is closed, the comparison uses its last available closing price. New information may cause the underlying itself to move when trading resumes.',
+} as const;
+
+export const RISK_TOOLTIP = {
+  live: 'The token is trading materially away from its current underlying reference. Larger gaps may increase the risk of rapid repricing as arbitrage and price discovery bring the markets back into alignment. This does not predict the direction of the next move.',
+  close:
+    'The token is trading materially away from the underlying asset’s last close. Because the underlying market is closed, the gap may reflect new information, thin on-chain liquidity or temporary dislocation. The token, underlying, or both may move when broader price discovery resumes.',
+} as const;

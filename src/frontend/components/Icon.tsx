@@ -17,9 +17,11 @@ export type IconName =
   | 'x'
   | 'shield'
   | 'diamond'
-  | 'external';
+  | 'external'
+  | 'info';
 
 const PATHS: Record<IconName, string> = {
+  info: 'M12 16v-4m0-4h.01M22 12a10 10 0 1 1-20 0 10 10 0 0 1 20 0z',
   'chevron-right': 'M9 6l6 6-6 6',
   'chevron-down': 'M6 9l6 6 6-6',
   copy: 'M9 9h11v11H9zM5 15H4V4h11v1',

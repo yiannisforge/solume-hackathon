@@ -291,9 +291,28 @@ export function AboutPage() {
           <Row term="Token / underlying">
             The token’s current price relative to that reference:
             ((token ÷ reference) − 1) × 100. A positive value is a{" "}
-            <strong>premium</strong>, a negative value a <strong>discount</strong>.
-            Against a carried-over close the label reads{" "}
-            <em>Token / last close</em>.
+            <strong>premium</strong> (token above the reference), a negative value a{" "}
+            <strong>discount</strong> (token below it). Neither is inherently good or
+            bad, so Solume shows the direction in neutral text; what it highlights is
+            the <strong>absolute size</strong> of the gap. Against a carried-over close
+            the label reads <em>Token / last close</em>.
+          </Row>
+          <Row term="Divergence risk">
+            A small badge classifies the absolute gap, the same way for a premium and a
+            discount. Against a <strong>live</strong> reference (pre-market, core,
+            after-hours or the overnight session) a gap of 1–2 % reads{" "}
+            <em>Elevated convergence risk</em>, 2–4 % <em>High convergence risk</em> and
+            4 % or more <em>Extreme divergence</em>; 0.5–1 % is merely noted. Against the{" "}
+            <strong>last close</strong> the bands are wider and the wording is
+            “repricing” rather than “convergence” — 2–4 % <em>Elevated repricing risk</em>,
+            4 % or more <em>High repricing risk</em>, 1–2 % noted — because a gap against
+            a deliberately stale close may reflect information released while the
+            market was closed rather than a token mispricing. A large gap against a live
+            market may indicate elevated convergence or repricing risk; it never says
+            which price will move. These thresholds are intentionally conservative
+            starting heuristics, not statistically derived Solume findings, and may be
+            refined with Solume’s accumulated five-minute research data. The badge does
+            not feed the LP Score, Vol/TVL or any ranking.
           </Row>
           <Row term="Session">
             Where the underlying market is in its day: pre-market, core, after-hours,

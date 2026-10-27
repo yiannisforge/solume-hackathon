@@ -303,6 +303,49 @@ describe('Markets UI (cards)', () => {
     ).toContain('class="spark up"');
   });
 
+  it('underlying divergence: neutral direction colour, sign + PREMIUM / DISCOUNT kept, session-aware risk badge by absolute gap, accessible tooltips; LP Scores untouched', () => {
+    const base = asset().underlying;
+    const live = (pct: number, kind: 'premium' | 'discount') => asset({ underlying: { ...base, divergence: { ...base.divergence!, pct, kind } } });
+    const close = (pct: number, kind: 'premium' | 'discount') =>
+      asset({ underlying: { ...base, reference: { ...base.reference!, kind: 'last_close', feed: 'sip_daily', sourceLabel: 'Last close', isClose: true }, session: 'closed', sessionLabel: 'NASDAQ · CLOSED', divergence: { ...base.divergence!, pct, kind, comparison: 'TOKEN / LAST CLOSE' } } });
+    const up = card('1h', live(2, 'premium'));
+    expect(up).toContain('>+2.00% <span class="under-kind">PREMIUM</span>');
+    expect(up).toMatch(/class="num neutral"[^>]*>\+2\.00%/); // not green
+    expect(up).not.toMatch(/card-under[^]*class="num up"/);
+    expect(up).toContain('>HIGH CONVERGENCE RISK<');
+    expect(up).toContain('risk risk-high tone-orange');
+    const down = card('1h', live(-2, 'discount'));
+    expect(down).toContain('>-2.00% <span class="under-kind">DISCOUNT</span>');
+    expect(down).toMatch(/class="num neutral"[^>]*>-2\.00%/); // not red
+    expect(down).toContain('>HIGH CONVERGENCE RISK<'); // same severity as +2 %
+    expect(down).toContain('risk risk-high tone-orange');
+    expect(card('1h', live(0.28, 'premium'))).not.toContain('class="risk');
+    expect(card('1h', live(0.7, 'discount'))).toContain('>NOTICEABLE DIVERGENCE<');
+    expect(card('1h', live(1.5, 'premium'))).toContain('>ELEVATED CONVERGENCE RISK<');
+    expect(card('1h', live(-5, 'discount'))).toContain('risk risk-extreme tone-red">EXTREME DIVERGENCE<');
+    // Against the last close: wider bands, "repricing" wording, never "convergence".
+    const c2 = card('1h', close(2, 'premium'));
+    expect(c2).toContain('>+2.00% <span class="under-kind">PREMIUM</span>');
+    expect(c2).toContain('>ELEVATED REPRICING RISK<');
+    expect(c2).not.toContain('CONVERGENCE');
+    expect(c2).toContain('Token / last close');
+    expect(card('1h', close(-0.5, 'discount'))).not.toContain('class="risk');
+    expect(card('1h', close(-0.5, 'discount'))).toContain('>-0.50% <span class="under-kind">DISCOUNT</span>');
+    expect(card('1h', close(4, 'premium'))).toContain('>HIGH REPRICING RISK<');
+    // Tooltips: a keyboard / touch operable button with the explanation in a tooltip-role panel.
+    expect(up).toMatch(/<button type="button" class="tip-btn tip-glyph" aria-label="About Token \/ underlying" aria-describedby="[^"]+" aria-expanded="false">/);
+    expect(up).toContain('role="tooltip"');
+    expect(up).toContain('Premium means the token is trading above the underlying reference price. Discount means it is trading below. This does not predict which price will move');
+    expect(up).toContain('Larger gaps may increase the risk of rapid repricing');
+    expect(c2).toContain('When the underlying market is closed, the comparison uses its last available closing price.');
+    expect(c2).toContain('the gap may reflect new information, thin on-chain liquidity or temporary dislocation');
+    expect(up).toMatch(/<button type="button" class="tip-btn tip-badge" aria-describedby="[^"]+" aria-expanded="false"><span class="risk/);
+    // The badge changes nothing else on the card: LP Scores and the pool rows are byte-identical with and without a gap.
+    const strip = (html: string) => html.replace(/<dl class="card-under[^]*?<\/dl>/, '');
+    expect(strip(card('1h', live(5, 'premium')))).toBe(strip(card('1h', live(0.01, 'premium'))));
+    expect(card('1h', live(5, 'premium'))).toMatch(/class="lp-score lp-t1 ">97</);
+  });
+
   it('token details and a collapsed verification toggle', () => {
     const html = card('1h', asset());
     for (const k of ['Issuer', 'Type', 'Mint', 'Verified', 'Transfer fee', 'Links']) expect(html).toContain(`<dt>${k}</dt>`);

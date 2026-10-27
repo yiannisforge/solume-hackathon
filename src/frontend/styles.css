@@ -49,6 +49,8 @@
   --down: #ff6682;
   --warn: #f2b84b;
   --warn-wash: rgba(242, 184, 75, 0.1);
+  --risk-high: #ff9349;
+  --risk-extreme: #ff5e72;
   --tier-1: var(--signal);
   --tier-2: var(--blue);
   --tier-3: #8d92aa;
@@ -1910,17 +1912,120 @@ main {
   color: var(--text);
   white-space: nowrap;
 }
-.card-under dd.up {
-  color: var(--up);
-}
-.card-under dd.down {
-  color: var(--down);
-}
-.card-under dd.parity {
-  color: var(--text-2);
+/* Direction is neutral: a premium is not good and a discount is not bad. Only the risk badge carries colour. */
+.card-under dd.neutral {
+  color: var(--text);
 }
 .card-under dd.muted {
   color: var(--faint);
+}
+.card-under .under-div dt {
+  display: flex;
+  align-items: center;
+  gap: 4px;
+}
+.card-under .under-div dd {
+  cursor: help;
+}
+
+/* Divergence-risk badge (absolute gap; provisional heuristic bands). */
+.risk {
+  display: inline-block;
+  padding: 1px 5px;
+  border: 1px solid currentColor;
+  border-radius: var(--r-sm);
+  font-family: var(--sans);
+  font-size: 9.5px;
+  font-weight: 600;
+  letter-spacing: 0.06em;
+  line-height: 13px;
+  white-space: nowrap;
+}
+.risk.tone-muted {
+  color: var(--muted);
+  border-color: var(--line-3);
+}
+.risk.tone-amber {
+  color: var(--warn);
+}
+.risk.tone-orange {
+  color: var(--risk-high);
+}
+.risk.tone-red {
+  color: var(--risk-extreme);
+}
+.risk-tip {
+  display: block;
+  margin-top: 3px;
+}
+
+/* Explanation tooltips: an info glyph or the badge itself opens a panel on hover, focus or tap. */
+.tip {
+  position: relative;
+  display: inline-flex;
+  align-items: center;
+}
+.tip-btn {
+  display: inline-flex;
+  align-items: center;
+  padding: 0;
+  border: 0;
+  background: none;
+  color: inherit;
+  font: inherit;
+  cursor: help;
+}
+.tip-glyph {
+  color: var(--muted);
+  width: 16px;
+  height: 16px;
+  justify-content: center;
+  border-radius: 50%;
+}
+.tip-glyph:hover,
+.tip.is-open .tip-glyph {
+  color: var(--text-2);
+}
+.tip-btn:focus-visible {
+  box-shadow: var(--focus-ring);
+  border-radius: var(--r-sm);
+}
+.tip-panel {
+  display: none;
+  position: absolute;
+  left: 0;
+  top: calc(100% + 6px);
+  z-index: 5;
+  width: max-content;
+  max-width: min(300px, calc(100vw - 2 * var(--gutter) - 8px));
+  padding: 8px 10px;
+  background: var(--raised);
+  border: 1px solid var(--line-3);
+  border-radius: var(--r-md);
+  color: var(--text-2);
+  font-family: var(--sans);
+  font-size: var(--fs-sm);
+  font-weight: 400;
+  letter-spacing: 0;
+  line-height: 1.45;
+  text-transform: none;
+  white-space: normal;
+  box-shadow: 0 8px 24px rgba(0, 0, 0, 0.45);
+}
+.tip.is-open .tip-panel,
+.tip:hover .tip-panel,
+.tip:focus-within .tip-panel {
+  display: block;
+}
+/* In the underlying block the triggers sit in a right-hand column: open the panel leftwards so it stays inside the card. */
+.card-under .tip-panel {
+  left: auto;
+  right: 0;
+}
+@media (hover: none) {
+  .tip:hover:not(.is-open) .tip-panel {
+    display: none;
+  }
 }
 .card-under .under-kind {
   font-family: var(--sans);
