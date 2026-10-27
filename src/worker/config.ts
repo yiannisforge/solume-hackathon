@@ -19,6 +19,10 @@ export interface AppConfig {
   liveDexScope: 'meteora' | 'all';
   /** Public support configuration (no secrets): null = not configured, the UI shows a "not set up yet" state. */
   support: { stripeUrl: string | null; solanaAddress: string | null };
+  /** Alpaca Market Data credentials (Basic plan); null = underlying market intelligence unavailable (Markets still work). */
+  alpaca: { keyId: string; secretKey: string } | null;
+  /** Retention for the 5-minute underlying research snapshots. */
+  researchRetentionMs: number;
 }
 
 /** A Stripe hosted Payment Link (the only kind of support URL the UI will send people to). */
@@ -35,6 +39,7 @@ const varsSchema = z.object({
   ENVIRONMENT: z.string().optional().default('development'),
   LOG_LEVEL: z.enum(['debug', 'info', 'warn', 'error']).optional().default('info'),
   NEW_BADGE_HOURS: optionalNumber,
+  UNDERLYING_RESEARCH_RETENTION_DAYS: optionalNumber,
 });
 
 const nonEmpty = (v: string | undefined): string | null => (v && v.trim() !== '' ? v.trim() : null);
@@ -44,7 +49,10 @@ export function loadConfig(env: Env): AppConfig {
     ENVIRONMENT: env.ENVIRONMENT,
     LOG_LEVEL: env.LOG_LEVEL || undefined,
     NEW_BADGE_HOURS: env.NEW_BADGE_HOURS,
+    UNDERLYING_RESEARCH_RETENTION_DAYS: env.UNDERLYING_RESEARCH_RETENTION_DAYS,
   });
+  const alpacaKey = nonEmpty(env.ALPACA_API_KEY_ID);
+  const alpacaSecret = nonEmpty(env.ALPACA_API_SECRET_KEY);
 
   return {
     environment: vars.ENVIRONMENT,
@@ -70,5 +78,7 @@ export function loadConfig(env: Env): AppConfig {
       stripeUrl: STRIPE_PAYMENT_LINK.test(nonEmpty(env.SUPPORT_STRIPE_URL) ?? '') ? nonEmpty(env.SUPPORT_STRIPE_URL) : null,
       solanaAddress: SOLANA_ADDRESS.test(nonEmpty(env.SUPPORT_SOLANA_ADDRESS) ?? '') ? nonEmpty(env.SUPPORT_SOLANA_ADDRESS) : null,
     },
+    alpaca: alpacaKey && alpacaSecret ? { keyId: alpacaKey, secretKey: alpacaSecret } : null,
+    researchRetentionMs: (vars.UNDERLYING_RESEARCH_RETENTION_DAYS ?? 90) * 86_400_000,
   };
 }

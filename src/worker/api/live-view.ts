@@ -10,6 +10,8 @@
  * creation time) comes from D1 and is never erased by a missing live value.
  */
 import type { AssetListItem, AssetListResponse, AssetPoolsResponse, BestLpView, PoolEnrichmentView, PoolView, VolumeSplitView } from '../../shared/api-types';
+import type { UnderlyingUnavailable, UnderlyingView } from '../../shared/underlying';
+import { mapUnderlying, type UnderlyingMapping } from '../underlying/mapping';
 import { LIVE_MAX_AGE_MS, LP_SORT_ALIASES, TIMEFRAMES, type Timeframe } from '../../shared/domain';
 import { dexDisplayName, dexFamily, dexFamilyName, displayPair, isEligiblePool } from '../../shared/eligibility';
 import { computeVolumeSplit, selectMeteoraPools, type SplitPoolInput } from '../../shared/markets';
@@ -30,6 +32,25 @@ import type { AssetListQuery } from './schemas';
 
 export interface LiveService {
   request(req: LiveRequest): Promise<LiveResponse>;
+}
+
+/** The view for an asset the live service returned no underlying state for (unmapped, or a service without the provider). */
+export function underlyingFallback(m: UnderlyingMapping, reason: UnderlyingUnavailable = 'provider_unavailable'): UnderlyingView {
+  return {
+    symbol: m.symbol,
+    name: m.name,
+    type: m.type,
+    market: m.priced ? m.market : null,
+    marketLabel: null,
+    currency: m.priced ? 'USD' : null,
+    session: null,
+    sessionLabel: null,
+    sessionDate: null,
+    reference: null,
+    divergence: null,
+    unavailable: m.priced ? reason : (m.reason ?? 'unsupported'),
+    provenance: m.provenance,
+  };
 }
 
 /** Headline tokens kept live per list request (all assets with markets fit; "include all" is capped). */
@@ -286,6 +307,7 @@ function assetItem(
 ): AssetListItem {
   const tok = live.tokens[r.mint];
   const stats = tok && isLive(tok.at, now) ? tok.stats : null;
+  const mapping = mapUnderlying(r);
   return {
     mint: r.mint,
     symbol: r.symbol,
@@ -319,6 +341,7 @@ function assetItem(
     links: tokenLinks(r.mint),
     isNew: r.is_backfill === 0 && now - r.first_seen <= config.newBadgeMs,
     hasNewPool: r.has_new_pool === 1,
+    underlying: live.underlying?.[r.mint] ?? underlyingFallback(mapping),
   };
 }
 
@@ -346,16 +369,19 @@ export async function listAssetsLive(
     .map((x) => x.r);
   const page = ranked.slice(q.offset, q.offset + q.limit);
 
-  // 3. The visible page's pools: Meteora share and top DEX need live pool volumes.
+  // 3. The visible page's pools: Meteora share and top DEX need live pool volumes; the page's mapped
+  //    underlyings are requested in the same call (their divergence uses the same token snapshot).
   const withPools = page.filter((r) => (r.pool_count ?? 0) > 0).map((r) => r.mint);
   const rowsByAsset = await eligiblePoolsByAsset(db, withPools);
+  const underlying = page.map(mapUnderlying).filter((m) => m.priced);
   const live =
-    withPools.length > 0
+    withPools.length > 0 || underlying.length > 0
       ? await liveService.request({
           tf,
           tokens: page.map((r) => r.mint),
           assets: withPools.map((m) => liveRequestAsset(m, rowsByAsset.get(m)!, config.liveDexScope)),
           mode: 'visible',
+          underlying,
         })
       : headline;
   persist(live, rowsByAsset);
@@ -422,7 +448,8 @@ function meteoraTop(rows: PoolWithStateRow[], mint: string, symbol: string, live
 // ---- /api/assets/:mint and /pools ------------------------------------------------
 
 export async function assetItemLive(db: D1Database, liveService: LiveService, row: AssetWithRanking, tf: Timeframe, config: AppConfig): Promise<AssetListItem> {
-  const live = await liveService.request({ tf, tokens: [row.mint], assets: [], mode: 'visible' });
+  const mapping = mapUnderlying(row);
+  const live = await liveService.request({ tf, tokens: [row.mint], assets: [], mode: 'visible', ...(mapping.priced ? { underlying: [mapping] } : {}) });
   const rows = (await eligiblePoolsByAsset(db, [row.mint])).get(row.mint);
   return assetItem(row, tf, live, null, config, live.now, rows);
 }

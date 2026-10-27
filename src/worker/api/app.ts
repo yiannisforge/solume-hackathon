@@ -3,9 +3,10 @@
  *
  *   collection (jobs/) ──► D1 ◄── read-model ◄── routes ◄── accessControl ◄── request
  *
- * Public:  /api/assets, /api/assets/:mint, /api/assets/:mint/pools, /api/filters, /api/support, /api/health.
+ * Public:  /api/assets, /api/assets/:mint, /api/assets/:mint/pools, /api/filters, /api/support, /api/health,
+ *          /api/markets/status (global market-status strip).
  * Owner (Bearer ADMIN_TOKEN; 404 when none is configured): /api/status (provider and job health),
- * /api/candidates, /api/live/onchain (collector diagnostics), POST /api/admin/*.
+ * /api/candidates, /api/live/onchain (collector diagnostics), /api/underlying/diagnostics, POST /api/admin/*.
  *
  * Authentication/entitlements for a future paid tier slot into `accessControl`
  * without touching collection code.
@@ -13,12 +14,17 @@
 import { Hono, type Context } from 'hono';
 import type { z } from 'zod';
 import type { ApiErrorBody, AssetDetailResponse, StatusResponse, SupportConfigResponse } from '../../shared/api-types';
+import type { MarketStatusResponse } from '../../shared/underlying';
 import { LIVE_MAX_AGE_MS } from '../../shared/domain';
 import { USDC_MINT } from '../../shared/eligibility';
 import { SUPPORT_LABEL, SUPPORT_MESSAGE } from '../../shared/support';
 import { loadConfig } from '../config';
 import type { Env } from '../env';
 import { createJobContext, JOB_NAMES, runJob, type JobName } from '../jobs/runner';
+import { runResearchJob } from '../jobs/research';
+import { loadResearchAssets } from '../underlying/capture';
+import { allMarketStatus } from '../underlying/exchanges';
+import { mapUnderlying, mappingCoverage } from '../underlying/mapping';
 import { createLogger, errorMessage } from '../lib/log';
 import type { LiveResponse } from '../live/core';
 import { LIVE_OBJECT_NAME } from '../live/durable';
@@ -54,13 +60,17 @@ const query = (c: Context<AppEnv>) => c.req.query();
 export interface AppOptions {
   /** Live market service; defaults to the LiveMarket Durable Object. Tests inject the core directly. */
   live?: (env: Env) => LiveService;
+  /** Market-status source; defaults to the LiveMarket object (Alpaca calendar). Tests may omit it (embedded calendars only). */
+  marketStatus?: (env: Env) => Promise<MarketStatusResponse>;
 }
 
 const durableLive = (env: Env): LiveService => env.LIVE.get(env.LIVE.idFromName(LIVE_OBJECT_NAME));
+const durableMarketStatus = (env: Env): Promise<MarketStatusResponse> => env.LIVE.get(env.LIVE.idFromName(LIVE_OBJECT_NAME)).marketStatus();
 
 export function createApp(opts: AppOptions = {}) {
   const app = new Hono<AppEnv>();
   const liveFor = opts.live ?? durableLive;
+  const marketStatusFor = opts.marketStatus ?? (opts.live ? async () => ({ generatedAt: Date.now(), markets: allMarketStatus(null, Date.now()), us: null }) : durableMarketStatus);
 
   /** Store pools/enrichment the live sources reported (structure only), after the response when possible. */
   const persister = (c: Context<AppEnv>) => (live: LiveResponse, rows: Map<string, PoolWithStateRow[]>) => {
@@ -162,6 +172,13 @@ export function createApp(opts: AppOptions = {}) {
 
   app.get('/api/filters', async (c) => c.json(await getFilters(c.env.DB, c.get('config').liveDexScope)));
 
+  /** Global market-status strip: no secrets, no per-user data; a short shared cache keeps it cheap. */
+  app.get('/api/markets/status', async (c) => {
+    const body = await marketStatusFor(c.env);
+    c.header('cache-control', 'public, max-age=15');
+    return c.json(body);
+  });
+
   // Provider / job health and counts: owner-only (not part of the public product).
   app.get('/api/status', async (c) => {
     requireAdmin(c);
@@ -185,6 +202,26 @@ export function createApp(opts: AppOptions = {}) {
     return c.json(body);
   });
 
+  // Underlying market intelligence diagnostics (owner-only): mapping coverage, feeds, sanitised quote components, selection trace.
+  app.get('/api/underlying/diagnostics', async (c) => {
+    requireAdmin(c);
+    const symbols = (c.req.query('symbols') ?? '')
+      .split(',')
+      .map((s) => s.trim().toUpperCase())
+      .filter((s) => /^[A-Z][A-Z0-9.]{0,7}$/.test(s))
+      .slice(0, 50);
+    const assets = await loadResearchAssets(c.env.DB);
+    const mappings = assets.map(mapUnderlying);
+    const diag = await c.env.LIVE.get(c.env.LIVE.idFromName(LIVE_OBJECT_NAME)).underlyingDiagnostics(symbols);
+    c.header('cache-control', 'no-store');
+    const body: Record<string, unknown> = {
+      coverage: mappingCoverage(mappings),
+      mappings: mappings.map((m) => ({ mint: m.mint, symbol: assets.find((a) => a.mint === m.mint)?.symbol, type: m.type, providerSymbol: m.providerSymbol, market: m.market, priced: m.priced, reason: m.reason, provenance: m.provenance })),
+      ...(diag as object),
+    };
+    return c.json(body);
+  });
+
   // Maintenance: restart the LiveMarket object (restart-recovery validation; picks up a new deploy at once).
   app.post('/api/admin/live/restart', async (c) => {
     requireAdmin(c);
@@ -198,6 +235,11 @@ export function createApp(opts: AppOptions = {}) {
   app.post('/api/admin/jobs/:job', async (c) => {
     requireAdmin(c);
     const job = c.req.param('job');
+    if (job === 'underlying-research') {
+      const result = await runResearchJob(c.env);
+      c.header('cache-control', 'no-store');
+      return c.json(result, result.ok ? 200 : 500);
+    }
     if (!(JOB_NAMES as readonly string[]).includes(job)) throw new ApiError(400, 'invalid_request', 'Unknown job');
     const ctx = createJobContext(c.env);
     const result = await runJob(ctx, job as JobName);

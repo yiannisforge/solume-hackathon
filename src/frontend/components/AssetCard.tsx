@@ -11,6 +11,7 @@ import { BestLpCell, ScoreMeter, lpWindowText } from './LpScore';
 import { PoolHead, PoolRow } from './PoolRows';
 import { TrendBox } from './Sparkline';
 import { TransferFeeText } from './TransferFee';
+import { UnderlyingBlock } from './Underlying';
 
 const STRENGTH_LABEL: Record<string, string> = {
   first_party: 'Issuer source',
@@ -246,6 +247,7 @@ export const AssetCard = memo(function AssetCard({ a, timeframe, lpReady, others
             <dd className="num strong">{live ? formatUsdCompact(a.volume) : '—'}</dd>
           </div>
         </dl>
+        <UnderlyingBlock u={a.underlying} tokenLive={live} />
         <div className="card-spark">
           <TrendBox points={a.sparkline} timeframeLabel={tf} {...(live ? { trend: change } : {})} />
         </div>

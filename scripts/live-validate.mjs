@@ -50,7 +50,7 @@ const js = [...html.matchAll(/src="(\/assets\/[^"]+\.js)"/g)].map((m) => m[1]);
 const css = [...html.matchAll(/href="(\/assets\/[^"]+\.css)"/g)].map((m) => m[1]);
 const bundle = (await Promise.all([...js, ...css].map(async (p) => (await fetch(BASE + p)).text()))).join('\n');
 check(js.length > 0 && !/geckoterminal/i.test(bundle), `browser bundle (${[...js, ...css].join(', ')}) makes no GeckoTerminal requests`);
-const SECRET_NAMES = ['HELIUS_API_KEY', 'ADMIN_TOKEN', 'JUPITER_API_KEY', 'TOKENS_XYZ_API_KEY', 'SOLANA_RPC_URL', 'x-api-key', 'api-key=', 'sk_live_', 'sk_test_', 'helius-rpc.com'];
+const SECRET_NAMES = ['HELIUS_API_KEY', 'ADMIN_TOKEN', 'ALPACA_API_KEY_ID', 'ALPACA_API_SECRET_KEY', 'APCA-API-KEY-ID', 'APCA-API-SECRET-KEY', 'JUPITER_API_KEY', 'TOKENS_XYZ_API_KEY', 'SOLANA_RPC_URL', 'x-api-key', 'api-key=', 'sk_live_', 'sk_test_', 'helius-rpc.com'];
 const hits = SECRET_NAMES.filter((n) => bundle.includes(n));
 check(hits.length === 0, `bundle contains no secret names or key-bearing URLs (${SECRET_NAMES.length} patterns checked${hits.length ? `; found ${hits.join(', ')}` : ''})`);
 check(!/import\.meta\.env\.VITE_|VITE_[A-Z_]+/.test(bundle), 'bundle uses no client-exposed VITE_ variables');
@@ -66,9 +66,11 @@ for (const p of ['/api/status', '/api/candidates', '/api/live/onchain']) {
   if (process.env.ADMIN_TOKEN) check((await status(`${BASE}${p}`, { headers: { authorization: 'Bearer wrong' } })) === 401, `${p} rejects a wrong owner token`);
 }
 const support = await get(`${BASE}/api/support`);
+// Public values only: the Stripe Payment Link, the receiving wallet, the canonical USDC mint and the Solana Pay
+// label / message ("Solume" / "Support Solume") shown by wallets for a transfer request.
 check(
-  Object.keys(support).sort().join(',') === 'label,solanaAddress,stripeUrl,usdcMint' && support.usdcMint === 'EPjFWdd5AufqSSqeM2qN1xzybapC8G4wEGGkZwyTDt1v' && (support.stripeUrl === null || /^https:\/\/(buy|donate)\.stripe\.com\//.test(support.stripeUrl)) && (support.solanaAddress === null || /^[1-9A-HJ-NP-Za-km-z]{32,44}$/.test(support.solanaAddress)),
-  `/api/support carries only public values: Stripe link ${support.stripeUrl ?? 'not configured'}, wallet ${support.solanaAddress ?? 'not configured'}, canonical USDC mint`,
+  Object.keys(support).sort().join(',') === 'label,message,solanaAddress,stripeUrl,usdcMint' && support.usdcMint === 'EPjFWdd5AufqSSqeM2qN1xzybapC8G4wEGGkZwyTDt1v' && support.label === 'Solume' && support.message === 'Support Solume' && (support.stripeUrl === null || /^https:\/\/(buy|donate)\.stripe\.com\//.test(support.stripeUrl)) && (support.solanaAddress === null || /^[1-9A-HJ-NP-Za-km-z]{32,44}$/.test(support.solanaAddress)),
+  `/api/support carries only public values: Stripe link ${support.stripeUrl ?? 'not configured'}, wallet ${support.solanaAddress ?? 'not configured'}, canonical USDC mint, Solana Pay label "${support.label}" / message "${support.message}"`,
 );
 const supportBody = JSON.stringify(support);
 check(SECRET_NAMES.every((n) => !supportBody.includes(n)), 'support response names no secret');
@@ -337,7 +339,8 @@ log();
   }
   check(total !== null && new Set(seen).size === seen.length && Math.abs(seen.length - total) <= 1, `${Math.ceil(seen.length / 20)} batches of 20 hold ${seen.length} distinct assets for a total of ${total} (no duplicates, none skipped)`);
   const shell = await (await fetch(`${BASE}/`)).text();
-  check(!/Read-only market discovery|Live = refreshed|Support Solume/.test(bundle + shell) && !/<footer/.test(shell), 'no site footer and no old footer wording in the served app shell or bundle');
+  // "Support Solume" is the intentional Solana Pay message (not footer wording any more).
+  check(!/Read-only market discovery|Live = refreshed/.test(bundle + shell) && !/<footer/.test(shell), 'no site footer and no old footer wording in the served app shell or bundle');
 }
 log();
 
@@ -466,7 +469,10 @@ for (const { symbol, pool } of feeTargets) {
   if (seenTargets.has(pool.address)) continue;
   seenTargets.add(pool.address);
   // Re-read the pool fresh so the window bounds and Meteora's buckets refer to the same five-minute grid.
-  const fresh = (await get(`${BASE}/api/assets/${(await get(`${BASE}/api/assets?search=${encodeURIComponent(symbol)}&limit=5&timeframe=6h`)).items.find((a) => a.symbol === symbol).mint}/pools?timeframe=6h`)).pools.find((x) => x.address === pool.address);
+  const pools6h = await get(`${BASE}/api/assets/${(await get(`${BASE}/api/assets?search=${encodeURIComponent(symbol)}&limit=5&timeframe=6h`)).items.find((a) => a.symbol === symbol).mint}/pools?timeframe=6h`);
+  const fresh = pools6h.pools.find((x) => x.address === pool.address);
+  // Server time from the same response: the workstation clock plays no part in the window checks.
+  const serverNowS = Math.ceil(pools6h.generatedAt / 1000);
   if (!fresh?.windows?.['6h']) {
     log(`- ${symbol} ${pool.pair} (${pool.enrichment?.summary}): no 6H window served right now (${fresh ? 'history unavailable at the last refresh' : 'pool not listed'})`);
     continue;
@@ -483,16 +489,22 @@ for (const { symbol, pool } of feeTargets) {
   const ratePct = fresh.enrichment?.feeRatePct;
   const nominal = ratePct != null ? (sumV * ratePct) / 100 : null;
   log(`- ${symbol} ${fresh.pair} \`${fresh.address.slice(0, 8)}…\` (${fresh.enrichment?.summary ?? fresh.dexName}): window ${hhmm(w.start)}–${hhmm(w.end)} UTC (rolling to the fetch): ${complete.length - 1} complete 5-minute buckets ${hhmm(w.start)}–${hhmm(boundary - 300)} plus the in-progress bucket ${hhmm(boundary)} (${usd(partialB?.volume ?? 0)} so far); Meteora Σ volume ${usd(sumV)}, Σ LP fees ${usd(sumF)} (+ protocol ${usd(sumP)}, excluded)`);
-  check(w.partial === true && w.buckets === 72 && w.end - w.start >= 21_600 && w.end - w.start < 21_900 && w.end <= Math.ceil(Date.now() / 1000), `  6H window = 72 complete buckets + the in-progress one: ${w.end - w.start} s long, ending at the fetch time (${hhmm(w.end)} UTC)`);
+  // 72 complete buckets (21 600 s) plus the in-progress one (< 300 s), ending at the pool's own fetch time: at or before
+  // the response's generatedAt and no earlier than 60 s before it (the live rule), and the start on the 5-minute grid.
+  check(
+    w.partial === true && w.buckets === 72 && w.start % 300 === 0 && w.end - w.start >= 21_600 && w.end - w.start < 21_900 && w.end <= serverNowS && w.end >= serverNowS - 60 && w.end === Math.floor(fresh.liveAt / 1000),
+    `  6H window = 72 complete buckets + the in-progress one: ${w.end - w.start} s long, ending at the fetch time (${hhmm(w.end)} UTC; server time ${hhmm(serverNowS)} UTC)`,
+  );
   check(near(fresh.volumes['6h'], sumV, 0.02) && near(fresh.fees['6h']?.usd ?? null, sumF, 0.02), `  Solume 6H volume ${usd(fresh.volumes['6h'])} = Σ buckets ${usd(sumV)}; Solume 6H fees ${usd(fresh.fees['6h']?.usd)} = Σ bucket LP fees ${usd(sumF)}${fresh.fees['6h']?.estimated ? ' ❌ (marked estimated)' : ' (collected, not estimated)'}`);
   if (nominal !== null && sumV > 0) {
     const realised = (sumF / sumV) * 100;
     check(fresh.fees['6h']?.usd !== null && !near(fresh.fees['6h']?.usd, nominal, 1e-6) || Math.abs(realised - ratePct) < 1e-6, `  dynamic-fee check: realised LP fee rate ${realised.toFixed(4)}% vs configured base ${ratePct}% — fees shown are the collected ${usd(sumF)}, not volume × rate ${usd(nominal)}`);
   }
   const last = complete.find((b) => b.timestamp === boundary - 300);
-  const fresh5 = (await get(`${BASE}/api/assets/${(await get(`${BASE}/api/assets?search=${encodeURIComponent(symbol)}&limit=5&timeframe=5m`)).items.find((a) => a.symbol === symbol).mint}/pools?timeframe=5m`)).pools.find((x) => x.address === pool.address);
+  const pools5m = await get(`${BASE}/api/assets/${(await get(`${BASE}/api/assets?search=${encodeURIComponent(symbol)}&limit=5&timeframe=5m`)).items.find((a) => a.symbol === symbol).mint}/pools?timeframe=5m`);
+  const fresh5 = pools5m.pools.find((x) => x.address === pool.address);
   if (fresh5?.windows?.['5m'] && fresh5.windows['5m'].end === boundary && last) {
-    check(fresh5.windows['5m'].partial === false && fresh5.windows['5m'].end % 300 === 0, `  5M window is the last COMPLETE 5-minute interval ${hhmm(fresh5.windows['5m'].start)}–${hhmm(fresh5.windows['5m'].end)} UTC (ended ${Math.round(Date.now() / 1000 - fresh5.windows['5m'].end)} s before now; not rolling)`);
+    check(fresh5.windows['5m'].partial === false && fresh5.windows['5m'].end % 300 === 0, `  5M window is the last COMPLETE 5-minute interval ${hhmm(fresh5.windows['5m'].start)}–${hhmm(fresh5.windows['5m'].end)} UTC (ended ${Math.round(pools5m.generatedAt / 1000 - fresh5.windows['5m'].end)} s before the server's fetch time; not rolling)`);
     check(near(fresh5.volumes['5m'], last.volume, 0.02) && near(fresh5.fees['5m']?.usd ?? null, last.fees, 0.02), `  Solume 5M (${hhmm(fresh5.windows['5m'].start)}–${hhmm(fresh5.windows['5m'].end)}) volume ${usd(fresh5.volumes['5m'])} / fees ${usd(fresh5.fees['5m']?.usd)} = Meteora bucket ${usd(last.volume)} / ${usd(last.fees)}`);
   } else {
     log(`  - 5M: ${fresh5?.windows?.['5m'] ? `window moved to ${hhmm(fresh5.windows['5m'].start)}–${hhmm(fresh5.windows['5m'].end)} between the two reads` : 'no 5M window served'} (${fresh5 ? usd(fresh5.volumes['5m']) : '—'})`);

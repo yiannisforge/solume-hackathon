@@ -114,6 +114,21 @@ const asset = (overrides: Partial<AssetListItem> = {}): AssetListItem => ({
   ],
   isNew: false,
   hasNewPool: false,
+  underlying: {
+    symbol: 'TTWO',
+    name: 'Take-Two Interactive Software, Inc.',
+    type: 'equity',
+    market: 'US',
+    marketLabel: 'US',
+    currency: 'USD',
+    session: 'core',
+    sessionLabel: 'US · CORE',
+    sessionDate: '2026-10-26',
+    reference: { price: 203.84, at: Date.now() - 8_000, kind: 'quote_mid', feed: 'iex', sourceLabel: 'IEX reference', sessionDate: '2026-10-26', isClose: false },
+    divergence: { pct: 0.569, kind: 'premium', comparison: 'TOKEN / UNDERLYING', tokenPrice: 205, tokenAt: Date.now() - 5_000 },
+    unavailable: null,
+    provenance: 'backpack:exchange=US',
+  },
   ...overrides,
 });
 
@@ -346,9 +361,9 @@ describe('About page and site chrome', () => {
   it('semantic headings: one h1, then one h2 per section in reading order', () => {
     expect((about.match(/<h1/g) ?? []).length).toBe(1);
     const h2s = [...about.matchAll(/<h2 id="about-[a-z]+">([^<]+)<\/h2>/g)].map((m) => m[1]);
-    expect(h2s).toEqual(['What is Solume?', 'How to use Solume', 'LP Score', 'Timeframes', 'Token volume vs pool volume', 'Liquidity (TVL)', 'Verification', 'Transfer fees', 'Live data', 'Disclaimer']);
+    expect(h2s).toEqual(['What is Solume?', 'How to use Solume', 'LP Score', 'Timeframes', 'Token volume vs pool volume', 'Liquidity (TVL)', 'Verification', 'Transfer fees', 'Live data', 'Underlying market intelligence', 'What happens when stock markets are closed?', 'Disclaimer']);
     expect(about).not.toContain('<h3');
-    expect((about.match(/<section class="about-section" aria-labelledby="about-/g) ?? []).length).toBe(10);
+    expect((about.match(/<section class="about-section" aria-labelledby="about-/g) ?? []).length).toBe(12);
     expect((about.match(/<ol class="about-steps">/g) ?? []).length).toBe(1);
     expect((about.match(/<li>/g) ?? []).length).toBe(5); // the five "how to use" steps
   });

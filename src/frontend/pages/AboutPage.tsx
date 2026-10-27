@@ -42,8 +42,21 @@ const TOC: { id: string; title: string }[] = [
   { id: "verification", title: "Verification" },
   { id: "fees", title: "Transfer fees" },
   { id: "live", title: "Live data" },
+  { id: "underlying", title: "Underlying market intelligence" },
+  { id: "closed", title: "What happens when stock markets are closed?" },
   { id: "disclaimer", title: "Disclaimer" },
 ];
+
+const BITQUERY_WEEKEND = "https://bitquery.io/investigations/tokenized-stocks-weekend-trading";
+const BITQUERY_SOLANA = "https://www.bitquery.io/investigations/solana-tokenized-stocks-xstocks";
+
+function Ext({ href, children }: { href: string; children: ReactNode }) {
+  return (
+    <a href={href} target="_blank" rel="noopener noreferrer">
+      {children}
+    </a>
+  );
+}
 
 export function AboutPage() {
   return (
@@ -251,6 +264,122 @@ export function AboutPage() {
             because 5M uses the last complete five-minute interval.
           </Row>
         </dl>
+      </Section>
+
+      <Section id="underlying" title="Underlying market intelligence">
+        <p>
+          A tokenized stock trades on Solana around the clock, while the share it
+          represents trades on an exchange with sessions, holidays and a daily close.
+          The two can therefore diverge: the on-chain token keeps pricing new
+          information while the underlying market is closed, and the last
+          traditional-market figure stays where it was until trading resumes.
+        </p>
+        <p>
+          Solume shows the traditional-market figure as a{" "}
+          <strong>reference</strong>, not as a guarantee of fair value, and always
+          labels the session, the source and the timestamp. During a live US session
+          it uses the labelled market-data feed; while the exchange is closed it
+          deliberately shows the <strong>last close</strong> with its session (for
+          example <em>LAST CLOSE · FRI 16:00 ET</em>) rather than pretending to have a
+          live price.
+        </p>
+        <dl className="about-rows">
+          <Row term="Underlying">
+            The reference price of the listed underlying, with its source and age
+            (for example <em>IEX reference · 8s</em>).
+          </Row>
+          <Row term="Token / underlying">
+            The token’s current price relative to that reference:
+            ((token ÷ reference) − 1) × 100. A positive value is a{" "}
+            <strong>premium</strong>, a negative value a <strong>discount</strong>.
+            Against a carried-over close the label reads{" "}
+            <em>Token / last close</em>.
+          </Row>
+          <Row term="Session">
+            Where the underlying market is in its day: pre-market, core, after-hours,
+            the US overnight session, or closed, from the exchange calendar (holidays
+            and early closes included), in New York time.
+          </Row>
+          <Row term="Premium ≠ signal">
+            A premium does <strong>not</strong> mean the stock will rise, and a
+            discount does <strong>not</strong> mean the token must rise. Solume does
+            not call this arbitrage and never turns it into a buy or sell
+            recommendation; the LP Score ignores it entirely.
+          </Row>
+          <Row term="Three ways to converge">
+            A gap can close because the <strong>token</strong> moves back towards
+            the underlying when liquidity and arbitrage return; because the{" "}
+            <strong>underlying</strong> moves towards the token when trading
+            resumes and reflects information released while the exchange was
+            closed; or because <strong>both</strong> adjust as broader price
+            discovery resumes. These are conceptual scenarios, not research
+            findings. Solume cannot know in advance which path will occur.
+          </Row>
+          <Row term="Source">
+            US underlying references are supplied using Alpaca market data. The free
+            live US feed uses IEX, a single US exchange rather than the consolidated
+            SIP, and overnight values may use Alpaca’s indicative overnight feed.
+            Solume always labels the session/source and timestamp. Small differences
+            from other market pages are expected, and precision is not overstated:
+            when a quote is stale, one-sided, inverted or otherwise fails Solume’s
+            checks, the card shows — instead of a manufactured figure.
+          </Row>
+          <Row term="Scope (v1)">
+            US-listed equities and ETFs only, mapped by the exact Solana mint from the
+            issuer’s own record. Private and pre-IPO exposure (for example OpenAI or
+            Anduril tokens) has no listed underlying and shows —, as do non-US
+            listings, treasuries, bonds, funds and commodities not tied to a specific
+            listed fund. Where a company is listed, only tokens whose issuer ties the
+            mint to that listing are priced: Backpack’s and xStocks’ SPCX tokens
+            reference SpaceX’s Nasdaq listing (SPCX), while PreStocks’ and Tessera’s
+            SpaceX tokens are private-market exposure and show —.
+          </Row>
+        </dl>
+      </Section>
+
+      <Section id="closed" title="What happens when stock markets are closed?">
+        <p>
+          Two external studies by Bitquery (not Solume research) describe how
+          tokenized stocks behaved around market closes. They are summarised here as
+          published; past patterns do not guarantee future behaviour.
+        </p>
+        <dl className="about-rows">
+          <Row
+            term={
+              <Ext href={BITQUERY_WEEKEND}>
+                Tokenized Stocks Trade All Weekend but Price In Monday Late
+              </Ext>
+            }
+          >
+            The study examined 13 weekends, six issuers and 132 stocks. By 6pm
+            Sunday ET the typical token had incorporated about 10% of the eventual
+            Monday opening move, with the direction correct around 56% of the time;
+            by 9am Monday it had incorporated about 85% of the move, and much of the
+            catch-up occurred after traditional futures and overnight markets
+            reopened.
+          </Row>
+          <Row
+            term={
+              <Ext href={BITQUERY_SOLANA}>
+                The Stock Market That Took a Holiday It Had Never Heard Of
+              </Ext>
+            }
+          >
+            The Solana study analysed 1,785,543 trades across 82 tickers. 60.98% of
+            weekday volume occurred during the 6½-hour US regular session and the
+            first 30 minutes after the opening bell accounted for 17.87% of daily
+            volume. The measured mean closing-price deviation was +0.022%, and 98.2%
+            of measured token-days were within 1% of the underlying closing price.
+          </Row>
+        </dl>
+        <ul className="about-refs">
+          <li className="about-ref">
+            Research 1: <Ext href={BITQUERY_WEEKEND}>{BITQUERY_WEEKEND}</Ext>
+          </li>
+          <li className="about-ref">
+            Research 2: <Ext href={BITQUERY_SOLANA}>{BITQUERY_SOLANA}</Ext>
+          </li>
+        </ul>
       </Section>
 
       <Section id="disclaimer" title="Disclaimer">

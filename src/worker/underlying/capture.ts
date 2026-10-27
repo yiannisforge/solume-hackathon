@@ -1,0 +1,152 @@
+/**
+ * Research capture assembly: which assets to snapshot (mapped assets with eligible
+ * Meteora activity, i.e. the live LP universe) and how one 5-minute row is built
+ * from the live service's current values plus the underlying reference.
+ */
+import { USDC_MINT, WSOL_MINT } from '../../shared/eligibility';
+import type { LiveResponse } from '../live/core';
+import { mapUnderlying, type MappableAsset, type UnderlyingMapping } from './mapping';
+import type { ResearchRow } from './research';
+import type { UnderlyingService } from './service';
+
+export interface ResearchAsset extends MappableAsset {
+  current_transfer_fee_bps: number | null;
+}
+
+/** Result of one research capture (plain data: it crosses the Durable Object RPC boundary). */
+export interface ResearchTickResult {
+  ok: boolean;
+  skipped?: string;
+  bucket?: number;
+  assets?: number;
+  mapped?: number;
+  rows?: number;
+  withReference?: number;
+  withDivergence?: number;
+  lpReady?: boolean;
+  session?: string | null;
+  refreshed?: { assets: number; tokens: number; refreshedAssets: number; calls: number; ms: number } | 'timeout';
+  durationMs?: number;
+}
+
+/** Admitted assets with at least one displayable eligible Meteora pool (the same population as the live universe). */
+export async function loadResearchAssets(db: D1Database): Promise<ResearchAsset[]> {
+  const res = await db
+    .prepare(
+      `SELECT a.mint, a.symbol, a.name, a.issuer_id, a.asset_type, a.underlying_symbol, a.underlying_name, a.isin, a.metadata_json, a.current_transfer_fee_bps
+         FROM assets a
+        WHERE a.verification_status IN ('verified', 'corroborated')
+          AND EXISTS (SELECT 1 FROM pools p LEFT JOIN pool_market_state s ON s.network = p.network AND s.pool_address = p.address
+                       WHERE p.rwa_mint = a.mint AND p.network = 'solana' AND p.eligible = 1 AND lower(p.dex_id) LIKE 'meteora%'
+                         AND (COALESCE(s.liquidity_usd, 0) >= 100 OR COALESCE(s.volume_24h, 0) > 0))
+        ORDER BY a.mint`,
+    )
+    .all<ResearchAsset>();
+  return res.results ?? [];
+}
+
+export interface CaptureInput {
+  now: number;
+  bucketAt: number;
+  assets: readonly ResearchAsset[];
+  /** Live snapshot for timeframe 1h covering these assets' pools. */
+  live: LiveResponse;
+  /** Pool refs per asset (address → quote kind), from the live universe. */
+  poolsByMint: Map<string, { address: string; quoteMint: string }[]>;
+  underlying: UnderlyingService;
+}
+
+interface PoolFigures {
+  address: string;
+  tvl: number | null;
+  vol1h: number | null;
+  vol24h: number | null;
+  fees1h: number | null;
+  lp1h: number | null;
+  volTvl1h: number | null;
+}
+
+function figures(live: LiveResponse, address: string): PoolFigures | null {
+  const p = live.pools[address];
+  if (!p || p.missing) return null;
+  const vol1h = p.volume['1h'];
+  const tvl = p.liquidityUsd;
+  return {
+    address,
+    tvl,
+    vol1h,
+    vol24h: p.volume['24h'],
+    fees1h: p.fees?.['1h']?.usd ?? null,
+    lp1h: live.lp[address]?.score ?? null,
+    volTvl1h: vol1h !== null && tvl !== null && tvl >= 100 ? vol1h / tvl : null,
+  };
+}
+
+/** The asset's best eligible pool of a quote: the LP Score pool when ranked, else the highest 1H volume pool. */
+function bestPool(live: LiveResponse, mint: string, quote: 'SOL' | 'USDC', pools: { address: string; quoteMint: string }[]): PoolFigures | null {
+  const ranked = live.lpReady ? live.bestLp[mint]?.[quote] : undefined;
+  if (ranked) {
+    const f = figures(live, ranked.address);
+    if (f) return f;
+  }
+  const quoteMint = quote === 'USDC' ? USDC_MINT : WSOL_MINT;
+  let best: PoolFigures | null = null;
+  for (const p of pools) {
+    if (p.quoteMint !== quoteMint) continue;
+    const f = figures(live, p.address);
+    if (f && (best === null || (f.vol1h ?? -1) > (best.vol1h ?? -1))) best = f;
+  }
+  return best;
+}
+
+/** One row per mapped (priced or not) asset with a live token price; no row when nothing live is known for the token. */
+export function buildResearchRows(input: CaptureInput): { rows: ResearchRow[]; mappings: UnderlyingMapping[] } {
+  const rows: ResearchRow[] = [];
+  const mappings: UnderlyingMapping[] = [];
+  for (const a of input.assets) {
+    const m = mapUnderlying(a);
+    mappings.push(m);
+    if (!m.priced || !m.providerSymbol) continue;
+    const tok = input.live.tokens[a.mint];
+    const tokenPrice = tok?.stats?.priceUsd ?? null;
+    const view = input.underlying.view(m, tokenPrice !== null && tok ? { price: tokenPrice, at: tok.at } : null, input.now);
+    const pools = input.poolsByMint.get(a.mint) ?? [];
+    const sol = bestPool(input.live, a.mint, 'SOL', pools);
+    const usdc = bestPool(input.live, a.mint, 'USDC', pools);
+    rows.push({
+      bucketAt: input.bucketAt,
+      mint: a.mint,
+      capturedAt: input.now,
+      symbol: a.symbol,
+      issuerId: a.issuer_id,
+      underlyingSymbol: m.providerSymbol,
+      refPrice: view.reference?.price ?? null,
+      refAt: view.reference?.at ?? null,
+      refKind: view.reference?.kind ?? null,
+      refFeed: view.reference?.feed ?? null,
+      session: view.session ?? 'unknown',
+      tokenPrice,
+      tokenAt: tokenPrice !== null && tok ? tok.at : null,
+      divergencePct: view.divergence?.pct ?? null,
+      bestSolPool: sol?.address ?? null,
+      bestUsdcPool: usdc?.address ?? null,
+      solTvl: sol?.tvl ?? null,
+      usdcTvl: usdc?.tvl ?? null,
+      solVol1h: sol?.vol1h ?? null,
+      usdcVol1h: usdc?.vol1h ?? null,
+      solVol24h: sol?.vol24h ?? null,
+      usdcVol24h: usdc?.vol24h ?? null,
+      solFees1h: sol?.fees1h ?? null,
+      usdcFees1h: usdc?.fees1h ?? null,
+      solLp1h: sol?.lp1h ?? null,
+      usdcLp1h: usdc?.lp1h ?? null,
+      solVolTvl1h: sol?.volTvl1h ?? null,
+      usdcVolTvl1h: usdc?.volTvl1h ?? null,
+      tokenVol1h: tok?.stats?.volume['1h'] ?? null,
+      tokenVol24h: tok?.stats?.volume['24h'] ?? null,
+      transferFeeBps: a.current_transfer_fee_bps,
+      unavailable: view.unavailable,
+    });
+  }
+  return { rows, mappings };
+}

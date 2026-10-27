@@ -34,6 +34,7 @@ const TABLES = [
   'source_sync_state',
   'rate_limit_windows',
   'discovery_events',
+  'underlying_snapshots',
 ];
 
 export async function resetDb(): Promise<void> {
@@ -359,8 +360,19 @@ export function dexApis(script: DexApiScript, calls: string[] = []): FetchFn {
         .find((x) => (x as { address: string }).address === m[1]);
       return p ? Response.json(p) : new Response('not found', { status: 404 });
     }
-    const q = url.searchParams.get('query') ?? '';
     const omitted = new Set(script.omitFromList ?? []);
+    const filter = url.searchParams.get('filter_by');
+    if (filter) {
+      // filter_by=token_x=[m1,m2] / token_y=[…]: every scripted pool whose X / Y token is one of the mints.
+      const m2 = /^(token_x|token_y)=\[([^\]]*)\]$/.exec(filter);
+      if (!m2) return new Response('bad filter', { status: 400 });
+      const mints = new Set(m2[2]!.split(','));
+      const all = Object.values(lists ?? {}).flat() as { address: string; token_x: { address: string }; token_y: { address: string } }[];
+      const seen = new Set<string>();
+      const data = all.filter((p) => !omitted.has(p.address) && mints.has(p[m2[1] as 'token_x' | 'token_y'].address) && !seen.has(p.address) && seen.add(p.address));
+      return Response.json({ total: data.length, pages: 1, current_page: 1, page_size: 1000, data });
+    }
+    const q = url.searchParams.get('query') ?? '';
     return Response.json({ total: 0, data: (lists?.[q] ?? []).filter((x) => !omitted.has((x as { address: string }).address)) });
   };
   return async (input) => {

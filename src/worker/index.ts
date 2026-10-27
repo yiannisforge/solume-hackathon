@@ -8,6 +8,7 @@
  */
 import { createApp } from './api/app';
 import type { Env } from './env';
+import { runResearchJob } from './jobs/research';
 import { runScheduled } from './jobs/runner';
 import { LIVE_OBJECT_NAME } from './live/durable';
 
@@ -31,6 +32,10 @@ export default {
   },
   async scheduled(controller, env, ctx) {
     ctx.waitUntil(runScheduled(env, controller.cron));
+    // Underlying research capture: every 5 minutes (5-minute buckets), independent of the market tick.
+    if (controller.cron === '* * * * *' && new Date(controller.scheduledTime).getUTCMinutes() % 5 === 0) {
+      ctx.waitUntil(runResearchJob(env).catch(() => undefined));
+    }
     // Keep the on-chain collector (inside LiveMarket) running after deploys / evictions.
     if (controller.cron === '* * * * *' && env.ONCHAIN_WINDOWS && env.ONCHAIN_WINDOWS !== 'off') {
       ctx.waitUntil(

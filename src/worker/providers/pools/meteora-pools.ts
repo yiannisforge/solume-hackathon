@@ -6,6 +6,9 @@
  *
  * Both expose the same shape:
  *   GET /pools?query=<mint>&page_size=100        all pools containing a mint
+ *   GET /pools?filter_by=token_x=[m1,m2,…]       all pools whose X (or Y) token is one of many mints — measured
+ *                                                2026-10-26: comma-separated lists work, the documented "|" does not;
+ *                                                page_size up to 1000, paginated (`pages`)
  *   GET /pools/{address}                         one pool
  *   GET /pools/{address}/ohlcv?timeframe=5m...   5-minute candles
  *
@@ -73,7 +76,7 @@ const poolSchema = z.object({
   dynamic_fee_pct: z.number().nullish(),
   is_blacklisted: z.boolean().nullish(),
 });
-const listSchema = z.object({ data: z.array(z.unknown()) });
+const listSchema = z.object({ data: z.array(z.unknown()), pages: z.number().nullish(), total: z.number().nullish() });
 const historySchema = z.object({
   data: z.array(z.object({ timestamp: z.number(), volume: z.number().nullish(), fees: z.number().nullish(), protocol_fees: z.number().nullish() })),
 });
@@ -322,6 +325,38 @@ export async function listEligibleMeteoraPools(http: HttpClient, flavor: Flavor,
     if (eligibleQuote({ baseMint: pool.base.mint, quoteMint: pool.quote.mint, dexId: flavor.dexId }, assetMint)) out.push(pool);
   }
   return out;
+}
+
+/** Mints per batched list call (≈ 45 chars each: the filter stays far below URL limits). */
+export const MINTS_PER_LIST_CALL = 40;
+const LIST_PAGE_SIZE = 1000;
+const MAX_LIST_PAGES = 5;
+
+/**
+ * Every pool whose X or Y token is one of `mints` (two filtered list calls per batch, paginated), deduplicated by
+ * address. Callers keep the pools pairing a mint with canonical USDC / WSOL (eligibleQuote) exactly as the per-asset
+ * listing does; the union of the X and Y sides equals the per-asset `query=` results.
+ */
+export async function listMeteoraPoolsForMints(http: HttpClient, flavor: Flavor, mints: string[], capturedAt: number, onCall?: () => void): Promise<NormalizedPool[]> {
+  const out = new Map<string, NormalizedPool>();
+  if (mints.length === 0) return [];
+  for (const side of ['token_x', 'token_y'] as const) {
+    for (let page = 1; page <= MAX_LIST_PAGES; page++) {
+      onCall?.();
+      const filter = encodeURIComponent(`${side}=[${mints.join(',')}]`);
+      const json = await http.getJson(`${flavor.base}/pools?filter_by=${filter}&page_size=${LIST_PAGE_SIZE}&page=${page}`, { provider: flavor.id, timeoutMs: 15_000, retries: 2 });
+      const parsed = listSchema.safeParse(json);
+      if (!parsed.success) throw new Error(`${flavor.label}: unexpected response shape`);
+      for (const raw of parsed.data.data) {
+        const p = poolSchema.safeParse(raw);
+        if (!p.success || p.data.is_blacklisted) continue;
+        const pool = normalizeMeteoraPool(p.data, capturedAt, undefined, flavor);
+        out.set(pool.address, pool);
+      }
+      if (parsed.data.data.length < LIST_PAGE_SIZE || (parsed.data.pages !== null && parsed.data.pages !== undefined && page >= parsed.data.pages)) break;
+    }
+  }
+  return [...out.values()];
 }
 
 function createSource(flavor: Flavor): PoolSource {

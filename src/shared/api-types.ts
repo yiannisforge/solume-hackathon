@@ -12,6 +12,7 @@ import type { AssetStatus, AssetType, CandidateStatus, SourceHealth, Timeframe }
 import type { LpScore } from './lp-score';
 import type { VolumeSplit } from './markets';
 import type { FeeModel, FeeValue } from './pools';
+import type { UnderlyingView } from './underlying';
 
 export type TimeframeValues<T> = Record<Timeframe, T>;
 
@@ -101,6 +102,8 @@ export interface AssetListItem {
   links: ExternalLink[];
   isNew: boolean;
   hasNewPool: boolean;
+  /** Underlying market intelligence: labelled reference price, session and token / underlying divergence (never a signal). */
+  underlying: UnderlyingView;
 }
 
 export interface AssetListResponse {
@@ -294,6 +297,8 @@ export interface SupportConfigResponse {
   label: string;
   message: string;
 }
+
+export type { MarketStatusResponse, MarketStatusView, UnderlyingView } from './underlying';
 
 export interface ApiErrorBody {
   error: { code: string; message: string };

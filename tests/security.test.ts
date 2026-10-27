@@ -19,6 +19,8 @@ const SECRETS = {
   ADMIN_TOKEN: 'admin-SECRET-0003',
   HELIUS_API_KEY_1: 'helius-SECRET-0004',
   SOLANA_RPC_URL: 'https://rpc.example/private-SECRET-0006',
+  ALPACA_API_KEY_ID: 'alpaca-key-SECRET-0007',
+  ALPACA_API_SECRET_KEY: 'alpaca-secret-SECRET-0008',
 };
 const PUBLIC = { SUPPORT_STRIPE_URL: 'https://buy.stripe.com/test_9AQabc123', SUPPORT_SOLANA_ADDRESS: addr('support-wallet') };
 const withSecrets = { ...env, ...SECRETS, ...PUBLIC } as unknown as Env;
@@ -33,13 +35,13 @@ describe('API-key / secret exposure', () => {
     const ctx = testContext({ sources: [staticSource('rwa:issuer', 'first_party', [rwaAsset(addr('sec-ttwo'), 'TTWO')])] });
     await syncRwaSources(ctx);
     const auth = { authorization: `Bearer ${SECRETS.ADMIN_TOKEN}` };
-    const publicPaths = ['/api/health', '/api/assets?timeframe=1h&markets=all', `/api/assets/${addr('sec-ttwo')}`, `/api/assets/${addr('sec-ttwo')}/pools`, '/api/filters', '/api/support', '/api/nope', '/api/assets?timeframe=7d'];
+    const publicPaths = ['/api/health', '/api/assets?timeframe=1h&markets=all', `/api/assets/${addr('sec-ttwo')}`, `/api/assets/${addr('sec-ttwo')}/pools`, '/api/filters', '/api/support', '/api/markets/status', '/api/nope', '/api/assets?timeframe=7d'];
     for (const path of publicPaths) {
       const res = await app.request(path, {}, withSecrets);
       const body = await res.text();
       expect(leaks(body), path).toEqual([]);
       expect(leaks([...res.headers.entries()].map(([k, v]) => `${k}:${v}`).join('\n')), path).toEqual([]);
-      expect(body, path).not.toMatch(/HELIUS_API_KEY|ADMIN_TOKEN|JUPITER_API_KEY|TOKENS_XYZ_API_KEY|"env"/);
+      expect(body, path).not.toMatch(/HELIUS_API_KEY|ADMIN_TOKEN|JUPITER_API_KEY|TOKENS_XYZ_API_KEY|ALPACA_API|APCA-API|"env"/);
     }
     // Owner responses carry aggregates and labels, never key material either.
     for (const path of ['/api/status', '/api/candidates']) {
@@ -52,7 +54,7 @@ describe('API-key / secret exposure', () => {
   });
 
   it('operational endpoints are owner-only: 404 without a configured token, 401 without / with a wrong bearer token', async () => {
-    for (const path of ['/api/status', '/api/candidates', '/api/live/onchain']) {
+    for (const path of ['/api/status', '/api/candidates', '/api/live/onchain', '/api/underlying/diagnostics']) {
       expect((await app.request(path, {}, env)).status, `${path} (no ADMIN_TOKEN)`).toBe(404);
       expect((await app.request(path, {}, withSecrets)).status, `${path} (no bearer)`).toBe(401);
       expect((await app.request(path, { headers: { authorization: 'Bearer wrong' } }, withSecrets)).status, `${path} (wrong bearer)`).toBe(401);

@@ -5,6 +5,7 @@ import { AssetBatch } from '../components/AssetBatch';
 import { EmptyState, ErrorBanner } from '../components/common';
 import { Icon } from '../components/Icon';
 import { LoadMore } from '../components/LoadMore';
+import { MarketStrip } from '../components/MarketStrip';
 import { TIMEFRAME_SHORT, TimeframeSelect } from '../components/TimeframeSelect';
 import { useApi } from '../hooks/useApi';
 import { useQueryState } from '../hooks/useRouter';
@@ -241,6 +242,8 @@ export function MarketsPage() {
           ) : null}
         </div>
       </div>
+
+      <MarketStrip />
 
       {first?.status === 'error' ? <ErrorBanner message={first.error ?? 'Request failed'} onRetry={first.reload} /> : null}
 

@@ -20,9 +20,11 @@
  * on screen); Raydium v3 and Orca (batched by pool address).
  */
 import { LIVE_MAX_AGE_MS, type Timeframe } from '../../shared/domain';
-import { USDC_MINT, WSOL_MINT, dexFamily, type QuoteKind } from '../../shared/eligibility';
+import { USDC_MINT, WSOL_MINT, dexFamily, eligibleQuote, type QuoteKind } from '../../shared/eligibility';
 import { MIN_SCORE_LIQUIDITY_USD, bestByAssetQuote, maxTurnoverByAsset, scoreUniverse, type BestPool, type LpInput, type LpScore } from '../../shared/lp-score';
 import type { FeeValue } from '../../shared/pools';
+import type { UnderlyingView } from '../../shared/underlying';
+import type { UnderlyingMapping } from '../underlying/mapping';
 import type { HttpClient } from '../lib/http';
 import type { Logger } from '../lib/log';
 import { errorMessage } from '../lib/log';
@@ -32,7 +34,7 @@ import { chunk, mapWithConcurrency } from '../lib/util';
 import type { PoolEnrichment } from '../providers/dex/types';
 import type { TokenMarketProvider, TokenMarketStats } from '../providers/market/jupiter-tokens';
 import type { NormalizedPool, WindowBounds } from '../providers/market/types';
-import { DAMM_V2, DLMM, applyMeteoraWindows, fetchHistoryWindows, fetchMeteoraPool, listEligibleMeteoraPools, type MeteoraWindows } from '../providers/pools/meteora-pools';
+import { DAMM_V2, DLMM, MINTS_PER_LIST_CALL, applyMeteoraWindows, fetchHistoryWindows, fetchMeteoraPool, listEligibleMeteoraPools, listMeteoraPoolsForMints, type MeteoraWindows } from '../providers/pools/meteora-pools';
 import { orcaPoolSource } from '../providers/pools/orca-pools';
 import { raydiumPoolSource } from '../providers/pools/raydium-pools';
 import type { KnownPool } from '../providers/pools/types';
@@ -81,6 +83,8 @@ export interface LiveRequest {
   assets: LiveAssetRequest[];
   /** expanded = refresh this asset's pools now and wait for them. */
   mode: 'visible' | 'expanded';
+  /** Underlying references wanted for these mapped assets (served by the LiveMarket object; ignored by the core). */
+  underlying?: UnderlyingMapping[];
 }
 
 export interface LivePool {
@@ -147,6 +151,8 @@ export interface LiveResponse {
   volTvlByQuote: Record<string, Partial<Record<QuoteKind, number>>>;
   /** The universe is live enough to rank request.tf (otherwise lp / bestLp are empty: scores warming up). */
   lpReady: boolean;
+  /** Underlying reference views per mint for request.underlying (absent when the live service has no provider). */
+  underlying?: Record<string, UnderlyingView>;
 }
 
 export interface LiveDeps {
@@ -173,6 +179,8 @@ interface Source {
   history?(http: HttpClient, address: string, now: number): Promise<MeteoraWindows>;
   /** One pool by address (null = gone), for pools a listing omitted. */
   fetchPool?(http: HttpClient, address: string, now: number): Promise<NormalizedPool | null>;
+  /** Every pool of many assets in a few filtered list calls (research capture); `onCall` counts upstream requests. */
+  listMints?(http: HttpClient, mints: string[], now: number, onCall?: () => void): Promise<NormalizedPool[]>;
   refreshPools?(pools: KnownPool[], deps: LiveDeps): Promise<NormalizedPool[]>;
 }
 
@@ -185,6 +193,7 @@ export const LIVE_SOURCES: Source[] = [
     listAsset: (http, mint, now, interactive) => listEligibleMeteoraPools(http, DLMM, mint, now, interactive ? 6_000 : 12_000),
     history: (http, address, now) => fetchHistoryWindows(http, DLMM, address, now),
     fetchPool: (http, address, now) => fetchMeteoraPool(http, DLMM, address, now),
+    listMints: (http, mints, now, onCall) => listMeteoraPoolsForMints(http, DLMM, mints, now, onCall),
   },
   {
     id: DAMM_V2.id,
@@ -194,6 +203,7 @@ export const LIVE_SOURCES: Source[] = [
     listAsset: (http, mint, now, interactive) => listEligibleMeteoraPools(http, DAMM_V2, mint, now, interactive ? 6_000 : 12_000),
     history: (http, address, now) => fetchHistoryWindows(http, DAMM_V2, address, now),
     fetchPool: (http, address, now) => fetchMeteoraPool(http, DAMM_V2, address, now),
+    listMints: (http, mints, now, onCall) => listMeteoraPoolsForMints(http, DAMM_V2, mints, now, onCall),
   },
   {
     id: raydiumPoolSource.id,
@@ -320,6 +330,68 @@ export class LiveMarketCore {
     return 5_000;
   }
 
+  /**
+   * Research capture: make every universe asset's headline and Meteora pools current. Pools come from the batched
+   * Meteora listing (every pool of 40 assets per call, X and Y sides) rather than one listing per asset, so an idle
+   * capture costs ≈ 10 Meteora calls instead of ≈ 150; assets whose pools are already fresher than the universe
+   * cadence (someone is viewing) are not re-fetched at all. Registers no interest, so an idle object goes back to
+   * sleep right after the capture instead of running per-asset universe passes. Awaits the whole pass.
+   */
+  async refreshForResearch(): Promise<{ assets: number; tokens: number; refreshedAssets: number; calls: number; ms: number }> {
+    if (!this.universe) return { assets: 0, tokens: 0, refreshedAssets: 0, calls: 0, ms: 0 };
+    const now = this.deps.now();
+    const mints = this.universe.map((a) => a.mint);
+    const staleTokens = mints.filter((m) => !this.isLiveToken(m, now));
+    let calls = 0;
+    const refreshed = new Set<string>();
+    const jobs: Promise<unknown>[] = [this.refreshTokens(staleTokens).then(() => void (calls += Math.ceil(staleTokens.length / this.deps.jupiter.batchSize)))];
+    for (const s of LIVE_SOURCES) {
+      if (!s.listMints) continue;
+      // Assets with a known pool of this source whose last answer from it is older than the universe cadence.
+      const due = this.universe.filter((a) => a.pools.some((p) => s.handles(p.dexId)) && (this.sourceAt.get(a.mint)?.get(s.id) ?? 0) <= now - LIVE_TIMING.universeRefreshAfterMs);
+      due.forEach((a) => refreshed.add(a.mint));
+      jobs.push(this.refreshMints(s, due, () => void calls++));
+    }
+    await Promise.allSettled(jobs);
+    return { assets: mints.length, tokens: staleTokens.length, refreshedAssets: refreshed.size, calls, ms: this.deps.now() - now };
+  }
+
+  /** Batched Meteora refresh of many assets: store their eligible pools, re-fetch known pools the listing omitted (bounded). */
+  private async refreshMints(s: Source, assets: LiveAssetRequest[], onCall: () => void): Promise<void> {
+    for (const part of chunk(assets, MINTS_PER_LIST_CALL)) {
+      const at = this.deps.now();
+      let listed: NormalizedPool[];
+      try {
+        listed = await s.listMints!(this.deps.http, part.map((a) => a.mint), at, onCall);
+      } catch (err) {
+        this.deps.log.warn('live.batch_list_failed', { source: s.id, mints: part.length, error: errorMessage(err) });
+        continue; // the previous snapshots stay and expire by themselves; nothing is blanked
+      }
+      for (const { mint, pools } of part) {
+        const refs = pools.filter((r) => s.handles(r.dexId));
+        const known = new Set(refs.map((r) => r.address));
+        const mine = listed.filter((p) => eligibleQuote({ baseMint: p.base.mint, quoteMint: p.quote.mint, dexId: p.dexId }, mint) !== null);
+        for (const p of mine) {
+          this.store(p, at, []);
+          if (!known.has(p.address)) this.discovered.set(p.address, p);
+        }
+        const listedSet = new Set(mine.map((p) => p.address));
+        const omitted = refs.filter((r) => !listedSet.has(r.address)).slice(0, LIVE_TIMING.omittedPoolFetches);
+        await mapWithConcurrency(omitted, 3, async (r) => {
+          try {
+            onCall();
+            const p = await s.fetchPool!(this.deps.http, r.address, at);
+            if (p === null) this.storeMissing(r, s.id, at);
+            else this.store(p, at, []);
+          } catch (err) {
+            this.deps.log.warn('live.pool_refetch_failed', { source: s.id, pool: r.address, error: errorMessage(err) });
+          }
+        });
+        this.markSource(mint, s.id, at);
+      }
+    }
+  }
+
   /** The LP score universe (all displayable eligible pools of live sources, per asset), reloaded from D1 by the caller. */
   setUniverse(assets: LiveAssetRequest[]) {
     this.universe = assets;
@@ -359,6 +431,11 @@ export class LiveMarketCore {
       this.universeRunning = false;
       this.universePass = { assets: due.length, ms: this.deps.now() - t0, at: t0 };
     }
+  }
+
+  /** Universe assets (mint + pools) as loaded, for the research capture. */
+  universeAssets(): LiveAssetRequest[] {
+    return this.universe ?? [];
   }
 
   /** Assets currently looked at, split by kind (on-chain observation priority; the background universe is not interest). */

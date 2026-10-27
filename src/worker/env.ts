@@ -31,6 +31,8 @@ export interface Env {
   /** Credit guards for the lane (defaults 30000 / 900000; Free = 1M credits/month per project). */
   HELIUS_DAILY_CREDITS?: string;
   HELIUS_MONTHLY_CREDITS?: string;
+  /** Underlying research snapshots (5-minute) retention in days (default 90). */
+  UNDERLYING_RESEARCH_RETENTION_DAYS?: string;
 
   // Optional secrets (wrangler secret put ...)
   TOKENS_XYZ_API_KEY?: string;
@@ -38,4 +40,7 @@ export interface Env {
   ADMIN_TOKEN?: string;
   /** Helius Free API key (a secret; never logged or exposed). */
   HELIUS_API_KEY_1?: string;
+  /** Alpaca Market Data (Basic) credentials: secrets only, server-side only, never logged or exposed. */
+  ALPACA_API_KEY_ID?: string;
+  ALPACA_API_SECRET_KEY?: string;
 }

@@ -25,6 +25,11 @@ import { createHeliusPool, heliusConfig, type HeliusPool, type UsageRecord } fro
 import { createRpcClient, rpcEndpoints, withHeliusLane, type RpcClient } from '../onchain/rpc';
 import type { TrackedPool } from '../onchain/turnover';
 import { createJupiterMarketProvider } from '../providers/market/jupiter-tokens';
+import type { MarketStatusResponse, UnderlyingView } from '../../shared/underlying';
+import { AlpacaClient, type CalendarDay } from '../underlying/alpaca';
+import { buildResearchRows, loadResearchAssets, type ResearchAsset, type ResearchTickResult } from '../underlying/capture';
+import { bucketOf, storeResearch } from '../underlying/research';
+import { UNDERLYING_TIMING, UnderlyingService, type UnderlyingDiagnostics } from '../underlying/service';
 import { createSpacingGate, LiveMarketCore, type LiveRequest, type LiveResponse } from './core';
 import { loadLiveUniverse } from './universe';
 
@@ -40,6 +45,10 @@ const INTEREST_GRACE_MS = 10 * 60_000;
 const ON_DEMAND_BACKFILL_MS = 65 * 60_000;
 /** LP score universe (all displayable eligible pools) reloaded from D1 this often while in use. */
 const UNIVERSE_EVERY_MS = 10 * 60_000;
+/** Research capture: the asset list (mapping inputs) is reloaded from D1 this often. */
+const RESEARCH_ASSETS_EVERY_MS = 10 * 60_000;
+/** Longest one research capture may take (partial rows are still stored). */
+const RESEARCH_TIMEOUT_MS = 100_000;
 
 /** Outbound WebSocket from a Worker: fetch with Upgrade, then accept. */
 async function connectWebSocket(url: string): Promise<SocketLike> {
@@ -58,6 +67,11 @@ export class LiveMarket extends DurableObject<Env> {
   private readonly rpc: RpcClient | null = null;
   /** Optional Helius Free lane (one key, one budget; the key only from a secret). */
   private readonly helius: HeliusPool | null = null;
+  /** Underlying market intelligence (Alpaca Basic): references, sessions, research capture. */
+  private readonly underlying: UnderlyingService;
+  private researchAssets: { rows: ResearchAsset[]; at: number } | null = null;
+  private lastResearchBucket = 0;
+  private researchRunning: Promise<ResearchTickResult> | null = null;
   private lastUsageSave = 0;
   private universeAt = 0;
   private universeAttempt = 0;
@@ -119,17 +133,110 @@ export class LiveMarket extends DurableObject<Env> {
       // Authoritative only when switched on; in shadow mode values are collected and compared, not shown.
       ...(collector && this.config.onchainWindows === 'on' ? { windows: (address: string, t: number) => collector.windows(address, t) } : {}),
     });
+    this.underlying = new UnderlyingService({
+      // Keys exist only here (from secrets) and only ever travel in request headers to Alpaca.
+      client: this.config.alpaca ? new AlpacaClient({ http, log: this.log, now, credentials: this.config.alpaca, gate: createSpacingGate(350, now) }) : null,
+      log: this.log,
+      now,
+      // The last good trading calendar lives in this object's storage: a restarted object classifies the session at once.
+      calendarStore: {
+        load: () => ctx.storage.get<{ days: CalendarDay[]; at: number }>('underlying:calendar'),
+        save: (entry) => ctx.storage.put('underlying:calendar', entry),
+      },
+    });
+    const underlying = this.underlying;
+    void ctx.blockConcurrencyWhile(async () => {
+      await underlying.restoreCalendar();
+    });
   }
 
   async request(req: LiveRequest): Promise<LiveResponse> {
     const res = await this.core.request(req);
+    if (req.underlying && req.underlying.length > 0) res.underlying = await this.underlyingViews(req.underlying, res);
     void this.refreshUniverse();
     await this.ensureLoop();
     return res;
   }
 
+  /** Underlying reference views for mapped assets, with the live token price from the same snapshot. */
+  private async underlyingViews(mappings: NonNullable<LiveRequest['underlying']>, res: LiveResponse): Promise<Record<string, UnderlyingView>> {
+    const priced = mappings.filter((m) => m.priced && m.providerSymbol);
+    const cold = priced.some((m) => !this.underlying.states.get(m.providerSymbol!)?.snapshot);
+    try {
+      await this.underlying.request(priced, { wait: cold });
+    } catch (err) {
+      this.log.warn('underlying.request_failed', { error: errorMessage(err) });
+    }
+    const now = Date.now();
+    const out: Record<string, UnderlyingView> = {};
+    for (const m of mappings) {
+      const t = res.tokens[m.mint];
+      out[m.mint] = this.underlying.view(m, t?.stats?.priceUsd ? { price: t.stats.priceUsd, at: t.at } : null, now);
+    }
+    return out;
+  }
+
+  /** Global market-status strip (US from the Alpaca calendar; others from the embedded exchange calendars). */
+  async marketStatus(): Promise<MarketStatusResponse> {
+    if (this.underlying.configured && !this.underlying.session()) {
+      await Promise.race([this.underlying.refreshNow().catch(() => undefined), new Promise((r) => setTimeout(r, 3_000))]);
+    }
+    return this.underlying.marketStatus();
+  }
+
+  /** Owner diagnostics for the underlying layer (sanitised quote components, selection trace, capabilities). */
+  async underlyingDiagnostics(symbols: string[]): Promise<UnderlyingDiagnostics> {
+    if (this.underlying.configured && (!this.underlying.session() || this.underlying.capabilities.probedAt === null)) {
+      await Promise.race([this.underlying.refreshNow().catch(() => undefined), new Promise((r) => setTimeout(r, 8_000))]);
+    }
+    return this.underlying.diagnostics(symbols);
+  }
+
+  /**
+   * Research capture (every 5 minutes from the cron): refresh the universe (bounded), refresh the underlying
+   * references for every mapped asset, and store one row per mapped asset for this 5-minute bucket.
+   * Idempotent per bucket; a failure is reported to the job runner and never reaches a Markets request.
+   */
+  async researchTick(): Promise<ResearchTickResult> {
+    if (this.researchRunning) return { ok: true, skipped: 'capture in progress' };
+    const now = Date.now();
+    const bucket = bucketOf(now);
+    if (bucket === this.lastResearchBucket) return { ok: true, skipped: 'bucket already captured', bucket };
+    if (!this.underlying.configured) return { ok: false, skipped: 'underlying market data not configured', bucket };
+    this.researchRunning = this.captureResearch(now, bucket).finally(() => {
+      this.researchRunning = null;
+    });
+    return this.researchRunning;
+  }
+
+  private async captureResearch(now: number, bucket: number): Promise<ResearchTickResult> {
+    const t0 = Date.now();
+    if (!this.researchAssets || now - this.researchAssets.at >= RESEARCH_ASSETS_EVERY_MS) this.researchAssets = { rows: await loadResearchAssets(this.env.DB), at: now };
+    if (!this.core.hasUniverse() || now - this.universeAt >= UNIVERSE_EVERY_MS) {
+      this.core.setUniverse(await loadLiveUniverse(this.env.DB));
+      this.universeAt = now;
+    }
+    const timeout = <T>(p: Promise<T>) => Promise.race([p, new Promise<undefined>((r) => setTimeout(() => r(undefined), RESEARCH_TIMEOUT_MS))]);
+    const refreshed = await timeout(this.core.refreshForResearch());
+    const { rows: assets } = this.researchAssets;
+    const universe = this.core.universeAssets();
+    const poolsByMint = new Map(universe.map((a) => [a.mint, a.pools.map((p) => ({ address: p.address, quoteMint: p.quoteMint }))]));
+    const mappings = buildResearchRows({ now, bucketAt: bucket, assets, live: this.core.snapshot({ tf: '1h', tokens: [], assets: [], mode: 'visible' }), poolsByMint, underlying: this.underlying }).mappings;
+    await this.underlying.request(mappings.filter((m) => m.priced), { ttlMs: UNDERLYING_TIMING.researchTtlMs });
+    await timeout(this.underlying.refreshNow());
+    const wanted = new Set(assets.map((a) => a.mint));
+    const live = this.core.snapshot({ tf: '1h', tokens: assets.map((a) => a.mint), assets: universe.filter((a) => wanted.has(a.mint)), mode: 'visible' });
+    const { rows } = buildResearchRows({ now: Date.now(), bucketAt: bucket, assets, live, poolsByMint, underlying: this.underlying });
+    const stored = await storeResearch(this.env.DB, rows);
+    this.lastResearchBucket = bucket;
+    await this.ensureLoop();
+    const withRef = rows.filter((r) => r.refPrice !== null).length;
+    const withDiv = rows.filter((r) => r.divergencePct !== null).length;
+    return { ok: true, bucket, assets: assets.length, mapped: mappings.filter((m) => m.priced).length, rows: stored, withReference: withRef, withDivergence: withDiv, lpReady: live.lpReady, session: this.underlying.session()?.session ?? null, refreshed: refreshed ?? 'timeout', durationMs: Date.now() - t0 };
+  }
+
   async stats() {
-    return { ...this.core.stats(), onchain: this.collector ? this.config.onchainWindows : 'off' };
+    return { ...this.core.stats(), onchain: this.collector ? this.config.onchainWindows : 'off', underlying: { configured: this.underlying.configured, session: this.underlying.session()?.session ?? null, symbols: this.underlying.states.size } };
   }
 
   /** Admin restart (validation of restart recovery): flush the checkpoint, then reset the object. */
@@ -182,9 +289,11 @@ export class LiveMarket extends DurableObject<Env> {
           this.loop[key] = Date.now() - s0;
         }
       };
-      const [core, onchain] = await Promise.allSettled([timed(() => this.core.tick(), 'coreMs'), timed(() => this.onchainTick(), 'onchainMs')]);
+      const [core, onchain, under] = await Promise.allSettled([timed(() => this.core.tick(), 'coreMs'), timed(() => this.onchainTick(), 'onchainMs'), this.underlying.tick()]);
       next = core.status === 'fulfilled' ? core.value : 5_000;
-      const failed = [core, onchain].find((r) => r.status === 'rejected');
+      const underNext = under.status === 'fulfilled' ? under.value : 5_000;
+      if (underNext !== null) next = next === null ? underNext : Math.min(next, underNext);
+      const failed = [core, onchain, under].find((r) => r.status === 'rejected');
       if (failed) this.loop.lastError = errorMessage((failed as PromiseRejectedResult).reason).slice(0, 200);
     } finally {
       this.loop.lastAlarmMs = Date.now() - t0;
@@ -214,7 +323,7 @@ export class LiveMarket extends DurableObject<Env> {
   }
 
   private async ensureLoop() {
-    if (!this.core.hasInterest() && !this.collector) return;
+    if (!this.core.hasInterest() && !this.underlying.hasInterest() && !this.collector) return;
     if ((await this.ctx.storage.getAlarm()) === null) await this.ctx.storage.setAlarm(Date.now() + 2_000);
   }
 

@@ -213,6 +213,7 @@ main {
 /* Small uppercase field labels: neutral, never the accent. */
 .label,
 .card-market dt,
+.card-under dt,
 .card-details dt,
 .lp-head-label,
 .trend-label,
@@ -1099,13 +1100,13 @@ main {
   width: 62%;
 }
 
-/* Head: identity · market strip · trend · the two LP score tiles (spanning both rows) · details. */
+/* Head: identity · market strip · underlying reference · trend · the two LP score tiles (spanning both rows) · details. */
 .card-head {
   display: grid;
-  grid-template-columns: minmax(230px, 1.1fr) max-content 150px auto;
+  grid-template-columns: minmax(180px, 1fr) max-content minmax(170px, max-content) 150px auto;
   grid-template-areas:
-    'id market spark lp'
-    'meta meta meta lp';
+    'id market under spark lp'
+    'meta meta meta meta lp';
   gap: var(--sp-4) var(--sp-7);
   align-items: start;
   padding: var(--sp-5) var(--sp-6) var(--sp-4);
@@ -1889,6 +1890,123 @@ main {
 }
 
 /* ---------- Motion preferences ---------- */
+/* Underlying market intelligence: reference price, token / underlying divergence, session, source. */
+.card-under {
+  grid-area: under;
+  display: flex;
+  flex-wrap: wrap;
+  gap: 0 var(--sp-6);
+  margin: 0;
+  min-width: 0;
+  align-self: center;
+  cursor: help;
+}
+.card-under > div {
+  min-width: 0;
+}
+.card-under dd {
+  margin: 2px 0 0;
+  font-size: var(--fs-lg);
+  color: var(--text);
+  white-space: nowrap;
+}
+.card-under dd.up {
+  color: var(--up);
+}
+.card-under dd.down {
+  color: var(--down);
+}
+.card-under dd.parity {
+  color: var(--text-2);
+}
+.card-under dd.muted {
+  color: var(--faint);
+}
+.card-under .under-kind {
+  font-family: var(--sans);
+  font-size: 10px;
+  font-weight: 600;
+  letter-spacing: 0.06em;
+  vertical-align: 1px;
+}
+.card-under .under-session {
+  font-family: var(--sans);
+  font-size: var(--fs-sm);
+  font-weight: 500;
+  letter-spacing: 0.02em;
+  color: var(--text-2);
+  line-height: 20px;
+}
+.card-under .under-src {
+  flex-basis: 100%;
+  margin-top: 1px;
+  font-size: var(--fs-xs);
+  color: var(--muted);
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+.card-under.is-empty .under-src {
+  color: var(--faint);
+}
+
+/* Global market-status strip: one terminal line, wraps on narrow screens, scrolls on phones. */
+.market-strip {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: var(--sp-2) var(--sp-7);
+  padding: var(--sp-3) 0 var(--sp-2);
+  margin-bottom: var(--sp-2);
+  border-bottom: 1px solid var(--line);
+  font-size: var(--fs-xs);
+  letter-spacing: 0.04em;
+  color: var(--muted);
+}
+.market-strip:focus-visible {
+  box-shadow: var(--focus-ring);
+  border-radius: var(--r-sm);
+}
+.mkt {
+  display: inline-flex;
+  align-items: center;
+  gap: var(--sp-3);
+  white-space: nowrap;
+  cursor: default;
+}
+.mkt-city {
+  font-weight: 600;
+  text-transform: uppercase;
+  color: var(--text-2);
+}
+.mkt-time {
+  font-size: var(--fs-sm);
+  color: var(--text);
+}
+.mkt-dot {
+  width: 6px;
+  height: 6px;
+  border-radius: 50%;
+  background: var(--faint);
+}
+.mkt.is-open .mkt-dot {
+  background: var(--up);
+  box-shadow: 0 0 0 2px rgba(74, 212, 124, 0.18);
+}
+.mkt.is-extended .mkt-dot {
+  background: var(--warn);
+}
+.mkt-phase {
+  font-weight: 600;
+  text-transform: uppercase;
+}
+.mkt.is-open .mkt-phase {
+  color: var(--up);
+}
+.mkt.is-extended .mkt-phase {
+  color: var(--warn);
+}
+
 @media (prefers-reduced-motion: reduce) {
   *,
   *::before,
@@ -1907,16 +2025,20 @@ main {
   .tagline {
     display: none;
   }
-  /* Head: identity beside the score tiles; market strip and trend on the second row. */
+  /* Head: identity beside the score tiles; market strip, underlying and trend on the second row. */
   .card-head {
-    grid-template-columns: minmax(0, 1fr) 150px auto;
+    grid-template-columns: max-content minmax(0, 1fr) 150px auto;
     grid-template-areas:
-      'id id lp'
-      'market spark lp'
-      'meta meta meta';
+      'id id id lp'
+      'market under spark lp'
+      'meta meta meta meta';
   }
   .card-market {
     gap: 0 var(--sp-6);
+  }
+  .card-market,
+  .card-under {
+    align-self: start;
   }
   .pool-row {
     grid-template-columns: minmax(180px, 1.4fr) 76px 64px 76px 96px 60px 56px 52px minmax(118px, 1fr);
@@ -1932,6 +2054,23 @@ main {
     flex-wrap: wrap;
     row-gap: 2px;
     padding: 3px 0;
+  }
+}
+/* Narrow desktops and tablets: the underlying section takes its own row under the market strip and trend. */
+@media (max-width: 1100px) {
+  .card-head {
+    grid-template-columns: minmax(0, 1fr) 150px auto;
+    grid-template-areas:
+      'id id lp'
+      'market spark lp'
+      'under under under'
+      'meta meta meta';
+  }
+  .card-market {
+    align-self: center;
+  }
+  .card-under {
+    padding-top: var(--sp-2);
   }
 }
 /* Tablet and below: each pool becomes a compact labelled block (no squeezed table, no horizontal scroll). */
@@ -2013,6 +2152,18 @@ main {
 }
 /* Phones: two-row header, folded filters, stacked cards with paired score tiles. */
 @media (max-width: 760px) {
+  .market-strip {
+    flex-wrap: nowrap;
+    overflow-x: auto;
+    scrollbar-width: none;
+    gap: var(--sp-2) var(--sp-6);
+    margin: 0 calc(-1 * var(--gutter)) var(--sp-2);
+    padding-left: var(--gutter);
+    padding-right: var(--gutter);
+  }
+  .market-strip::-webkit-scrollbar {
+    display: none;
+  }
   :root {
     --gutter: 12px;
     --h-ctl: 36px;
@@ -2115,6 +2266,7 @@ main {
       'id'
       'lp'
       'market'
+      'under'
       'spark'
       'meta';
     gap: var(--sp-4);
@@ -2129,6 +2281,15 @@ main {
   }
   .lp-head-src {
     max-width: none;
+  }
+  .card-under {
+    display: grid;
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+    column-gap: var(--sp-5);
+    padding-top: 0;
+  }
+  .card-under .under-src {
+    grid-column: 1 / -1;
   }
   .card-market {
     grid-auto-flow: row;

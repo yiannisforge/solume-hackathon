@@ -3,6 +3,7 @@
  * staleness report. Structural discovery data (assets, pools, evidence,
  * candidates) is never deleted here.
  */
+import { pruneResearch } from '../underlying/research';
 import type { JobContext } from './context';
 
 const HOUR = 3_600_000;
@@ -23,9 +24,13 @@ export async function runHousekeeping(ctx: JobContext): Promise<Record<string, u
     db.prepare(`DELETE FROM discovery_events WHERE occurred_at < ?1`).bind(now - RETENTION.discoveryEvents),
   ]);
 
+  // Underlying research snapshots: bounded delete beyond the configured retention (default 90 days); nothing else is touched.
+  const deletedResearch = await pruneResearch(db, now, ctx.config.researchRetentionMs);
+
   return {
     deletedRateWindows: (windows?.meta.changes ?? 0) + (dailyWindows?.meta.changes ?? 0),
     deletedPriceSeries: series?.meta.changes ?? 0,
     deletedEvents: events?.meta.changes ?? 0,
+    deletedResearch,
   };
 }
