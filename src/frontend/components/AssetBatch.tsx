@@ -1,6 +1,7 @@
 import { useEffect, useState } from 'react';
 import type { AssetListResponse } from '../../shared/api-types';
 import type { Timeframe } from '../../shared/domain';
+import type { DexFilter } from '../../shared/venues';
 import { useApi } from '../hooks/useApi';
 import type { QueryParams } from '../lib/api';
 import { reportLive } from '../lib/live';
@@ -38,6 +39,8 @@ interface Props {
   /** Mints already rendered by earlier batches. */
   exclude: ReadonlySet<string>;
   onSummary: (key: string, offset: number, summary: BatchSummary | null) => void;
+  /** Which tracked DEX's pools the cards show (display only). */
+  dex: DexFilter;
 }
 
 /**
@@ -46,7 +49,7 @@ interface Props {
  * turns every card above into a high-priority live target: the live service keeps focusing on
  * what is on screen. Scrolled back into view, a batch refetches at once if its values are ageing.
  */
-export function AssetBatch({ filterKey, offset, params, timeframe, openMint, onToggleOthers, exclude, onSummary }: Props) {
+export function AssetBatch({ filterKey, offset, params, timeframe, openMint, onToggleOthers, exclude, onSummary, dex }: Props) {
   const [el, setEl] = useState<HTMLDivElement | null>(null);
   const near = useNearViewport(el);
   const [holdsOpen, setHoldsOpen] = useState(false);
@@ -97,7 +100,7 @@ export function AssetBatch({ filterKey, offset, params, timeframe, openMint, onT
     for (const a of shown.items) {
       if (a.headlineStatus === 'refreshing') waiting = true;
       take(a.headlineAt);
-      for (const p of [a.meteora?.usdc, a.meteora?.sol]) {
+      for (const p of [a.meteora?.usdc, a.meteora?.sol, ...(a.venues ?? []).flatMap((v) => [v.usdc, v.sol])]) {
         if (!p) continue;
         if (p.liveAt === null) waiting = true;
         take(p.liveAt);
@@ -114,7 +117,7 @@ export function AssetBatch({ filterKey, offset, params, timeframe, openMint, onT
     <div className="card-batch" ref={setEl} data-offset={offset}>
       {!shown && !error ? <SkeletonCards count={offset === 0 ? 6 : 3} /> : null}
       {items.map((a) => (
-        <AssetCard key={a.mint} a={a} timeframe={shownTf} lpReady={shown?.lpReady ?? true} othersOpen={openMint === a.mint} onToggleOthers={onToggleOthers} />
+        <AssetCard key={a.mint} a={a} timeframe={shownTf} lpReady={shown?.lpReady ?? true} othersOpen={openMint === a.mint} onToggleOthers={onToggleOthers} dex={dex} />
       ))}
     </div>
   );

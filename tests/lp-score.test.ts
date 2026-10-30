@@ -219,7 +219,7 @@ describe('LP fee source precedence', () => {
     expect(score('24h')).toBeLessThan(score('1h')! - 40);
   });
 
-  it('Orca: the LP share applied to the measured total equals the Traded event lp_fee (real captured swaps)', () => {
+  it('Orca: the collector counts the Traded event lp_fee itself; (lp + protocol) × the API LP share agrees with it to a lamport (real captured swaps)', () => {
     const ACCOUNTS = accounts as Record<string, { owner: string; data: string }>;
     let checked = 0;
     for (const pool of ['58iQRQbAKgPU2ADzRLS4QJxBS2RsdUTEd567dPpMcLHe', '6R4r93V5fcMzc13CL2enEepDSYcr4Qx3ptZBDwudTXCo']) {
@@ -304,11 +304,14 @@ async function seed(windows?: LiveDeps['windows'], transferFeeBps = 0, vars: Rec
 }
 
 describe('LP score universe (API)', () => {
-  it('the D1 universe holds every displayable eligible Meteora pool, per asset (no Raydium / Orca)', async () => {
+  it('the D1 universe holds every displayable eligible pool of the scored families per asset (Meteora, Raydium, Orca); Meteora-only when asked', async () => {
     await seed();
     const u = await loadLiveUniverse(env.DB);
     expect(u.map((a) => a.mint).sort()).toEqual([SPCX, TTWO].sort());
-    expect(u.find((a) => a.mint === TTWO)!.pools.map((p) => p.address).sort()).toEqual([M_TTWO, M_TTWO_SOL].sort());
+    expect(u.find((a) => a.mint === TTWO)!.pools.map((p) => p.address).sort()).toEqual([M_TTWO, M_TTWO_SOL, ORCA, RAY].sort());
+    // LIVE_DEX_SCOPE=meteora keeps the Meteora-only universe exactly as before.
+    const m = await loadLiveUniverse(env.DB, ['meteora']);
+    expect(m.find((a) => a.mint === TTWO)!.pools.map((p) => p.address).sort()).toEqual([M_TTWO, M_TTWO_SOL].sort());
   });
 
   it('scores do not depend on the page, filter or expanded asset; SOL and USDC LP SCOREs are the best pool of each quote; sortable per quote and by Vol/TVL', async () => {
@@ -409,7 +412,7 @@ describe('LP score universe (API)', () => {
     }
   });
 
-  it('Meteora-only universe: Raydium / Orca pools are not ranked, even with a measured on-chain fee, and do not move Meteora scores', async () => {
+  it('separate universes: a Raydium pool with a measured on-chain fee is ranked among Raydium pools only, never moves a Meteora score; Orca without a window stays —', async () => {
     const windows: LiveDeps['windows'] = (address, now) =>
       address === RAY
         ? {
@@ -420,7 +423,13 @@ describe('LP score universe (API)', () => {
           }
         : null;
     const withRaydium = await (await seed(windows)).api<AssetPoolsResponse>(`/api/assets/${TTWO}/pools?timeframe=1h`);
-    for (const a of [RAY, ORCA]) expect(withRaydium.pools.find((p) => p.address === a)!.lp).toBeNull();
+    const ray = withRaydium.pools.find((p) => p.address === RAY)!;
+    // The only scoreable Raydium pool for 1H: mid-rank percentile 50 on every metric → 50, in a universe of 1 Raydium pool.
+    expect(ray.lp).toMatchObject({ score: 50, family: 'raydium', universe: 1, feeSource: 'onchain', estimated: false, volumeUsd: 3_000 });
+    expect(ray.lp!.lpFeesUsd).toBeCloseTo(7.5 * 0.84, 9); // total on-chain swap fees × LP share
+    const orca = withRaydium.pools.find((p) => p.address === ORCA)!;
+    expect(orca.lp).toBeNull();
+    expect(orca.lpReason).toContain('short-window data not currently monitored');
     await resetDb();
     const without = await (await seed()).api<AssetPoolsResponse>(`/api/assets/${TTWO}/pools?timeframe=1h`);
     const score = (r: AssetPoolsResponse) => r.pools.find((p) => p.address === M_TTWO)!.lp;
@@ -465,7 +474,7 @@ describe('LP score universe (API)', () => {
         const bestPool = pools.pools.find((p) => p.address === best.address)!;
         expect(bestPool.quoteKind).toBe(quote);
         expect(bestPool.lp).toEqual(best.lp);
-        expect(Math.max(...pools.pools.filter((p) => p.lp && p.quoteKind === quote).map((p) => p.lp!.score))).toBe(best.lp.score);
+        expect(Math.max(...pools.pools.filter((p) => p.lp && p.family === 'meteora' && p.quoteKind === quote).map((p) => p.lp!.score))).toBe(best.lp.score);
       }
     }
     expect(ttwo('1h').meteora).toMatchObject({ usdc: { address: M_TTWO }, sol: { address: M_TTWO_SOL }, otherCount: 0 });
@@ -535,6 +544,7 @@ const score = (o: Partial<LpScore> = {}): LpScore => ({
   universe: 312,
   thin: true,
   window: null,
+  family: 'meteora',
   ...o,
 });
 
@@ -551,7 +561,8 @@ describe('LP score UI', () => {
     expect(t).toContain('1H Volume / TVL: 20.0x');
     expect(t).toContain('1H Volume: $20.0k');
     expect(t).toContain('Fee source: native DEX');
-    expect(t).toMatch(/Relative score versus other eligible Solume pools for the selected timeframe/);
+    expect(t).toMatch(/LP Score ranks this pool against other scoreable Meteora pools for the selected timeframe/);
+    expect(t).toMatch(/each DEX is its own percentile universe/);
     expect(t).toMatch(/not that it is profitable/);
     expect(t).not.toMatch(/APR|annual/i);
     expect(lpTitle(score({ feeSource: 'onchain' }), '5m')).toContain('Fee source: measured on-chain');
@@ -601,7 +612,7 @@ describe('LP score UI', () => {
     expect(line).toContain('>2.0x<');
     for (const h of ['LP Score', 'LP Yield', 'Vol/TVL']) expect(line).toContain(`>${h}<`);
     const cell = renderToStaticMarkup(
-      createElement(BestLpCell, { best: { address: 'x', dexName: 'Meteora', pair: 'TTWO/USDC', info: null, lp: score({ score: 92 }) }, timeframe: '1h', ready: true }),
+      createElement(BestLpCell, { best: { address: 'x', family: 'meteora', dexName: 'Meteora', pair: 'TTWO/USDC', info: null, lp: score({ score: 92 }) }, timeframe: '1h', ready: true }),
     );
     expect(cell).toContain('>92<');
     expect(cell).toContain('title="TTWO/USDC · Meteora');

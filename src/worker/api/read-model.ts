@@ -91,13 +91,17 @@ export function hasMeteoraPoolSql(assetMintExpr: string, quote?: 'USDC' | 'SOL')
 /** Upper bound on rows ranked per request ("include assets without pools" covers ~3,100). */
 const MAX_RANKED_ROWS = 5_000;
 
-/** "Has markets" for the product scope: Meteora pools only (the product), or any eligible pool with LIVE_DEX_SCOPE=all. */
-export function hasMarketsSql(scope: 'meteora' | 'all', assetMintExpr: string, summaryAlias = 's'): string {
-  return scope === 'meteora' ? hasMeteoraPoolSql(assetMintExpr) : `COALESCE(${summaryAlias}.pool_count, 0) > 0`;
+/**
+ * "Has markets" for the product scope: Meteora pools (the asset-level rule, unchanged by the multi-DEX restoration:
+ * `tracked` adds Raydium / Orca pools to the cards without changing which assets are listed by default), or any
+ * eligible pool with LIVE_DEX_SCOPE=all.
+ */
+export function hasMarketsSql(scope: 'meteora' | 'tracked' | 'all', assetMintExpr: string, summaryAlias = 's'): string {
+  return scope === 'all' ? `COALESCE(${summaryAlias}.pool_count, 0) > 0` : hasMeteoraPoolSql(assetMintExpr);
 }
 
 /** All assets matching the filters (unsorted; ranking happens with live values). */
-export async function matchingAssets(db: D1Database, q: AssetListQuery, now: number, scope: 'meteora' | 'all' = 'meteora'): Promise<AssetWithRanking[]> {
+export async function matchingAssets(db: D1Database, q: AssetListQuery, now: number, scope: 'meteora' | 'tracked' | 'all' = 'meteora'): Promise<AssetWithRanking[]> {
   const where: string[] = [];
   const binds: (string | number)[] = [];
   const bind = (v: string | number) => {
@@ -217,7 +221,7 @@ export async function listCandidates(
   };
 }
 
-export async function getFilters(db: D1Database, scope: 'meteora' | 'all' = 'meteora'): Promise<FiltersResponse> {
+export async function getFilters(db: D1Database, scope: 'meteora' | 'tracked' | 'all' = 'meteora'): Promise<FiltersResponse> {
   const has = hasMarketsSql(scope, 'a.mint');
   const [issuers, types, dexes] = await db.batch([
     db.prepare(

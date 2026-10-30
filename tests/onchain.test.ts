@@ -130,14 +130,25 @@ describe('on-chain events (captured logsSubscribe notifications)', () => {
     expect([...dir].sort()).toEqual(['clmm:false:SOL', 'clmm:false:USDC', 'clmm:true:SOL', 'clmm:true:USDC', 'orca:false:SOL', 'orca:false:USDC', 'orca:true:SOL'].sort());
   });
 
-  it('exact fees: Raydium trade_fee (LP + protocol + fund), Orca lp_fee + protocol_fee', () => {
+  it('exact fees: Raydium trade_fee (LP + protocol + fund, share applied later); Orca the exact emitted lp_fee (already LP-attributable)', () => {
     const byPool = (pool: string) => notes.filter((n) => n.pool === pool && !n.value.err).flatMap(turnoverOf);
     // TTWO/USDC CLMM: 0.20 % tier.
-    for (const t of byPool(POOLS.ttwoUsdc)) expect(t!.feeQuoteRaw / t!.quoteRaw).toBeCloseTo(0.002, 4);
-    // Orca SPCX/SOL: fee = lp + protocol, on the input; converted at the swap's own rate when charged in SPCX.
-    const orca = byPool(POOLS.spcxSol);
-    expect(orca.length).toBe(2);
-    for (const t of orca) expect(t!.feeQuoteRaw / t!.quoteRaw).toBeGreaterThan(0.0003);
+    for (const t of byPool(POOLS.ttwoUsdc)) {
+      expect(t!.feeQuoteRaw / t!.quoteRaw).toBeCloseTo(0.002, 4);
+      expect(t!.lpExact).toBe(false);
+    }
+    // Orca SPCX/SOL: the Traded event's lp_fee itself (protocol_fee excluded), converted at the swap's own rate when charged in SPCX.
+    const orcaNotes = notes.filter((n) => n.pool === POOLS.spcxSol && !n.value.err);
+    expect(orcaNotes.length).toBe(2);
+    for (const n of orcaNotes) {
+      const ev = parseLogs(n.value.logs, pubkeyBytes(n.pool)!).events.find((e) => e.kind === 'orca')!;
+      const t = turnoverOf(n)[0]!;
+      expect(t.lpExact).toBe(true);
+      const quoteIsInput = (tracked(n.pool).quoteIndex === 0) === ev.aToB;
+      if (quoteIsInput) expect(t.feeQuoteRaw).toBe(Number(ev.lpFee));
+      else expect(t.feeQuoteRaw).toBeCloseTo((Number(ev.lpFee) * Number(ev.outputAmount)) / Number(ev.inputAmount), 6);
+      expect(t.feeQuoteRaw).toBeLessThan(Number(ev.lpFee + ev.protocolFee) * (quoteIsInput ? 1 : 1e9)); // never lp + protocol
+    }
   });
 
   it('CPMM: matched by mint, trade fee on input; failed and unrelated transactions give nothing', () => {
@@ -165,27 +176,32 @@ describe('quote-side turnover (synthetic)', () => {
 
   it('CLMM: quote leg only; a fee charged in the RWA is converted at the swap rate', () => {
     // 2 RWA in, 400 USDC out; fee 0.004 RWA (token 0) → 0.8 USDC.
-    expect(quoteTurnover(clmm({ amount0: 2_000_000n, amount1: 400_000_000n, tradeFee0: 4_000n }), pool(1))).toEqual({ quoteRaw: 400_000_000, feeQuoteRaw: 800_000 });
+    expect(quoteTurnover(clmm({ amount0: 2_000_000n, amount1: 400_000_000n, tradeFee0: 4_000n }), pool(1))).toEqual({ quoteRaw: 400_000_000, feeQuoteRaw: 800_000, lpExact: false });
     // Same swap read with USDC as token 0.
-    expect(quoteTurnover(clmm({ amount0: 400_000_000n, amount1: 2_000_000n, tradeFee0: 800_000n }), pool(0))).toEqual({ quoteRaw: 400_000_000, feeQuoteRaw: 800_000 });
+    expect(quoteTurnover(clmm({ amount0: 400_000_000n, amount1: 2_000_000n, tradeFee0: 800_000n }), pool(0))).toEqual({ quoteRaw: 400_000_000, feeQuoteRaw: 800_000, lpExact: false });
   });
 
-  it('Orca: a_to_b decides which side is the quote', () => {
+  it('Orca: a_to_b decides which side is the quote; the fee is the emitted lp_fee alone (protocol_fee never added)', () => {
     const orca = (aToB: boolean): SwapEventData => ({ kind: 'orca', aToB, inputAmount: 1_000_000n, outputAmount: 250_000_000n, lpFee: 2_600n, protocolFee: 400n });
-    // Quote = B: a_to_b → RWA in, USDC out; fee (in RWA) 3000 → 750 000 USDC raw.
-    expect(quoteTurnover(orca(true), pool(1, 'orca'))).toEqual({ quoteRaw: 250_000_000, feeQuoteRaw: 750_000 });
-    // b_to_a with quote = B: USDC is the input, so the fee is already in USDC.
-    expect(quoteTurnover(orca(false), pool(1, 'orca'))).toEqual({ quoteRaw: 1_000_000, feeQuoteRaw: 3_000 });
+    // Quote = B: a_to_b → RWA in, USDC out; lp_fee (in RWA) 2 600 → 650 000 USDC raw.
+    expect(quoteTurnover(orca(true), pool(1, 'orca'))).toEqual({ quoteRaw: 250_000_000, feeQuoteRaw: 650_000, lpExact: true });
+    // b_to_a with quote = B: USDC is the input, so the lp_fee is already in USDC.
+    expect(quoteTurnover(orca(false), pool(1, 'orca'))).toEqual({ quoteRaw: 1_000_000, feeQuoteRaw: 2_600, lpExact: true });
   });
 
-  it('CPMM: creator fee on input or output; mints not matching the quote → rejected', () => {
+  it('CPMM: the creator fee (input or output) is a separate bucket and never enters the LP fee basis; mints not matching the quote → rejected', () => {
     const q = pubkeyBytes(USDC)!;
     const a = pubkeyBytes(TTWO)!;
-    const ev = (onInput: boolean, input = q, output = a): SwapEventData => ({ kind: 'raydium-cpmm', inputAmount: 100_000_000n, outputAmount: 1_000_000n, inputMint: input, outputMint: output, tradeFee: 250_000n, creatorFee: 10_000n, creatorFeeOnInput: onInput });
-    expect(quoteTurnover(ev(true), pool(0, 'raydium-cpmm'), q)).toEqual({ quoteRaw: 100_000_000, feeQuoteRaw: 260_000 });
-    // Creator fee on the output (RWA): 10 000 RWA raw × 100 = 1 000 000 quote raw.
-    expect(quoteTurnover(ev(false), pool(0, 'raydium-cpmm'), q)).toEqual({ quoteRaw: 100_000_000, feeQuoteRaw: 1_250_000 });
-    expect(quoteTurnover(ev(true, a, a), pool(0, 'raydium-cpmm'), q)).toBeNull();
+    const ev = (onInput: boolean, creatorFee = 10_000n, input = q, output = a): SwapEventData => ({ kind: 'raydium-cpmm', inputAmount: 100_000_000n, outputAmount: 1_000_000n, inputMint: input, outputMint: output, tradeFee: 250_000n, creatorFee, creatorFeeOnInput: onInput });
+    // Trade fee on the input (USDC): 250 000 raw, whatever the creator fee and wherever it is charged.
+    expect(quoteTurnover(ev(true), pool(0, 'raydium-cpmm'), q)).toEqual({ quoteRaw: 100_000_000, feeQuoteRaw: 250_000, lpExact: false });
+    expect(quoteTurnover(ev(false), pool(0, 'raydium-cpmm'), q)).toEqual({ quoteRaw: 100_000_000, feeQuoteRaw: 250_000, lpExact: false });
+    // Regression: a creator-fee-disabled pool (creator_fee 0) gives exactly the same basis.
+    expect(quoteTurnover(ev(true, 0n), pool(0, 'raydium-cpmm'), q)).toEqual({ quoteRaw: 100_000_000, feeQuoteRaw: 250_000, lpExact: false });
+    // Quote on the output side: the trade fee (charged in the RWA input) is converted at the swap's own rate; creator fee still excluded.
+    const out: SwapEventData = { kind: 'raydium-cpmm', inputAmount: 1_000_000n, outputAmount: 100_000_000n, inputMint: a, outputMint: q, tradeFee: 2_500n, creatorFee: 10_000n, creatorFeeOnInput: false };
+    expect(quoteTurnover(out, pool(0, 'raydium-cpmm'), q)).toEqual({ quoteRaw: 100_000_000, feeQuoteRaw: 250_000, lpExact: false });
+    expect(quoteTurnover(ev(true, 10_000n, a, a), pool(0, 'raydium-cpmm'), q)).toBeNull();
   });
 
   it('discards absurd values (decoding errors) instead of counting them', () => {
@@ -700,6 +716,89 @@ describe('on-chain collector', () => {
     }
     expect(h.c.stats.backfilledGaps).toBe(1);
     expect(h.c.volumes.window(POOLS.ttwoUsdc, 200_000, h.now()).complete).toBe(true);
+  });
+
+  it('persisted minute buckets + coverage rebuild complete 1H and 6H windows right after a restart; expired buckets are dropped; the restart gap is backfilled, never assumed empty', async () => {
+    const storage = new MemStorage();
+    const t0 = 1_800_000_000_000; // the harness clock
+    const savedAt = t0 - 20_000; // last checkpoint 20 s before the restart
+    const from = savedAt - 6 * 3_600_000 - 10 * 60_000; // observed for 6 h 10 min before the checkpoint
+    // One $100 swap paying $0.25 of fees in every minute of the observed span.
+    for (let m = Math.floor(from / 60_000); m < Math.floor(savedAt / 60_000); m++) storage.data.set(`oc:m:${m}`, { [POOLS.ttwoUsdc]: [100, 0.25, 0, 1] });
+    const expired = Math.floor((savedAt - 7 * 3_600_000) / 60_000);
+    storage.data.set(`oc:m:${expired}`, { [POOLS.ttwoUsdc]: [999, 9, 0, 1] });
+    storage.data.set('oc:state', { v: 1, savedAt, pools: { [POOLS.ttwoUsdc]: { cov: [[from, savedAt]], lastSig: null, observing: true } }, sol: [] });
+    const h = harness(storage);
+    await h.c.restore();
+    expect(storage.data.has(`oc:m:${expired}`)).toBe(false); // older than the retention window: deleted
+    expect(h.c.stats.restoredMinutes).toBeGreaterThanOrEqual(360); // within the 6 h (+ 5 min) retention; older minutes dropped
+    h.c.setPools([usdcPool]);
+    await h.c.tick();
+    const sock = h.sockets[0]!;
+    sock.confirmAll();
+    // The restart gap [savedAt, now] is backfilled over RPC (nothing happened: no signatures) and the pool audited.
+    for (let i = 0; i < 6; i++) {
+      h.advance(10_000);
+      sock.pong();
+      await h.c.tick();
+    }
+    const w = h.c.windows(POOLS.ttwoUsdc)!;
+    expect(w.status).toEqual({ '5m': 'complete', '1h': 'complete', '6h': 'complete' });
+    expect(h.c.stats.backfilledGaps).toBe(1);
+    // Restored minutes carry the volume: ~360 minutes × $100 in the 6H window (less the ~80 s since the checkpoint, which saw no swaps).
+    expect(w.volume['6h']).toBeGreaterThan(35_500);
+    expect(w.volume['6h']).toBeLessThanOrEqual(36_000);
+    expect(w.volume['1h']).toBeGreaterThan(5_800);
+    expect(w.volume['1h']).toBeLessThanOrEqual(6_000);
+    expect(w.fees['1h']!.usd / w.volume['1h']!).toBeCloseTo(0.0025, 9);
+    expect(w.fees['6h']).toMatchObject({ estimated: false });
+    expect(w.observed).toEqual({});
+  });
+
+  it('a restart gap that cannot be backfilled (RPC down) leaves 1H / 6H incomplete — a gap is never zero activity', async () => {
+    const storage = new MemStorage();
+    const t0 = 1_800_000_000_000;
+    const savedAt = t0 - 20_000;
+    const from = savedAt - 6 * 3_600_000 - 10 * 60_000;
+    for (let m = Math.floor(from / 60_000); m < Math.floor(savedAt / 60_000); m++) storage.data.set(`oc:m:${m}`, { [POOLS.ttwoUsdc]: [100, 0.25, 0, 1] });
+    storage.data.set('oc:state', { v: 1, savedAt, pools: { [POOLS.ttwoUsdc]: { cov: [[from, savedAt]], lastSig: null, observing: true } }, sol: [] });
+    const rpc = new FakeRpc();
+    rpc.fail = true;
+    const h = harness(storage, rpc);
+    await h.c.restore();
+    h.c.setPools([usdcPool]);
+    await h.c.tick();
+    const sock = h.sockets[0]!;
+    sock.confirmAll();
+    for (let i = 0; i < 6; i++) {
+      h.advance(10_000);
+      sock.pong();
+      await h.c.tick();
+    }
+    const w = h.c.windows(POOLS.ttwoUsdc);
+    // Either the stream is not yet verified (audit impossible) or the windows spanning the hole are warming: no value either way.
+    expect(w === null || w.volume['1h'] === null).toBe(true);
+    expect(w === null || w.volume['6h'] === null).toBe(true);
+    expect(h.c.stats.backfilledGaps).toBe(0);
+  });
+
+  it('warming progress: the observed share of a warming window grows with observation and is reported in milliseconds', async () => {
+    const h = harness();
+    h.c.setPools([usdcPool]);
+    await h.c.tick();
+    const sock = h.sockets[0]!;
+    sock.confirmAll();
+    for (let i = 0; i < 12; i++) {
+      h.advance(10_000);
+      sock.pong();
+      await h.c.tick();
+    }
+    const w = h.c.windows(POOLS.ttwoUsdc)!;
+    expect(w.status['1h']).toBe('warming');
+    expect(w.observed!['1h']).toBeGreaterThanOrEqual(100_000);
+    expect(w.observed!['1h']).toBeLessThanOrEqual(130_000);
+    expect(w.observed!['6h']).toBe(w.observed!['1h']);
+    expect(w.observed!['5m']).toBe(w.observed!['1h']); // 2 minutes observed of every window so far
   });
 
   it('a swap processed while a checkpoint is being written is not lost by a restart', async () => {

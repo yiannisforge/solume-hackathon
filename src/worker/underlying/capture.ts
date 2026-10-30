@@ -6,7 +6,8 @@
 import { USDC_MINT, WSOL_MINT } from '../../shared/eligibility';
 import type { LiveResponse } from '../live/core';
 import { mapUnderlying, type MappableAsset, type UnderlyingMapping } from './mapping';
-import type { ResearchRow } from './research';
+import type { ResearchRow, ResearchVenueRow } from './research';
+import { dexFamily } from '../../shared/eligibility';
 import type { UnderlyingService } from './service';
 
 export interface ResearchAsset extends MappableAsset {
@@ -51,8 +52,8 @@ export interface CaptureInput {
   assets: readonly ResearchAsset[];
   /** Live snapshot for timeframe 1h covering these assets' pools. */
   live: LiveResponse;
-  /** Pool refs per asset (address → quote kind), from the live universe. */
-  poolsByMint: Map<string, { address: string; quoteMint: string }[]>;
+  /** Pool refs per asset (address → quote kind, DEX family), from the live universe. */
+  poolsByMint: Map<string, { address: string; quoteMint: string; family?: string }[]>;
   underlying: UnderlyingService;
 }
 
@@ -71,19 +72,39 @@ function figures(live: LiveResponse, address: string): PoolFigures | null {
   if (!p || p.missing) return null;
   const vol1h = p.volume['1h'];
   const tvl = p.liquidityUsd;
+  // LP-attributable 1H fees: the score's own input when the pool is scored; Meteora reports LP fees directly;
+  // a Raydium / Orca pool without a score has no attributable figure here (never the gross total).
+  const lp = live.lp[address];
+  const fees1h = lp ? lp.lpFeesUsd : dexFamily(p.dexId) === 'meteora' ? (p.fees?.['1h']?.usd ?? null) : null;
   return {
     address,
     tvl,
     vol1h,
     vol24h: p.volume['24h'],
-    fees1h: p.fees?.['1h']?.usd ?? null,
+    fees1h,
     lp1h: live.lp[address]?.score ?? null,
     volTvl1h: vol1h !== null && tvl !== null && tvl >= 100 ? vol1h / tvl : null,
   };
 }
 
-/** The asset's best eligible pool of a quote: the LP Score pool when ranked, else the highest 1H volume pool. */
-function bestPool(live: LiveResponse, mint: string, quote: 'SOL' | 'USDC', pools: { address: string; quoteMint: string }[]): PoolFigures | null {
+/** Best scoreable pool per venue and quote (each venue's own ranking), for the venue snapshot table. */
+function venueRows(live: LiveResponse, mint: string): ResearchVenueRow[] {
+  const out: ResearchVenueRow[] = [];
+  const byVenue = live.bestLpByVenue?.[mint] ?? {};
+  for (const [dex, quotes] of Object.entries(byVenue)) {
+    if (!live.lpReadyByVenue?.[dex]) continue;
+    for (const quote of ['SOL', 'USDC'] as const) {
+      const b = quotes[quote];
+      if (!b) continue;
+      const f = figures(live, b.address);
+      if (f) out.push({ dex, quote, pool: b.address, lp1h: f.lp1h, tvl: f.tvl, vol1h: f.vol1h, fees1h: f.fees1h });
+    }
+  }
+  return out;
+}
+
+/** The asset's best eligible pool of a quote: the Meteora LP Score pool when ranked, else the highest 1H volume pool (Meteora pools only, as before). */
+function bestPool(live: LiveResponse, mint: string, quote: 'SOL' | 'USDC', pools: { address: string; quoteMint: string; family?: string }[]): PoolFigures | null {
   const ranked = live.lpReady ? live.bestLp[mint]?.[quote] : undefined;
   if (ranked) {
     const f = figures(live, ranked.address);
@@ -92,7 +113,7 @@ function bestPool(live: LiveResponse, mint: string, quote: 'SOL' | 'USDC', pools
   const quoteMint = quote === 'USDC' ? USDC_MINT : WSOL_MINT;
   let best: PoolFigures | null = null;
   for (const p of pools) {
-    if (p.quoteMint !== quoteMint) continue;
+    if (p.quoteMint !== quoteMint || (p.family !== undefined && p.family !== 'meteora')) continue;
     const f = figures(live, p.address);
     if (f && (best === null || (f.vol1h ?? -1) > (best.vol1h ?? -1))) best = f;
   }
@@ -146,6 +167,9 @@ export function buildResearchRows(input: CaptureInput): { rows: ResearchRow[]; m
       tokenVol24h: tok?.stats?.volume['24h'] ?? null,
       transferFeeBps: a.current_transfer_fee_bps,
       unavailable: view.unavailable,
+      bestSolDex: sol ? 'meteora' : null,
+      bestUsdcDex: usdc ? 'meteora' : null,
+      venues: venueRows(input.live, a.mint),
     });
   }
   return { rows, mappings };

@@ -89,7 +89,11 @@ describe('DEX enrichment (Raydium, Orca, Meteora)', () => {
     const dynamic = normalizeRaydiumPool({ ...raw, hasDynamicFee: true }, 1)!;
     expect(dynamic.enrichment?.feeInfo).toMatchObject({ feeModel: 'dynamic', variableFee: 'dynamic' });
     expect(dynamic.market?.fees).toEqual({ '24h': { usd: (raw['day'] as { volumeFee: number }).volumeFee, estimated: false } });
-    expect(normalizeRaydiumPool({ ...raw, launchMigratePool: true }, 1)!.market?.fees).toBeNull();
+    // A LaunchLab-migrated pool keeps its 24h trade-fee figure (the API's volumeFee is the trade-fee bucket, creator fee excluded)
+    // and its LP share, but the swapper's feeRate (trade + creator) is never used as a fixed LP-fee rate.
+    const launch = normalizeRaydiumPool({ ...raw, launchMigratePool: true }, 1)!;
+    expect(launch.market?.fees).toEqual({ '24h': { usd: (raw['day'] as { volumeFee: number }).volumeFee, estimated: false } });
+    expect(launch.enrichment?.feeInfo).toMatchObject({ lpFeeShare: 0.84, feeModel: null });
   });
 
   it('Orca: Whirlpool tick spacing and fee tier; adaptive pools keep only reported fees', () => {
@@ -286,7 +290,11 @@ const basePool: PoolView = {
   warming: [],
   unverified: [],
   feeModel: { kind: 'fixed', ratePct: 0.25 },
+  lpFeeShare: 0.84,
+  windowSource: { '5m': 'onchain', '1h': 'onchain', '6h': 'onchain', '24h': 'api' },
   lp: null,
+  lpReason: null,
+  warmingObservedMs: {},
   windows: null,
   priceUsd: 530,
   liquidityUsd: 40_000,
@@ -310,10 +318,20 @@ describe('pool table and labels', () => {
     expect(h24).not.toContain('First seen');
     expect(h24).toContain('$50'); // reported
     expect(html('5m')).toContain('≈&lt;$1'); // fixed-fee estimate, labelled
-    expect(html('1h')).toMatch(/publishes no 1H fee figure/); // — when unavailable
+    expect(html('1h')).toMatch(/Short-window data not currently monitored/); // — when the pool is outside the live observation set
     expect(h24).toMatch(/>43s</);
     expect(h24).toContain('CLMM · Tick 60 · 0.25%');
-    expect(h24.indexOf('Raydium ↗')).toBeLessThan(h24.indexOf('GMGN'));
+    // The native link is the Raydium logo (self-hosted), first among the links, same destination.
+    expect(h24).toContain('href="https://raydium.io/clmm/create-position/?pool_id=CLu4kFM4nb67xrdN7vJnMxXXir8Z5hA4HJUzPFccXjsL"');
+    expect(h24).toContain('src="/icons/raydium.png"');
+    expect(h24).toContain('aria-label="Open on Raydium"');
+    expect(h24).not.toMatch(/>Raydium<\/a>/);
+    expect(h24.indexOf('/icons/raydium.png')).toBeLessThan(h24.indexOf('/icons/gmgn.svg'));
+    const orca = html('24h', { ...basePool, liveAt: now - 43_000, family: 'orca', familyName: 'Orca', dexId: 'orca', dexName: 'Orca', links: [{ label: 'Orca', url: 'https://www.orca.so/pools/CLu4kFM4nb67xrdN7vJnMxXXir8Z5hA4HJUzPFccXjsL', native: true }, ...basePool.links.slice(1)] });
+    expect(orca).toContain('href="https://www.orca.so/pools/CLu4kFM4nb67xrdN7vJnMxXXir8Z5hA4HJUzPFccXjsL"');
+    expect(orca).toContain('src="/icons/orca.png"');
+    expect(orca).toContain('aria-label="Open on Orca"');
+    expect(orca).not.toMatch(/>Orca<\/a>/);
     expect(h24).not.toMatch(/gecko/i);
     expect(h24).toContain('First eligible pool for this asset on Raydium');
     // A value older than 60 s is never shown: volume, fees, liquidity become —, structure stays.
@@ -324,7 +342,10 @@ describe('pool table and labels', () => {
     expect(old).toContain('Not refreshed within 60 s');
     // On-chain short windows: exact fees labelled as such; a warming window says so instead of —.
     const oc = { ...basePool, liveAt: now - 5_000, onchain: ['5m', '1h', '6h'] as Timeframe[], warming: ['6h'] as Timeframe[], volumes: { ...basePool.volumes, '6h': null }, fees: { ...basePool.fees, '1h': { usd: 2.5, estimated: false }, '6h': null } };
-    expect(renderToStaticMarkup(createElement(PoolTable, { pools: [oc], timeframe: '1h', now }))).toContain("trading fees from the pool&#x27;s on-chain swap events");
+    expect(renderToStaticMarkup(createElement(PoolTable, { pools: [oc], timeframe: '1h', now }))).toContain("on-chain swap events: trade fees × the pool&#x27;s LP share (84%)");
+    // Orca rows carry the exact emitted lp_fee: no share in the explanation.
+    const exact = { ...oc, family: 'orca', familyName: 'Orca', dexId: 'orca', lpFeeShare: 0.87, lpFeeExact: ['5m', '1h', '6h'] as Timeframe[] };
+    expect(renderToStaticMarkup(createElement(PoolTable, { pools: [exact], timeframe: '1h', now }))).toContain("the exact lp_fee emitted by each swap&#x27;s Traded event");
     const warm = renderToStaticMarkup(createElement(PoolTable, { pools: [oc], timeframe: '6h', now }));
     expect(warm).toContain('warming up');
     expect(warm).toContain('has not been fully observed yet');

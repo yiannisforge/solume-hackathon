@@ -32,6 +32,8 @@ import { bucketOf, storeResearch } from '../underlying/research';
 import { UNDERLYING_TIMING, UnderlyingService, type UnderlyingDiagnostics } from '../underlying/service';
 import { createSpacingGate, LiveMarketCore, type LiveRequest, type LiveResponse } from './core';
 import { loadLiveUniverse } from './universe';
+import { LP_UNIVERSE_FAMILIES } from './core';
+import { dexFamily } from '../../shared/eligibility';
 
 export const LIVE_OBJECT_NAME = 'global';
 
@@ -213,14 +215,14 @@ export class LiveMarket extends DurableObject<Env> {
     const t0 = Date.now();
     if (!this.researchAssets || now - this.researchAssets.at >= RESEARCH_ASSETS_EVERY_MS) this.researchAssets = { rows: await loadResearchAssets(this.env.DB), at: now };
     if (!this.core.hasUniverse() || now - this.universeAt >= UNIVERSE_EVERY_MS) {
-      this.core.setUniverse(await loadLiveUniverse(this.env.DB));
+      this.core.setUniverse(await loadLiveUniverse(this.env.DB, this.universeFamilies()));
       this.universeAt = now;
     }
     const timeout = <T>(p: Promise<T>) => Promise.race([p, new Promise<undefined>((r) => setTimeout(() => r(undefined), RESEARCH_TIMEOUT_MS))]);
     const refreshed = await timeout(this.core.refreshForResearch());
     const { rows: assets } = this.researchAssets;
     const universe = this.core.universeAssets();
-    const poolsByMint = new Map(universe.map((a) => [a.mint, a.pools.map((p) => ({ address: p.address, quoteMint: p.quoteMint }))]));
+    const poolsByMint = new Map(universe.map((a) => [a.mint, a.pools.map((p) => ({ address: p.address, quoteMint: p.quoteMint, family: dexFamily(p.dexId) }))]));
     const mappings = buildResearchRows({ now, bucketAt: bucket, assets, live: this.core.snapshot({ tf: '1h', tokens: [], assets: [], mode: 'visible' }), poolsByMint, underlying: this.underlying }).mappings;
     await this.underlying.request(mappings.filter((m) => m.priced), { ttlMs: UNDERLYING_TIMING.researchTtlMs });
     await timeout(this.underlying.refreshNow());
@@ -233,6 +235,11 @@ export class LiveMarket extends DurableObject<Env> {
     const withRef = rows.filter((r) => r.refPrice !== null).length;
     const withDiv = rows.filter((r) => r.divergencePct !== null).length;
     return { ok: true, bucket, assets: assets.length, mapped: mappings.filter((m) => m.priced).length, rows: stored, withReference: withRef, withDivergence: withDiv, lpReady: live.lpReady, session: this.underlying.session()?.session ?? null, refreshed: refreshed ?? 'timeout', durationMs: Date.now() - t0 };
+  }
+
+  /** DEX families whose pools form the scoring universes: Meteora only under LIVE_DEX_SCOPE=meteora, else Meteora, Raydium and Orca. */
+  private universeFamilies(): readonly string[] {
+    return this.config.liveDexScope === 'meteora' ? ['meteora'] : LP_UNIVERSE_FAMILIES;
   }
 
   async stats() {
@@ -310,7 +317,7 @@ export class LiveMarket extends DurableObject<Env> {
     if (this.core.hasUniverse() && now - this.universeAt < UNIVERSE_EVERY_MS) return Promise.resolve();
     if (now - this.universeAttempt < 60_000) return Promise.resolve();
     this.universeAttempt = now;
-    this.universeLoading = loadLiveUniverse(this.env.DB)
+    this.universeLoading = loadLiveUniverse(this.env.DB, this.universeFamilies())
       .then((u) => {
         this.core.setUniverse(u);
         this.universeAt = now;

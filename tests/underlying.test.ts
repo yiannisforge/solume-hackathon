@@ -636,6 +636,9 @@ describe('research capture reuses live state and batches Meteora listings', () =
 describe('research snapshots (D1)', () => {
   beforeEach(resetDb);
   const row = (mint: string, bucketAt: number, over: Partial<ResearchRow> = {}): ResearchRow => ({
+    bestSolDex: null,
+    bestUsdcDex: null,
+    venues: [],
     bucketAt,
     mint,
     capturedAt: bucketAt + 3_000,

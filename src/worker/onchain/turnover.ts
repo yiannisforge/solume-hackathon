@@ -23,8 +23,13 @@ export interface TrackedPool {
 export interface QuoteTurnover {
   /** Quote token moved by the swap, raw units. */
   quoteRaw: number;
-  /** Total trading fee in quote raw units (LP + protocol + fund / creator). */
+  /**
+   * Fee basis in quote raw units. Raydium: the trade fee (LP + protocol + fund; the CPMM creator fee is a
+   * separate bucket that never reaches LPs and is excluded). Orca: the exact `lp_fee` the Traded event emits.
+   */
   feeQuoteRaw: number;
+  /** feeQuoteRaw is already the LP-attributable amount (Orca lp_fee); otherwise the pool's LP share still applies. */
+  lpExact: boolean;
 }
 
 /** Upper bound on a single swap (raw quote units ≈ $1bn of USDC) — anything above is a decoding error. */
@@ -48,12 +53,12 @@ export function quoteTurnover(ev: SwapEventData, pool: TrackedPool, quoteMintByt
       break;
     }
     case 'orca': {
-      // a_to_b: token A in, token B out. Fees (LP + protocol) are in the input token.
+      // a_to_b: token A in, token B out. Fees are charged in the input token; the Traded event already
+      // splits them into lp_fee and protocol_fee, so the LP-attributable amount is taken as emitted.
       const quoteIsInput = (pool.quoteIndex === 0) === ev.aToB;
       quote = quoteIsInput ? ev.inputAmount : ev.outputAmount;
       const other = quoteIsInput ? ev.outputAmount : ev.inputAmount;
-      const f = ev.lpFee + ev.protocolFee;
-      fee = quoteIsInput ? Number(f) : atSwapRate(f, quote, other);
+      fee = quoteIsInput ? Number(ev.lpFee) : atSwapRate(ev.lpFee, quote, other);
       break;
     }
     case 'raydium-cpmm': {
@@ -63,14 +68,13 @@ export function quoteTurnover(ev: SwapEventData, pool: TrackedPool, quoteMintByt
       if (!quoteIsInput && !same(ev.outputMint)) return null;
       quote = quoteIsInput ? ev.inputAmount : ev.outputAmount;
       const other = quoteIsInput ? ev.outputAmount : ev.inputAmount;
-      // Trade fee is on the input token; the creator fee on input or output as flagged.
-      const inputFee = ev.tradeFee + (ev.creatorFeeOnInput ? ev.creatorFee : 0n);
-      const outputFee = ev.creatorFeeOnInput ? 0n : ev.creatorFee;
-      fee = quoteIsInput ? Number(inputFee) + atSwapRate(outputFee, quote, other) : atSwapRate(inputFee, quote, other) + Number(outputFee);
+      // The trade fee (LP + protocol + fund) is charged on the input token. The creator fee (input or output,
+      // as flagged) is a separate bucket paid to the pool creator, never to LPs: it is not part of the basis.
+      fee = quoteIsInput ? Number(ev.tradeFee) : atSwapRate(ev.tradeFee, quote, other);
       break;
     }
   }
   const quoteRaw = Number(quote);
   if (!Number.isFinite(quoteRaw) || quoteRaw < 0 || quoteRaw > MAX_QUOTE_RAW || !Number.isFinite(fee) || fee < 0 || fee > quoteRaw) return null;
-  return { quoteRaw, feeQuoteRaw: fee };
+  return { quoteRaw, feeQuoteRaw: fee, lpExact: ev.kind === 'orca' };
 }

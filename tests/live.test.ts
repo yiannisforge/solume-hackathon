@@ -43,7 +43,7 @@ describe('volume split (Meteora share, top DEX)', () => {
 
   it('a material pool without the timeframe makes the split unavailable; an immaterial one is ignored', () => {
     const material = computeVolumeSplit([p('meteora', 50, 1_000), p('raydium', null, 3_000)], '1h');
-    expect(material).toMatchObject({ status: 'unavailable', reason: 'Raydium does not publish 1H pool volume', meteoraShare: null });
+    expect(material).toMatchObject({ status: 'unavailable', reason: 'Raydium 1H short-window data not currently monitored', meteoraShare: null });
     const immaterial = computeVolumeSplit([p('meteora', 50, 1_000), p('raydium', null, 10)], '1h');
     expect(immaterial).toMatchObject({ status: 'ok', meteoraShare: 1 });
     // A pool with no 24h volume has none in shorter windows.
@@ -202,7 +202,7 @@ describe('live service', () => {
     expect(d24.split.meteoraShare).toBeCloseTo(0.631, 3);
     expect(d24.split.shares.map((s) => s.name)).toEqual(['Meteora', 'Raydium', 'Orca']);
     const h1 = await api<AssetPoolsResponse>(`/api/assets/${TTWO}/pools?timeframe=1h`);
-    expect(h1.split).toMatchObject({ status: 'unavailable', reason: 'Orca, Raydium do not publish 1H pool volume' });
+    expect(h1.split).toMatchObject({ status: 'unavailable', reason: 'Orca, Raydium 1H short-window data not currently monitored' });
 
     // The Markets row carries the same split for the visible page.
     const list = await api<AssetListResponse>('/api/assets?timeframe=24h');
@@ -229,7 +229,10 @@ describe('live service', () => {
     const ray = warm.pools.find((p) => p.address === RAY)!;
     expect(ray.volumes).toMatchObject({ '5m': 300, '1h': null, '6h': null, '24h': 60_000 });
     expect(ray.fees['1h']).toBeNull(); // never volume × rate while warming
-    expect(ray.fees['5m']).toEqual({ usd: 0.75, estimated: false });
+    // LP-attributable: total on-chain swap fees (0.75) × the pool's LP share (84%: protocol 12% + fund 4% excluded).
+    expect(ray.fees['5m']).toMatchObject({ estimated: false });
+    expect(ray.fees['5m']!.usd).toBeCloseTo(0.63, 9);
+    expect(ray.lpFeeShare).toBeCloseTo(0.84, 9);
 
     status = 'complete';
     const h1 = await api<AssetPoolsResponse>(`/api/assets/${TTWO}/pools?timeframe=1h`);
@@ -239,7 +242,9 @@ describe('live service', () => {
     expect(h1.split.shares.map((s) => [s.name, s.volume])).toEqual([['Meteora', 9_100], ['Raydium', 3_000], ['Orca', 1_000]]);
     const r1 = h1.pools.find((p) => p.address === RAY)!;
     expect(r1.volumes['1h']).toBe(3_000);
-    expect(r1.fees['1h']).toEqual({ usd: 7.5, estimated: false }); // exact fees from the swap events
+    expect(r1.fees['1h']!.usd).toBeCloseTo(7.5 * 0.84, 9); // exact fees from the swap events × LP share
+    expect(r1.fees['1h']!.estimated).toBe(false);
+    expect(r1.windowSource).toEqual({ '5m': 'onchain', '1h': 'onchain', '6h': 'onchain', '24h': 'api' });
     expect(r1.volumes['24h']).toBe(60_000); // 24 h stays the DEX's own figure
     expect(r1.fees['24h']).toMatchObject({ estimated: false });
   });

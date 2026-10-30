@@ -15,8 +15,11 @@ export interface AppConfig {
   jupiterCallsPerMinute: number;
   /** On-chain short-window layer: off | shadow | on (see src/worker/onchain). */
   onchainWindows: 'off' | 'shadow' | 'on';
-  /** Live pools and scheduled pool work: Meteora only (the product) or every free source (Raydium / Orca kept available). */
-  liveDexScope: 'meteora' | 'all';
+  /**
+   * Live pools and scheduled pool work: meteora = Meteora only; tracked = the venues Solume measures (Meteora,
+   * Raydium, Orca; the product since the multi-DEX restoration); all = every free source and every stored DEX.
+   */
+  liveDexScope: 'meteora' | 'tracked' | 'all';
   /** Public support configuration (no secrets): null = not configured, the UI shows a "not set up yet" state. */
   support: { stripeUrl: string | null; solanaAddress: string | null };
   /** Alpaca Market Data credentials (Basic plan); null = underlying market intelligence unavailable (Markets still work). */
@@ -73,7 +76,7 @@ export function loadConfig(env: Env): AppConfig {
     ],
     jupiterCallsPerMinute: nonEmpty(env.JUPITER_API_KEY) ? 50 : 20,
     onchainWindows: env.ONCHAIN_WINDOWS === 'on' || env.ONCHAIN_WINDOWS === 'shadow' ? env.ONCHAIN_WINDOWS : 'off',
-    liveDexScope: env.LIVE_DEX_SCOPE === 'meteora' ? 'meteora' : 'all',
+    liveDexScope: env.LIVE_DEX_SCOPE === 'meteora' ? 'meteora' : env.LIVE_DEX_SCOPE === 'tracked' ? 'tracked' : 'all',
     support: {
       stripeUrl: STRIPE_PAYMENT_LINK.test(nonEmpty(env.SUPPORT_STRIPE_URL) ?? '') ? nonEmpty(env.SUPPORT_STRIPE_URL) : null,
       solanaAddress: SOLANA_ADDRESS.test(nonEmpty(env.SUPPORT_SOLANA_ADDRESS) ?? '') ? nonEmpty(env.SUPPORT_SOLANA_ADDRESS) : null,

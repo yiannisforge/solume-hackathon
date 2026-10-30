@@ -194,6 +194,10 @@ export interface OnchainWindowView {
   volume: Partial<Record<Timeframe, number | null>>;
   fees: Partial<Record<Timeframe, FeeValue | null>>;
   status: Partial<Record<Timeframe, WindowStatus>>;
+  /** For warming windows: milliseconds of the window observed so far (progress, never a value). */
+  observed?: Partial<Record<Timeframe, number>>;
+  /** fees are already LP-attributable (Orca: the Traded event's exact lp_fee); otherwise the pool's LP share still applies. */
+  lpAttributed?: boolean;
 }
 
 interface PersistedState {
@@ -217,6 +221,11 @@ let reqIds = 1_000_000;
  * Windows reaching back before this instant report "warming up" instead.
  */
 export const COVERAGE_TRUSTED_FROM = Date.UTC(2026, 9, 20, 22, 4, 36);
+/**
+ * Orca fee basis changed from (lp_fee + protocol_fee) to the exact lp_fee at this instant: minutes observed
+ * before it carry the old basis, so Orca coverage before it is dropped once and those windows warm up again.
+ */
+export const ORCA_LP_FEE_BASIS_FROM = Date.UTC(2026, 9, 30, 14, 15, 0);
 
 const ZERO_SIGNATURE = /^1{64}$/;
 
@@ -416,6 +425,8 @@ export class OnchainCollector {
       const quoteMintBytes = pubkeyBytes(p.quoteMint);
       const assetMintBytes = pubkeyBytes(p.assetMint);
       if (!bytes || !quoteMintBytes || !assetMintBytes) continue;
+      // One-off: Orca minutes persisted on the old (lp + protocol) fee basis are never mixed with exact lp_fee minutes.
+      if (p.kind === 'orca') this.volumes.punchHole(p.address, 0, ORCA_LP_FEE_BASIS_FROM);
       // The restart's downtime is resumed once, and only while it is still backfillable.
       // Resume from where observation last ended (restart, earlier removal, resubscribe) when still
       // backfillable, so windows are not left warming for an hour by a short hole.
@@ -1524,9 +1535,10 @@ export class OnchainCollector {
     const at = this.healthyAt(entry, now);
     if (at === null || now - at > LIVE_MAX_AGE_MS) return null;
     const unverified = this.verification(address, now);
-    const view: OnchainWindowView = { at, volume: {}, fees: {}, status: {} };
+    const view: OnchainWindowView = { at, volume: {}, fees: {}, status: {}, observed: {}, lpAttributed: entry.kind === 'orca' };
+    const end = windowEnd(now);
     for (const [tf, ms] of Object.entries(WINDOWS) as [Exclude<Timeframe, '24h'>, number][]) {
-      const w: WindowValue = this.volumes.window(address, ms, windowEnd(now));
+      const w: WindowValue = this.volumes.window(address, ms, end);
       if (w.complete && unverified === null) {
         view.volume[tf] = w.volumeUsd;
         view.fees[tf] = { usd: w.feesUsd, estimated: w.feesEstimated };
@@ -1535,6 +1547,7 @@ export class OnchainCollector {
         view.volume[tf] = null;
         view.fees[tf] = null;
         view.status[tf] = w.complete ? 'unverified' : 'warming';
+        if (!w.complete) view.observed![tf] = this.volumes.coveredMs(address, end - ms, end);
       }
     }
     return view;

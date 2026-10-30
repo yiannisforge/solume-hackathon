@@ -12,7 +12,13 @@
  * a relative ranking, not a profitability estimate or probability.
  */
 
+import { dexFamily } from './eligibility';
+
 export type LpFeeSource = 'onchain' | 'native' | 'estimate';
+
+/** DEX families scored, each in its own percentile universe (never one cross-DEX distribution). */
+export const LP_VENUES = ['meteora', 'raydium', 'orca'] as const;
+export type LpVenue = (typeof LP_VENUES)[number];
 
 export interface LpInput {
   address: string;
@@ -51,8 +57,10 @@ export interface LpScore {
   lpFeesUsd: number;
   liquidityUsd: number;
   percentiles: { feeYield: number; turnover: number; volume: number };
-  /** Number of scoreable pools ranked for this timeframe. */
+  /** Number of scoreable pools ranked for this timeframe (on the same DEX). */
   universe: number;
+  /** The DEX family whose scoreable pools formed the percentile universe (a score is relative to that venue only). */
+  family: string;
   /** Liquidity below THIN_LIQUIDITY_USD: little capital can be deployed (outside the score). */
   thin: boolean;
   /** The measurement window of the inputs when it is a bucketed interval (Meteora 5m: the last complete bucket; 6h: rolling to the fetch). */
@@ -117,7 +125,7 @@ function percentiles(values: number[]): number[] {
  * in the ranking — otherwise every active pool would gain percentile points
  * just for beating them (in quiet 5m windows most pools are idle).
  */
-export function scoreUniverse(inputs: readonly LpInput[]): Map<string, LpScore> {
+export function scoreUniverse(inputs: readonly LpInput[], family = 'meteora'): Map<string, LpScore> {
   const scoreable = inputs.filter(isScoreable);
   const active = scoreable.filter((p) => p.volumeUsd! > 0);
   const feeYield = active.map((p) => p.lpFees!.usd / p.liquidityUsd!);
@@ -136,6 +144,7 @@ export function scoreUniverse(inputs: readonly LpInput[]): Map<string, LpScore> 
     liquidityUsd: p.liquidityUsd!,
     percentiles: { feeYield: Math.round(f), turnover: Math.round(t), volume: Math.round(v) },
     universe: active.length,
+    family,
     thin: p.liquidityUsd! < THIN_LIQUIDITY_USD,
     window: p.window ?? null,
   });
@@ -144,10 +153,43 @@ export function scoreUniverse(inputs: readonly LpInput[]): Map<string, LpScore> 
   return out;
 }
 
+/**
+ * Score every pool within its own DEX family's universe: the same 65 / 25 / 10 formula, but
+ * Meteora, Raydium and Orca pools are ranked only against scoreable pools of the same DEX.
+ * A Raydium pool can never move a Meteora percentile and vice versa.
+ */
+export function scoreByVenue(inputs: readonly LpInput[]): Map<string, LpScore> {
+  const out = new Map<string, LpScore>();
+  const byFamily = new Map<string, LpInput[]>();
+  for (const p of inputs) {
+    const f = dexFamily(p.dexId);
+    byFamily.set(f, [...(byFamily.get(f) ?? []), p]);
+  }
+  for (const [family, list] of byFamily) for (const [address, s] of scoreUniverse(list, family)) out.set(address, s);
+  return out;
+}
+
 export interface BestPool {
   address: string;
   dexId: string;
   score: LpScore;
+}
+
+/** Highest-scoring pool per asset, DEX family and quote (ties: higher volume). Never substitutes a quote or a venue. */
+export function bestByAssetVenueQuote(inputs: readonly LpInput[], scores: Map<string, LpScore>): Map<string, Record<string, Partial<Record<'USDC' | 'SOL', BestPool>>>> {
+  const best = new Map<string, Record<string, Partial<Record<'USDC' | 'SOL', BestPool>>>>();
+  for (const p of inputs) {
+    const s = scores.get(p.address);
+    if (!s || !p.quote) continue;
+    const family = dexFamily(p.dexId);
+    const forAsset = best.get(p.assetMint) ?? {};
+    const forVenue = forAsset[family] ?? {};
+    const b = forVenue[p.quote];
+    if (!b || s.score > b.score.score || (s.score === b.score.score && s.volumeUsd > b.score.volumeUsd)) forVenue[p.quote] = { address: p.address, dexId: p.dexId, score: s };
+    forAsset[family] = forVenue;
+    best.set(p.assetMint, forAsset);
+  }
+  return best;
 }
 
 /** Highest-scoring pool per asset (ties: higher volume). */

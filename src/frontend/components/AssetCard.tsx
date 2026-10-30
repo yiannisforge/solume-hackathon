@@ -1,6 +1,8 @@
 import { memo, useEffect, useState } from 'react';
 import type { AssetDetailResponse, AssetListItem, AssetPoolsResponse, BestLpView, PoolView } from '../../shared/api-types';
 import { ASSET_TYPE_LABELS, TIMEFRAME_LABEL_SHORT, type Timeframe } from '../../shared/domain';
+import { type DexFilter } from '../../shared/venues';
+import { dexFamilyName } from '../../shared/eligibility';
 import { useApi } from '../hooks/useApi';
 import { useLiveExpiry } from '../hooks/useNow';
 import { changeClass, formatDate, formatPct, formatPrice, formatUsdCompact, timeAgo } from '../lib/format';
@@ -8,9 +10,11 @@ import { isLiveAt } from '../lib/live';
 import { Address, Badge, ErrorBanner, Links, TokenIcon } from './common';
 import { Icon } from './Icon';
 import { BestLpCell, ScoreMeter, lpWindowText } from './LpScore';
+import { LpVenues } from './LpVenues';
 import { PoolHead, PoolRow } from './PoolRows';
 import { TrendBox } from './Sparkline';
 import { TransferFeeText } from './TransferFee';
+import { DexVolume, TOKEN_VOLUME_TEXT } from './DexVolume';
 import { UnderlyingBlock } from './Underlying';
 
 const STRENGTH_LABEL: Record<string, string> = {
@@ -25,10 +29,15 @@ const POLL_MS = 10_000;
 
 type PoolSort = 'volume' | 'lp';
 
-/** Selected-timeframe volume (server order) or the selected-timeframe LP Score, descending; unscored last. */
+/** Selected-timeframe volume (across venues) or the selected-timeframe LP Score, descending; unscored / unavailable last. */
 export function sortPoolsBy(pools: PoolView[], by: PoolSort, timeframe: Timeframe): PoolView[] {
-  if (by === 'volume') return pools;
+  if (by === 'volume') return [...pools].sort((a, b) => (b.volumes[timeframe] ?? -1) - (a.volumes[timeframe] ?? -1) || (b.liquidityUsd ?? -1) - (a.liquidityUsd ?? -1) || a.address.localeCompare(b.address));
   return [...pools].sort((a, b) => (b.lp?.score ?? -1) - (a.lp?.score ?? -1) || (b.volumes[timeframe] ?? -1) - (a.volumes[timeframe] ?? -1));
+}
+
+/** Venues of a card or pools response, narrowed by the DEX filter (filters displayed pools, never assets). */
+export function filterVenues<V extends { family: string }>(venues: readonly V[], dex: DexFilter): V[] {
+  return dex === 'all' ? [...venues] : venues.filter((v) => v.family === dex);
 }
 
 const hhmm = (unixS: number) => new Date(unixS * 1000).toISOString().slice(11, 16);
@@ -53,7 +62,7 @@ function LpHead({ best, quote, timeframe, ready, transferFee }: { best: BestLpVi
   return (
     <div
       className="lp-head"
-      title={`${tf} ${quote} LP Score: the asset's best ${quote}-quoted Meteora pool for the selected timeframe, ranked against every scoreable Meteora pool (independent of the other quote). ${best ? lpWindowText(best.lp, timeframe) : ''}`.trim()}
+      title={`${tf} ${quote} LP Score (Meteora): the asset's best ${quote}-quoted Meteora pool for the selected timeframe, ranked against every scoreable Meteora pool (independent of the other quote; Raydium and Orca have their own scores below). ${best ? lpWindowText(best.lp, timeframe) : ''}`.trim()}
     >
       <span className="lp-head-label">
         {/* Quote identifier only (self-hosted): the Solana mark in a black circle, or the USDC logo. */}
@@ -83,11 +92,13 @@ function LpHead({ best, quote, timeframe, ready, transferFee }: { best: BestLpVi
  * The rest of the asset's Meteora pools, loaded on demand (expanded refresh). Opening them also
  * discovers pools newer than the last scheduled discovery, so the loaded count is reported back.
  */
-function OtherPools({ a, timeframe, lpReady, onCount }: { a: AssetListItem; timeframe: Timeframe; lpReady: boolean; onCount: (n: number | null) => void }) {
+function OtherPools({ a, timeframe, lpReady, onCount, dex }: { a: AssetListItem; timeframe: Timeframe; lpReady: boolean; onCount: (n: number | null) => void; dex: DexFilter }) {
   const res = useApi<AssetPoolsResponse>(`/api/assets/${a.mint}/pools`, { timeframe }, POLL_MS);
   const [sort, setSort] = useState<PoolSort>('volume');
   const data = res.data && res.data.timeframe === timeframe ? res.data : null;
-  const count = data ? data.meteora.others.length : null;
+  // Per tracked venue (DEX filter applied): everything but each venue's top USDC / SOL pool.
+  const otherAddresses = data ? (data.venues?.length ? filterVenues(data.venues, dex).flatMap((v) => v.others) : data.meteora.others) : null;
+  const count = otherAddresses ? otherAddresses.length : null;
   useEffect(() => {
     onCount(count);
     return () => onCount(null);
@@ -97,7 +108,7 @@ function OtherPools({ a, timeframe, lpReady, onCount }: { a: AssetListItem; time
   if (!data) return <div className="skeleton block small" />;
   const byAddress = new Map(data.pools.map((p) => [p.address, p]));
   const others = sortPoolsBy(
-    data.meteora.others.map((x) => byAddress.get(x)).filter((p): p is PoolView => p !== undefined),
+    (otherAddresses ?? []).map((x) => byAddress.get(x)).filter((p): p is PoolView => p !== undefined),
     sort,
     timeframe,
   );
@@ -172,6 +183,8 @@ interface CardProps {
   /** "View other pools" open (one asset at a time, kept in the URL). */
   othersOpen: boolean;
   onToggleOthers: (mint: string, open: boolean) => void;
+  /** Which tracked DEX's pools to show (all | meteora | raydium | orca); never filters assets. */
+  dex?: DexFilter;
 }
 
 /**
@@ -180,17 +193,21 @@ interface CardProps {
  * Memoised: re-renders only when its data changes or one of its values reaches the
  * 60 s live limit — a refresh in flight never blanks a still-valid value.
  */
-export const AssetCard = memo(function AssetCard({ a, timeframe, lpReady, othersOpen, onToggleOthers }: CardProps) {
+export const AssetCard = memo(function AssetCard({ a, timeframe, lpReady, othersOpen, onToggleOthers, dex = 'all' }: CardProps) {
   const [verOpen, setVerOpen] = useState(false);
   // Other pools as loaded (null until open); the list's count may trail a pool discovered on opening.
   const [loadedOthers, setLoadedOthers] = useState<number | null>(null);
+  // Tracked venues (Meteora, Raydium, Orca) narrowed by the DEX filter; older responses without venues fall back to the Meteora pair.
+  const allVenues = a.venues ?? [];
+  const venues = filterVenues(allVenues, dex);
   const usdc = a.meteora?.usdc ?? null;
   const sol = a.meteora?.sol ?? null;
-  const now = useLiveExpiry([a.headlineAt, usdc?.liveAt, sol?.liveAt]);
+  const topRows = allVenues.length > 0 ? venues.flatMap((v) => [v.usdc ? { pool: v.usdc, role: 'Top USDC' } : null, v.sol ? { pool: v.sol, role: 'Top SOL' } : null]) : [usdc ? { pool: usdc, role: 'Top USDC' } : null, sol ? { pool: sol, role: 'Top SOL' } : null];
+  const top = topRows.filter((x): x is { pool: PoolView; role: string } => x !== null);
+  const now = useLiveExpiry([a.headlineAt, ...top.map((t) => t.pool.liveAt)]);
   const tf = TIMEFRAME_LABEL_SHORT[timeframe];
   const live = isLiveAt(a.headlineAt, now);
   const change = live ? changeClass(a.priceChange) : 'flat';
-  const top = [usdc ? { pool: usdc, role: 'Top USDC' } : null, sol ? { pool: sol, role: 'Top SOL' } : null].filter((x): x is { pool: PoolView; role: string } => x !== null);
   const shown = new Set(top.map((t) => t.pool.address));
   // Where a headline score comes from when its pool is not one of the visible pools.
   const hiddenNote =
@@ -203,7 +220,8 @@ export const AssetCard = memo(function AssetCard({ a, timeframe, lpReady, others
       .filter(([, b]) => b && !shown.has(b.address))
       .map(([q, b]) => `Best ${tf} ${q} LP Score: ${[b!.pair ?? 'another pool', b!.info].filter(Boolean).join(' · ')}, in other pools`)
       .join(' · ') || null;
-  const otherCount = a.meteora?.otherCount ?? 0;
+  const otherCount = allVenues.length > 0 ? venues.reduce((s, v) => s + v.otherCount, 0) : (a.meteora?.otherCount ?? 0);
+  const dexLabel = dex === 'all' ? 'Meteora / Raydium / Orca' : dexFamilyName(dex);
 
   return (
     <article className="card" aria-label={`${a.symbol} — ${a.underlyingName ?? a.name}`}>
@@ -241,7 +259,7 @@ export const AssetCard = memo(function AssetCard({ a, timeframe, lpReady, others
             <dd className={`num ${change}`}>{live ? formatPct(a.priceChange) : '—'}</dd>
           </div>
           <div>
-            <dt title={`${tf} token-level trading volume across every Solana venue Jupiter indexes — not Meteora pool volume (the pool rows show each pool's own volume)`}>
+            <dt title={`${tf} token volume: ${TOKEN_VOLUME_TEXT}`}>
               {tf} token volume
             </dt>
             <dd className="num strong">{live ? formatUsdCompact(a.volume) : '—'}</dd>
@@ -254,6 +272,8 @@ export const AssetCard = memo(function AssetCard({ a, timeframe, lpReady, others
         <div className="card-lp">
           <LpHead best={a.bestLpSol} quote="SOL" timeframe={timeframe} ready={lpReady} transferFee={a.transferFee} />
           <LpHead best={a.bestLpUsdc} quote="USDC" timeframe={timeframe} ready={lpReady} transferFee={a.transferFee} />
+          {/* Per-venue best scores (Meteora, Raydium, Orca), each within its own DEX; only when more than one venue is scored. */}
+          {(a.lpVenues ?? []).length > 1 ? <LpVenues venues={a.lpVenues} timeframe={timeframe} transferFee={a.transferFee} /> : null}
         </div>
         <div className="card-meta">
           <dl className="card-details">
@@ -298,8 +318,9 @@ export const AssetCard = memo(function AssetCard({ a, timeframe, lpReady, others
       </div>
       {verOpen ? <Verification mint={a.mint} timeframe={timeframe} /> : null}
 
-      {a.meteora ? (
-        <div className="card-pools" role="table" aria-label={`${a.symbol} Meteora pools`}>
+      {a.meteora || allVenues.length > 0 ? (
+        <div className="card-pools" role="table" aria-label={`${a.symbol} tracked pools`}>
+          <DexVolume split={a.split} tokenVolume={a.volume} timeframe={timeframe} tokenLive={live} />
           {top.length > 0 ? (
             <>
               <PoolHead timeframe={timeframe} />
@@ -317,7 +338,7 @@ export const AssetCard = memo(function AssetCard({ a, timeframe, lpReady, others
               ))}
             </>
           ) : (
-            <p className="muted card-empty">No eligible Meteora USDC or SOL pool for this asset.</p>
+            <p className="muted card-empty">No eligible {dexLabel} USDC or SOL pool for this asset.</p>
           )}
           {otherCount > 0 || hiddenNote ? (
             <div className="card-others">
@@ -330,7 +351,7 @@ export const AssetCard = memo(function AssetCard({ a, timeframe, lpReady, others
               {hiddenNote ? <span className="best-note">{hiddenNote}</span> : null}
             </div>
           ) : null}
-          {othersOpen && otherCount > 0 ? <OtherPools a={a} timeframe={timeframe} lpReady={lpReady} onCount={setLoadedOthers} /> : null}
+          {othersOpen && otherCount > 0 ? <OtherPools a={a} timeframe={timeframe} lpReady={lpReady} onCount={setLoadedOthers} dex={dex} /> : null}
         </div>
       ) : null}
     </article>

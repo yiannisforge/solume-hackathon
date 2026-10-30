@@ -54,11 +54,12 @@ export const CANDIDATE_STATUSES = ['candidate', 'review', 'rejected', 'promoted'
 export type CandidateStatus = (typeof CANDIDATE_STATUSES)[number];
 
 /**
- * lp_sol / lp_usdc = the selected timeframe's SOL / USDC LP Score; vol_tvl = the asset's highest selected-timeframe
+ * lp_sol / lp_usdc = the selected timeframe's SOL / USDC Meteora LP Score (unchanged); lp_sol_raydium / lp_usdc_raydium /
+ * lp_sol_orca / lp_usdc_orca = the same per venue, each ranked within that DEX only. vol_tvl = the asset's highest selected-timeframe
  * Vol/TVL among its eligible Meteora pools. lp (and its older aliases lp_1h / lp_24h / best_lp) = the better of the
  * two quote scores, kept for saved URLs only.
  */
-export const SORT_FIELDS = ['volume', 'price', 'change', 'liquidity', 'pools', 'symbol', 'name', 'first_seen', 'lp_sol', 'lp_usdc', 'vol_tvl', 'sol_vol_tvl', 'usdc_vol_tvl', 'sol_pool_volume', 'usdc_pool_volume', 'lp', 'lp_1h', 'lp_24h', 'best_lp'] as const;
+export const SORT_FIELDS = ['volume', 'price', 'change', 'liquidity', 'pools', 'symbol', 'name', 'first_seen', 'lp_sol', 'lp_usdc', 'vol_tvl', 'sol_vol_tvl', 'usdc_vol_tvl', 'sol_pool_volume', 'usdc_pool_volume', 'lp', 'lp_1h', 'lp_24h', 'best_lp', 'lp_sol_raydium', 'lp_usdc_raydium', 'lp_sol_orca', 'lp_usdc_orca'] as const;
 export type AssetSortField = (typeof SORT_FIELDS)[number];
 export const LP_SORT_ALIASES: ReadonlySet<AssetSortField> = new Set<AssetSortField>(['lp', 'lp_1h', 'lp_24h', 'best_lp']);
 

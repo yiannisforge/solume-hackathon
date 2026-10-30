@@ -38,6 +38,7 @@ const TOC: { id: string; title: string }[] = [
   { id: "lp", title: "LP Score" },
   { id: "timeframes", title: "Timeframes" },
   { id: "volume", title: "Token volume vs pool volume" },
+  { id: "venues", title: "Tracked DEX pools" },
   { id: "liquidity", title: "Liquidity (TVL)" },
   { id: "verification", title: "Verification" },
   { id: "fees", title: "Transfer fees" },
@@ -80,8 +81,10 @@ export function AboutPage() {
       <Section id="what" title="What is Solume?">
         <p>
           Solume is a live scanner for tokenized assets on Solana, focused on
-          finding and comparing <strong>Meteora</strong> liquidity-pool
-          opportunities. It is read-only: no wallet, no sign-in, no paid data.
+          finding and comparing liquidity-pool opportunities on{" "}
+          <strong>Meteora</strong>, <strong>Raydium</strong> and{" "}
+          <strong>Orca</strong>. It is read-only: no wallet, no sign-in, no paid
+          data.
         </p>
         <p>
           It covers genuine tokenized assets — stocks, ETFs, private and pre-IPO
@@ -117,7 +120,7 @@ export function AboutPage() {
           </li>
           <li>
             <span className="about-step">
-              <strong>Inspect the individual Meteora pools</strong> — volume,
+              <strong>Inspect the individual pools</strong> — venue, volume,
               fees, liquidity, LP Score, LP Yield, Vol/TVL and the pool
               configuration; open “View other pools” for the rest.
             </span>
@@ -134,10 +137,14 @@ export function AboutPage() {
       <Section id="lp" title="LP Score">
         <p>
           The LP Score is a <strong>relative opportunity ranking</strong>, not a
-          predicted return. It compares each eligible Meteora pool with the
-          other scoreable pools for the selected timeframe: pools that generate
-          more LP fees and trading activity relative to the liquidity competing
-          for those fees generally rank more highly.
+          predicted return. It compares each eligible pool with the other
+          scoreable pools <strong>on the same DEX</strong> for the selected
+          timeframe: pools that generate more LP fees and trading activity
+          relative to the liquidity competing for those fees generally rank
+          more highly. The same methodology is used on Meteora, Raydium and
+          Orca, but each DEX is its own percentile universe, so a score is
+          venue-relative: a 90 on one DEX is not claimed to be equivalent to a
+          90 on another.
         </p>
         <p>
           It weighs fee efficiency (65 %), trading volume relative to liquidity
@@ -157,6 +164,12 @@ export function AboutPage() {
             The two scores are calculated independently, each from the asset’s
             pools quoted in that currency; the card names the pool each one
             comes from.
+          </Row>
+          <Row term="Per DEX">
+            The headline tiles are the asset’s Meteora scores. Below them the
+            card lists the best SOL and USDC score on each DEX; a Raydium score
+            ranks only against Raydium pools and an Orca score only against Orca
+            pools. Nothing picks a winner across DEXes.
           </Row>
           <Row term="Transfer fees">
             Shown separately beside the score, never hidden inside it.
@@ -198,7 +211,55 @@ export function AboutPage() {
           </Row>
           <Row term="Pool volume">
             The Volume inside a pool row: trading activity for that specific
-            Meteora pool over the selected timeframe.
+            pool over the selected timeframe.
+          </Row>
+        </dl>
+      </Section>
+
+      <Section id="venues" title="Tracked DEX pools">
+        <p>
+          Solume tracks liquidity-pool activity for each verified asset on three
+          DEXes: <strong>Meteora</strong> (DLMM and DAMM v2),{" "}
+          <strong>Raydium</strong> (CLMM, CPMM and the classic AMM) and{" "}
+          <strong>Orca</strong> (Whirlpools and Splash pools). A pool is tracked only
+          when it pairs the exact asset mint with canonical USDC or SOL; pools are
+          never matched by ticker, so an unrelated token with the same symbol never
+          appears under an asset. Each pool row names its venue and pool type.
+        </p>
+        <dl className="about-rows">
+          <Row term="Token volume">
+            The headline figure is asset-level activity from Solume’s token-market
+            source and may include trading outside the tracked pools (other DEXes,
+            aggregators, venues Solume does not measure). It is shown separately from
+            pool volume and the two are not expected to sum exactly.
+          </Row>
+          <Row term="DEX volume">
+            The per-asset <em>DEX volume</em> line attributes live pool volume to
+            Meteora, Raydium and Orca for the selected timeframe; percentages are
+            shares of the <strong>tracked</strong> total, not of all on-chain activity.
+            Solume shows a residual “other / unattributed” share only when the two
+            measurements are known to be comparable; otherwise it shows the tracked
+            total and the token volume side by side.
+          </Row>
+          <Row term="Methodology by DEX">
+            Meteora figures come from Meteora’s data API (5M is the last complete
+            five-minute bucket, 6H the last 72 buckets plus the in-progress one).
+            Raydium and Orca 5M, 1H and 6H figures are measured by Solume from the
+            pools’ own on-chain swap events as true rolling windows, shown only once
+            the whole window has been observed and verified; their 24H figure is the
+            DEX’s own. Fees are always the LP-attributable part: the protocol’s share
+            is excluded, and where a pool’s LP share is unknown the fee is left blank.
+          </Row>
+          <Row term="LP Score">
+            Every tracked DEX is scored with the same formula, but each DEX is its
+            own comparison universe: a Raydium pool ranks against Raydium pools and
+            an Orca pool against Orca pools. A short-window score needs the pool’s
+            on-chain window to be complete and verified; 24H scores use the
+            protocol’s own figures.
+          </Row>
+          <Row term="Unavailable values">
+            Where a venue’s data is stale, unverified or not published for a
+            timeframe, Solume shows — with the reason rather than a substitute figure.
           </Row>
         </dl>
       </Section>
@@ -206,7 +267,7 @@ export function AboutPage() {
       <Section id="liquidity" title="Liquidity (TVL)">
         <p>
           A pool row’s <strong>Liquidity</strong> is the current total value
-          locked in that Meteora pool. It is current pool state and means the
+          locked in that pool. It is current pool state and means the
           same thing on 5M, 1H, 6H and 24H: the timeframe changes the activity
           (volume and fees) being compared against that current liquidity, never
           the liquidity itself.

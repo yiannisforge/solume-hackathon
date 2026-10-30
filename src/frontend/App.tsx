@@ -82,7 +82,7 @@ export function App() {
             <img className="brand-mark" src="/brand/solume-mark.png" alt="" width={18} height={26} />
             <img className="brand-word" src="/brand/solume-wordmark.svg" alt="Solume" width={115} height={13} />
           </a>
-          <span className="tagline">Tokenized markets on Meteora</span>
+          <span className="tagline">Tokenized markets on Meteora, Raydium and Orca</span>
         </div>
         <nav className="nav" aria-label="Main">
           {NAV.map((n) => (

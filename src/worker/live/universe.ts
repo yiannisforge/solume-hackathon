@@ -1,6 +1,7 @@
 /**
- * LP score universe: every displayable eligible SOL/USDC Meteora pool (DLMM /
- * DAMM v2) of every listed asset, from D1. The
+ * LP score universe: every displayable eligible SOL/USDC pool of the scored DEX
+ * families (Meteora DLMM / DAMM v2, Raydium, Orca — each ranked within its own
+ * family) of every listed asset, from D1. The
  * live service keeps these pools live in the background while Solume is in use,
  * so LP Opportunity Scores are ranked against all of them rather than whatever
  * page, filter or asset is on screen.
@@ -10,7 +11,7 @@
  * never shown are not refreshed.
  */
 import { dexFamily, isEligiblePool } from '../../shared/eligibility';
-import { LP_UNIVERSE_FAMILY, liveSourceFor, type LiveAssetRequest } from './core';
+import { LP_UNIVERSE_FAMILIES, liveSourceFor, type LiveAssetRequest } from './core';
 
 interface Row {
   address: string;
@@ -21,7 +22,7 @@ interface Row {
   pool_created_at: number | null;
 }
 
-export async function loadLiveUniverse(db: D1Database): Promise<LiveAssetRequest[]> {
+export async function loadLiveUniverse(db: D1Database, families: readonly string[] = LP_UNIVERSE_FAMILIES): Promise<LiveAssetRequest[]> {
   const res = await db
     .prepare(
       `SELECT p.address, p.dex_id, p.base_mint, p.quote_mint, p.rwa_mint, p.pool_created_at
@@ -34,7 +35,7 @@ export async function loadLiveUniverse(db: D1Database): Promise<LiveAssetRequest
   const byAsset = new Map<string, LiveAssetRequest>();
   for (const r of res.results ?? []) {
     const mint = r.rwa_mint;
-    if (!mint || liveSourceFor(r.dex_id) === null || dexFamily(r.dex_id) !== LP_UNIVERSE_FAMILY) continue;
+    if (!mint || liveSourceFor(r.dex_id) === null || !families.includes(dexFamily(r.dex_id))) continue;
     if (!isEligiblePool({ baseMint: r.base_mint, quoteMint: r.quote_mint, dexId: r.dex_id }, mint)) continue;
     const a = byAsset.get(mint) ?? { mint, pools: [] };
     a.pools.push({ address: r.address, dexId: r.dex_id, baseMint: r.base_mint, quoteMint: r.quote_mint, poolCreatedAt: r.pool_created_at });

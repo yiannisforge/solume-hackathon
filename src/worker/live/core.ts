@@ -21,7 +21,7 @@
  */
 import { LIVE_MAX_AGE_MS, type Timeframe } from '../../shared/domain';
 import { USDC_MINT, WSOL_MINT, dexFamily, eligibleQuote, type QuoteKind } from '../../shared/eligibility';
-import { MIN_SCORE_LIQUIDITY_USD, bestByAssetQuote, maxTurnoverByAsset, scoreUniverse, type BestPool, type LpInput, type LpScore } from '../../shared/lp-score';
+import { LP_VENUES, MIN_SCORE_LIQUIDITY_USD, bestByAssetQuote, bestByAssetVenueQuote, maxTurnoverByAsset, scoreUniverse, type BestPool, type LpInput, type LpScore } from '../../shared/lp-score';
 import type { FeeValue } from '../../shared/pools';
 import type { UnderlyingView } from '../../shared/underlying';
 import type { UnderlyingMapping } from '../underlying/mapping';
@@ -29,7 +29,8 @@ import type { HttpClient } from '../lib/http';
 import type { Logger } from '../lib/log';
 import { errorMessage } from '../lib/log';
 import type { RequestGate } from '../lib/rate-budget';
-import type { OnchainWindowView, WindowStatus } from '../onchain/collector';
+import { windowEnd, type OnchainWindowView, type WindowStatus } from '../onchain/collector';
+import { BUCKET_MS } from '../onchain/rolling';
 import { chunk, mapWithConcurrency } from '../lib/util';
 import type { PoolEnrichment } from '../providers/dex/types';
 import type { TokenMarketProvider, TokenMarketStats } from '../providers/market/jupiter-tokens';
@@ -115,6 +116,10 @@ export interface LivePool {
    * currently verified against the chain (value null in both cases, never extrapolated).
    */
   windowStatus?: Partial<Record<Timeframe, WindowStatus>>;
+  /** For warming on-chain windows: milliseconds observed so far (progress only). */
+  windowObserved?: Partial<Record<Timeframe, number>>;
+  /** On-chain window fees are already LP-attributable (Orca: exact lp_fee per swap); no LP share to apply. */
+  windowLpAttributed?: boolean;
 }
 
 export interface LiveToken {
@@ -129,10 +134,14 @@ export interface LiveResponse {
   pools: Record<string, LivePool>;
   /** Eligible pools a source listed that the request did not (to store as structure). */
   discovered: NormalizedPool[];
-  /** LP Opportunity Score of the requested pools for request.tf, ranked against every scoreable live Meteora pool. */
+  /** LP Opportunity Score of the requested pools for request.tf, each ranked within its own DEX family's scoreable live pools. */
   lp: Record<string, LpScore>;
-  /** Best LP score per asset and quote (SOL, USDC) for request.tf across the same universe — independent of each other. */
+  /** Best Meteora LP score per asset and quote (SOL, USDC) for request.tf — unchanged headline / sort semantics. */
   bestLp: Record<string, Partial<Record<QuoteKind, BestPool>>>;
+  /** Best LP score per asset, DEX family and quote (each family its own universe; Meteora's entry equals bestLp). */
+  bestLpByVenue: Record<string, Record<string, Partial<Record<QuoteKind, BestPool>>>>;
+  /** Per DEX family: its universe is live enough to rank request.tf (Meteora's entry equals lpReady). */
+  lpReadyByVenue: Record<string, boolean>;
   /** Sort key: per asset, the highest request.tf Vol/TVL among its eligible Meteora pools (live volume, liquidity ≥ $100). */
   volTvl: Record<string, number>;
   /** Sort key: per asset, the sum of the current TVL of its live, displayable Meteora pools (same freshness as the pool rows). */
@@ -704,6 +713,8 @@ export class LiveMarketCore {
       discovered,
       lp,
       bestLp: universe.best,
+      bestLpByVenue: universe.bestByVenue,
+      lpReadyByVenue: universe.readyByVenue,
       volTvl: universe.turnover,
       liquidity: universe.liquidity,
       poolVolume: universe.poolVolume,
@@ -725,20 +736,27 @@ export class LiveMarketCore {
     // Short-window fees come only from the observed swaps (exact LP + protocol + fund fees).
     const fees: Partial<Record<Timeframe, FeeValue>> = Object.fromEntries(Object.entries(s.fees ?? {}).filter(([tf]) => !(tf in w.status)));
     const windowStatus: Partial<Record<Timeframe, WindowStatus>> = {};
+    const windowObserved: Partial<Record<Timeframe, number>> = {};
+    // On-chain windows are rolling: [end − window, end) with end on a 10-second bucket boundary a few seconds behind now.
+    const end = windowEnd(now);
+    const windows: Partial<Record<Timeframe, WindowBounds>> = { ...(s.windows ?? {}) };
+    const WINDOW_MS: Record<'5m' | '1h' | '6h', number> = { '5m': 5 * 60_000, '1h': 3_600_000, '6h': 6 * 3_600_000 };
     for (const tf of ['5m', '1h', '6h'] as const) {
       const st = w.status[tf];
       if (!st) continue;
       windowStatus[tf] = st;
+      if (st === 'warming' && w.observed?.[tf] !== undefined) windowObserved[tf] = w.observed[tf]!;
       volume[tf] = st === 'complete' ? (w.volume[tf] ?? null) : null;
       const fee = w.fees[tf];
       if (st === 'complete' && fee) fees[tf] = fee;
+      if (st === 'complete') windows[tf] = { start: Math.floor((end - WINDOW_MS[tf]) / 1000), end: Math.floor(end / 1000), buckets: WINDOW_MS[tf] / BUCKET_MS, partial: true };
     }
-    return { ...s, volume, fees, windowStatus };
+    return { ...s, volume, fees, windowStatus, windowObserved, windowLpAttributed: w.lpAttributed === true, windows: Object.keys(windows).length > 0 ? windows : s.windows };
   }
 
   private lpCache = new Map<Timeframe, LpUniverse>();
   /** Per timeframe: were scores being served at the last ranking? (readiness has hysteresis). */
-  private readonly lpServing = new Map<Timeframe, boolean>();
+  private readonly lpServing = new Map<string, boolean>();
 
   /**
    * Every live (≤ 60 s), displayable eligible Meteora pool with valid inputs for
@@ -752,27 +770,35 @@ export class LiveMarketCore {
   lpUniverse(tf: Timeframe, now = this.deps.now()): LpUniverse {
     const hit = this.lpCache.get(tf);
     if (hit && now - hit.at < 1_000) return hit;
-    const coverage = this.universeCoverage(tf, now);
-    const ready = coverage >= LIVE_TIMING.universeReadyShare || ((this.lpServing.get(tf) ?? false) && coverage >= LIVE_TIMING.universeHoldShare);
-    this.lpServing.set(tf, ready);
-    const inputs: LpInput[] = [];
-    const liquidity: Record<string, number> = {};
-    if (ready) {
-      for (const p of this.pools.values()) {
-        if (p.missing || now - p.at > LIVE_MAX_AGE_MS) continue;
-        // Meteora-focused product: the percentile population is Meteora pools only.
-        if (dexFamily(p.dexId) !== LP_UNIVERSE_FAMILY) continue;
-        // Same rule as the pool list: dust with no volume is not displayed, so not ranked.
-        if ((p.liquidityUsd ?? 0) < 100 && !((p.volume['24h'] ?? 0) > 0) && !((p.volume[tf] ?? 0) > 0)) continue;
-        // Current TVL per asset (the liquidity sort key): the same ≤ 60 s pool state the rows show.
-        if (p.liquidityUsd !== null) {
-          const mint = QUOTES.has(p.baseMint) ? p.quoteMint : p.baseMint;
-          liquidity[mint] = (liquidity[mint] ?? 0) + p.liquidityUsd;
-        }
-        const input = lpInputFor(this.withWindows(p, now), tf);
-        if (input) inputs.push(input);
-      }
+    // Readiness per DEX family (each its own universe, with hysteresis per family); `ready` stays Meteora's.
+    const readyByVenue: Record<string, boolean> = {};
+    for (const family of LP_VENUES) {
+      const key = `${tf}:${family}`;
+      const coverage = this.universeCoverage(tf, now, family);
+      const r = coverage >= LIVE_TIMING.universeReadyShare || ((this.lpServing.get(key) ?? false) && coverage >= LIVE_TIMING.universeHoldShare);
+      this.lpServing.set(key, r);
+      readyByVenue[family] = r;
     }
+    const coverage = this.universeCoverage(tf, now, LP_UNIVERSE_FAMILY);
+    const ready = readyByVenue[LP_UNIVERSE_FAMILY] ?? false;
+    // Inputs per family: a family's pools enter only once its own universe is ready (never a partial ranking).
+    const inputsByFamily = new Map<string, LpInput[]>();
+    const liquidity: Record<string, number> = {};
+    for (const p of this.pools.values()) {
+      if (p.missing || now - p.at > LIVE_MAX_AGE_MS) continue;
+      const family = dexFamily(p.dexId);
+      if (!(LP_VENUES as readonly string[]).includes(family) || !readyByVenue[family]) continue;
+      // Same rule as the pool list: dust with no volume is not displayed, so not ranked.
+      if ((p.liquidityUsd ?? 0) < 100 && !((p.volume['24h'] ?? 0) > 0) && !((p.volume[tf] ?? 0) > 0)) continue;
+      // Current TVL per asset (the liquidity sort key): the same ≤ 60 s pool state the rows show — Meteora pools, as before.
+      if (p.liquidityUsd !== null && family === LP_UNIVERSE_FAMILY) {
+        const mint = QUOTES.has(p.baseMint) ? p.quoteMint : p.baseMint;
+        liquidity[mint] = (liquidity[mint] ?? 0) + p.liquidityUsd;
+      }
+      const input = lpInputFor(this.withWindows(p, now), tf);
+      if (input) inputsByFamily.set(family, [...(inputsByFamily.get(family) ?? []), input]);
+    }
+    const inputs = inputsByFamily.get(LP_UNIVERSE_FAMILY) ?? [];
     // Highest selected-timeframe pool volume per asset and quote (the SOL / USDC pool-volume sort keys): the same live
     // (≤ 60 s) figure the pool rows display, over the same displayable Meteora pools; independent of LP readiness.
     const poolVolume: Record<string, Partial<Record<QuoteKind, number>>> = {};
@@ -796,22 +822,30 @@ export class LiveMarketCore {
         if (r[quote] === undefined || ratio > r[quote]) r[quote] = ratio;
       }
     }
-    const scores = scoreUniverse(inputs);
+    // One percentile universe per DEX family: Meteora exactly as before; Raydium and Orca each among their own pools.
+    const scores = new Map<string, LpScore>();
+    const allInputs: LpInput[] = [];
+    for (const [family, list] of inputsByFamily) {
+      for (const [address, s] of scoreUniverse(list, family)) scores.set(address, s);
+      allInputs.push(...list);
+    }
     const best = Object.fromEntries(bestByAssetQuote(inputs, scores));
+    const bestByVenue = Object.fromEntries(bestByAssetVenueQuote(allInputs, scores));
     const turnover = Object.fromEntries(maxTurnoverByAsset(inputs));
-    const entry: LpUniverse = { at: now, ready, coverage, scores, best, turnover, liquidity, poolVolume, volTvlByQuote };
+    const entry: LpUniverse = { at: now, ready, readyByVenue, coverage, scores, best, bestByVenue, turnover, liquidity, poolVolume, volTvlByQuote };
     this.lpCache.set(tf, entry);
     return entry;
   }
 
-  /** Share of the universe's pools answered (live, or confirmed gone) within 60 s, with the timeframe's window. */
-  private universeCoverage(tf: Timeframe, now: number): number {
+  /** Share of one family's universe pools answered (live, or confirmed gone) within 60 s, with the timeframe's window. */
+  private universeCoverage(tf: Timeframe, now: number, family: string = LP_UNIVERSE_FAMILY): number {
     if (!this.universe) return 0;
     const since = this.universeTfs.get(tf)?.since ?? now;
     let total = 0;
     let ok = 0;
     for (const a of this.universe) {
       for (const r of a.pools) {
+        if (dexFamily(r.dexId) !== family) continue;
         total++;
         const p = this.pools.get(r.address);
         if (!p || now - p.at > LIVE_MAX_AGE_MS) continue;
@@ -844,15 +878,19 @@ export class LiveMarketCore {
   }
 }
 
-/** DEX family whose pools form the LP score universe (Solume is Meteora-focused). */
+/** DEX family behind the headline SOL / USDC LP Scores and the existing score sorts (unchanged: Meteora). */
 export const LP_UNIVERSE_FAMILY = 'meteora';
+/** DEX families kept live for scoring, each ranked within its own universe. */
+export const LP_UNIVERSE_FAMILIES: readonly string[] = LP_VENUES;
 
 interface LpUniverse {
   at: number;
   ready: boolean;
+  readyByVenue: Record<string, boolean>;
   coverage: number;
   scores: Map<string, LpScore>;
   best: Record<string, Partial<Record<QuoteKind, BestPool>>>;
+  bestByVenue: Record<string, Record<string, Partial<Record<QuoteKind, BestPool>>>>;
   turnover: Record<string, number>;
   liquidity: Record<string, number>;
   poolVolume: Record<string, Partial<Record<QuoteKind, number>>>;
@@ -869,10 +907,10 @@ const numOr = (v: unknown): number | null => (typeof v === 'number' && Number.is
 /**
  * LP Opportunity Score inputs for one live pool and timeframe, using the best
  * available LP fee figure:
- *   1. Raydium / Orca 5m·1h·6h measured on-chain (complete, verified window): total
- *      swap fees × the pool's LP share (Raydium: 1 − (protocol + fund) / 1e6 of the
- *      trade fee; Orca: 1 − protocolFeeRate / 10 000). A tracked window that is
- *      not complete gives no fee — never an estimate.
+ *   1. Raydium / Orca 5m·1h·6h measured on-chain (complete, verified window): Raydium
+ *      trade fees × the pool's LP share (1 − (protocol + fund) / 1e6; a CPMM creator fee
+ *      is a separate bucket and never counted); Orca the exact lp_fee each Traded event
+ *      emits. A tracked window that is not complete gives no fee — never an estimate.
  *   2. Native DEX figure: Meteora `fees` are already LP-only (protocol fees are
  *      reported separately) — rolling 1h / 24h, and 5m / 6h collected in its history
  *      buckets; Raydium `day.volumeFee` / Orca `stats.fees` are totals × LP share.
@@ -896,7 +934,12 @@ export function lpInputFor(p: LivePool, tf: Timeframe): LpInput | null {
     const share = numOr(info.lpFeeShare);
     const status = p.windowStatus?.[tf];
     if (status !== undefined) {
-      if (status === 'complete' && fee && share !== null) lpFees = { usd: fee.usd * share, source: 'onchain', estimated: fee.estimated };
+      // A window whose fee has an estimated component (truncated-log fallback at the pool's realised rate) is exact only
+      // for a fixed-fee pool; a dynamic / adaptive fee may have varied, so such a window is not scoreable.
+      // Orca windows carry the exact lp_fee emitted per swap (already LP-attributable); Raydium windows carry the
+      // trade fee, of which LPs keep the pool's LP share (protocol and fund excluded; the CPMM creator fee never enters).
+      const exact = p.windowLpAttributed === true;
+      if (status === 'complete' && fee && (exact || share !== null) && (!fee.estimated || info.feeModel === 'fixed')) lpFees = { usd: exact ? fee.usd : fee.usd * share!, source: 'onchain', estimated: fee.estimated };
     } else if (fee && !fee.estimated) lpFees = share !== null ? { usd: fee.usd * share, source: 'native', estimated: false } : null;
     else lpFees = estimate(share);
   } else if (family === 'meteora') {

@@ -1,0 +1,79 @@
+import type { VolumeSplitView } from '../../shared/api-types';
+import { TIMEFRAME_LABEL_SHORT, type Timeframe } from '../../shared/domain';
+import { volumeAttribution } from '../../shared/venues';
+import { formatUsdCompact } from '../lib/format';
+import { Tip } from './Underlying';
+
+/** What the DEX shares cover: tracked venues only, never all of Solana. */
+export const TRACKED_COVERAGE_TEXT = 'DEX share represents Solume-tracked venues (Meteora, Raydium and Orca) only. Trading may also occur on other Solana venues.';
+
+/** A Raydium / Orca pool outside the live observation set (same wording as the pool rows). */
+const NOT_MONITORED_TIP = "This pool is outside Solume's current live observation set. Protocol-level 24H data may still be available.";
+
+export const TOKEN_VOLUME_TEXT =
+  'TOKEN VOLUME is asset-level trading activity from Solume’s token-market source (Jupiter), across every venue it indexes. DEX / POOL VOLUME is activity observed in specific Solume-tracked pools on Meteora, Raydium and Orca. The two are not expected to sum exactly: coverage and measurement differ, so Solume shows tracked DEX volume and token volume side by side rather than inventing a residual.';
+
+/**
+ * Why no "Other / unattributed" residual is shown: Solume has not established that the token-level
+ * figure covers the tracked pools with the same window construction and venue set, so a residual
+ * percentage would be manufactured. Set to true only once that comparability is proven.
+ */
+export const TOKEN_SOURCE_COMPATIBLE = false;
+
+/**
+ * Compact per-asset DEX volume attribution for the selected timeframe: each tracked venue's live pool
+ * volume and its share of the tracked total. The headline TOKEN VOLUME is a different measurement and
+ * is never used as the denominator.
+ */
+export function DexVolume({ split, tokenVolume, timeframe, tokenLive }: { split: VolumeSplitView | null; tokenVolume: number | null; timeframe: Timeframe; tokenLive: boolean }) {
+  const tf = TIMEFRAME_LABEL_SHORT[timeframe];
+  // Meteora 5M is the last complete five-minute bucket, not a rolling window: never comparable with a rolling token figure.
+  const attribution = volumeAttribution({ split, tokenVolume: tokenLive ? tokenVolume : null, timeframe, tokenTimeframe: timeframe, poolWindowsRolling: timeframe !== '5m', tokenSourceCompatible: TOKEN_SOURCE_COMPATIBLE });
+  const label = (
+    <span className="dexvol-label">
+      DEX volume · {tf}
+      <Tip text={`${TRACKED_COVERAGE_TEXT} ${TOKEN_VOLUME_TEXT} The percentages are shares of the tracked DEX total for the ${tf} window, not of all on-chain activity.`} ariaLabel="About DEX volume" />
+    </span>
+  );
+  if (attribution.status !== 'ok') {
+    const why = attribution.status === 'none' ? 'No tracked pool volume in this window' : (attribution.reason ?? 'Unavailable');
+    const whyTip = why.includes('not currently monitored') ? `${why}. ${NOT_MONITORED_TIP}` : why;
+    return (
+      <div className="dexvol is-empty" role="note">
+        {label}
+        <span className="muted dexvol-why" title={whyTip}>
+          — {why}
+        </span>
+      </div>
+    );
+  }
+  return (
+    <div className="dexvol" role="note">
+      {label}
+      {attribution.rows.map((r) => (
+        <span key={r.family} className={`dexvol-row dex-${r.family}`} title={`${r.name}: ${formatUsdCompact(r.volume)} of ${formatUsdCompact(attribution.trackedTotal)} tracked ${tf} pool volume`}>
+          <span className="dexvol-name">{r.name}</span>
+          <span className="num">{formatUsdCompact(r.volume)}</span>
+          <span className="num dexvol-share">{Math.round(r.share * 100)}%</span>
+        </span>
+      ))}
+      {attribution.residual ? (
+        <span className="dexvol-row dex-other" title="Token volume beyond the tracked pools (only shown when the two figures are comparable)">
+          <span className="dexvol-name">Other / unattributed</span>
+          <span className="num">{formatUsdCompact(attribution.residual.volume)}</span>
+          <span className="num dexvol-share">{Math.round(attribution.residual.share * 100)}%</span>
+        </span>
+      ) : (
+        <span className="dexvol-row dexvol-total" title={`Σ live ${tf} volume over the asset's tracked Meteora / Raydium / Orca pools. ${TRACKED_COVERAGE_TEXT} ${TOKEN_VOLUME_TEXT}`}>
+          <span className="dexvol-name">Tracked DEX volume</span>
+          <span className="num">{formatUsdCompact(attribution.trackedTotal)}</span>
+        </span>
+      )}
+      {attribution.unmeasured.length > 0 ? (
+        <span className="muted dexvol-why" title={`Eligible pools on ${attribution.unmeasured.join(', ')} exist but Solume has no free live source for them: not counted, not estimated`}>
+          + {attribution.unmeasured.join(', ')} unmeasured
+        </span>
+      ) : null}
+    </div>
+  );
+}

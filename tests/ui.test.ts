@@ -27,6 +27,7 @@ const lp = (score: number, over: Partial<LpScore> = {}): LpScore => ({
   universe: 120,
   thin: false,
   window: null,
+  family: 'meteora',
   ...over,
 });
 
@@ -50,7 +51,11 @@ const pool = (address: string, pair: string, over: Partial<PoolView> = {}): Pool
     warming: [],
     unverified: [],
     feeModel: { kind: 'dynamic', ratePct: 0.1 },
+    lpFeeShare: null,
+    windowSource: { '5m': 'meteora', '1h': 'meteora', '6h': 'meteora', '24h': 'meteora' },
     lp: lp(97),
+    lpReason: null,
+    warmingObservedMs: {},
     windows: { '5m': { start: 1_792_674_000, end: 1_792_674_300, buckets: 1, partial: false }, '6h': { start: 1_792_652_700, end: 1_792_674_467, buckets: 72, partial: true } },
     priceUsd: 205,
     liquidityUsd: 50_000,
@@ -68,6 +73,7 @@ const pool = (address: string, pair: string, over: Partial<PoolView> = {}): Pool
 
 const best = (address: string, pair: string, score: number, estimated = false): BestLpView => ({
   address,
+  family: 'meteora',
   dexName: 'Meteora',
   pair,
   info: 'DLMM · Bin 5 · 0.02%',
@@ -107,6 +113,8 @@ const asset = (overrides: Partial<AssetListItem> = {}): AssetListItem => ({
   solVolTvl: 0.23,
   usdcVolTvl: 2.2,
   meteora: { usdc: pool('P-USDC', 'TTWO / USDC'), sol: pool('P-SOL', 'TTWO / SOL', { quoteKind: 'SOL', lp: lp(60) }), otherCount: 4 },
+  venues: [],
+  lpVenues: [],
   links: [
     { label: 'Solscan', url: 'https://solscan.io/token/TTWofwAge91oFhZs7kpQdyrVRkmevgM88xijGvQFbKo' },
     { label: 'Solana Explorer', url: 'https://explorer.solana.com/address/TTWofwAge91oFhZs7kpQdyrVRkmevgM88xijGvQFbKo' },
@@ -214,11 +222,11 @@ describe('Markets UI (cards)', () => {
     const m5 = card('5m', asset({ bestLpSol: null, meteora: { usdc: pool('P-USDC', 'TTWO / USDC', { lp: lp(97, { window: { start: 1_792_674_000, end: 1_792_674_300, buckets: 1, partial: false } }) }), sol: null, otherCount: 0 } }));
     expect(m5).toContain('5M LP fees collected on Meteora in the last complete 5-minute interval 13:00–13:05 UTC (ended ');
     expect(m5).toContain('Meteora reports whole 5-minute buckets, so this is not a rolling window ending now');
-    expect(m5).toContain('Pool volume in the last complete 5-minute interval');
+    expect(m5).toContain('Meteora: the last complete 5-minute interval');
     // The pool row's LP Score tooltip inherits the window semantics of its inputs.
     expect(m5).toContain('Window: the last complete 5-minute interval 13:00–13:05 UTC (ended before the fetch; not a rolling 5 minutes ending now)');
     // The card's score box names the interval at 5M…
-    const m5best = card('5m', asset({ bestLpSol: null, bestLpUsdc: { address: 'P-USDC', dexName: 'Meteora', pair: 'TTWO / USDC', info: null, lp: lp(97, { window: { start: 1_792_674_000, end: 1_792_674_300, buckets: 1, partial: false } }) } }));
+    const m5best = card('5m', asset({ bestLpSol: null, bestLpUsdc: { address: 'P-USDC', family: 'meteora', dexName: 'Meteora', pair: 'TTWO / USDC', info: null, lp: lp(97, { window: { start: 1_792_674_000, end: 1_792_674_300, buckets: 1, partial: false } }) } }));
     expect((m5best.match(/class="lp-head-win"/g) ?? []).length).toBe(1);
     expect(m5best).toContain('>13:00–13:05 UTC<');
     // …and a rolling window (6H / 1H / 24H) says so instead.
@@ -250,7 +258,7 @@ describe('Markets UI (cards)', () => {
     expect(html.match(/rel="noopener noreferrer"/g)!.length).toBeGreaterThanOrEqual(11);
     for (const src of Object.values(SERVICE_ICONS)) expect(src).toMatch(/^\/icons\//); // never hot-linked
     // A service without a logo keeps a text link.
-    expect(renderToStaticMarkup(createElement(Links, { links: [{ label: 'Raydium', url: 'https://raydium.io/x', native: true }] }))).toContain('>Raydium</a>');
+    expect(renderToStaticMarkup(createElement(Links, { links: [{ label: 'Birdeye', url: 'https://birdeye.so/x', native: true }] }))).toContain('>Birdeye</a>');
   });
 
   it('8. change colour follows the DISPLAYED value: green up, red down, amber for anything that reads 0.00%', () => {
@@ -404,9 +412,9 @@ describe('About page and site chrome', () => {
   it('semantic headings: one h1, then one h2 per section in reading order', () => {
     expect((about.match(/<h1/g) ?? []).length).toBe(1);
     const h2s = [...about.matchAll(/<h2 id="about-[a-z]+">([^<]+)<\/h2>/g)].map((m) => m[1]);
-    expect(h2s).toEqual(['What is Solume?', 'How to use Solume', 'LP Score', 'Timeframes', 'Token volume vs pool volume', 'Liquidity (TVL)', 'Verification', 'Transfer fees', 'Live data', 'Underlying market intelligence', 'What happens when stock markets are closed?', 'Disclaimer']);
+    expect(h2s).toEqual(['What is Solume?', 'How to use Solume', 'LP Score', 'Timeframes', 'Token volume vs pool volume', 'Tracked DEX pools', 'Liquidity (TVL)', 'Verification', 'Transfer fees', 'Live data', 'Underlying market intelligence', 'What happens when stock markets are closed?', 'Disclaimer']);
     expect(about).not.toContain('<h3');
-    expect((about.match(/<section class="about-section" aria-labelledby="about-/g) ?? []).length).toBe(12);
+    expect((about.match(/<section class="about-section" aria-labelledby="about-/g) ?? []).length).toBe(13);
     expect((about.match(/<ol class="about-steps">/g) ?? []).length).toBe(1);
     expect((about.match(/<li>/g) ?? []).length).toBe(5); // the five "how to use" steps
   });
@@ -431,8 +439,8 @@ describe('About page and site chrome', () => {
 
   it('token volume vs pool volume, current TVL on every timeframe, the two public verification states, transfer fees, live data and the disclaimer', () => {
     expect(text).toContain('It is not Meteora volume');
-    expect(text).toContain('trading activity for that specific Meteora pool');
-    expect(text).toContain('current total value locked in that Meteora pool');
+    expect(text).toContain('trading activity for that specific pool over the selected timeframe');
+    expect(text).toContain('current total value locked in that pool');
     expect(text).toContain('means the same thing on 5M, 1H, 6H and 24H');
     expect(text).toContain('Verified The exact Solana mint has been confirmed by the issuer or another first-party source');
     expect(text).toContain('Verified independently The exact mint has sufficient corroborating evidence from trusted independent sources');

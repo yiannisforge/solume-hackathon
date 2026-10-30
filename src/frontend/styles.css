@@ -860,6 +860,7 @@ main {
 /* Chips: tiny uppercase text with a hairline, never filled; one shape for every tag. */
 .badge,
 .best-tag,
+.dex-tag,
 .flag,
 .role {
   display: inline-flex;
@@ -900,6 +901,87 @@ main {
 .role {
   color: var(--text-2);
   border-color: var(--line-3);
+}
+/* Venue tag on every pool row: "RAYDIUM · CLMM" with a small venue-coloured dot (no DEX branding, no fills). */
+.dex-tag {
+  flex: none;
+  color: var(--text-2);
+  border-color: var(--line-3);
+  cursor: help;
+}
+.dex-tag::before {
+  content: '';
+  width: 5px;
+  height: 5px;
+  border-radius: 50%;
+  background: var(--muted);
+}
+.dex-meteora.dex-tag::before,
+.dexvol-row.dex-meteora .dexvol-name::before {
+  background: #ff8a3d;
+}
+.dex-raydium.dex-tag::before,
+.dexvol-row.dex-raydium .dexvol-name::before {
+  background: #5ac4ff;
+}
+.dex-orca.dex-tag::before,
+.dexvol-row.dex-orca .dexvol-name::before {
+  background: #ffd36e;
+}
+
+/* Per-asset DEX volume attribution: one terminal line above the pool rows. */
+.dexvol {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 3px var(--sp-6);
+  min-height: 26px;
+  padding: 4px var(--sp-4) 3px;
+  border-bottom: 1px solid var(--line);
+  font-size: var(--fs-xs);
+}
+.dexvol-label {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  font-family: var(--sans);
+  font-size: 10.5px;
+  font-weight: 600;
+  letter-spacing: 0.07em;
+  text-transform: uppercase;
+  color: var(--muted);
+}
+.dexvol-row {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  white-space: nowrap;
+  cursor: help;
+}
+.dexvol-name {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  color: var(--text-2);
+}
+.dexvol-row.dex-meteora .dexvol-name::before,
+.dexvol-row.dex-raydium .dexvol-name::before,
+.dexvol-row.dex-orca .dexvol-name::before {
+  content: '';
+  width: 5px;
+  height: 5px;
+  border-radius: 50%;
+}
+.dexvol-share {
+  color: var(--muted);
+}
+.dexvol-total .dexvol-name {
+  color: var(--muted);
+}
+.dexvol-why {
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
 }
 .flag {
   border-style: dashed;
@@ -1234,6 +1316,73 @@ main {
   color: var(--muted);
   white-space: nowrap;
   cursor: help;
+}
+
+/* Per-venue scores: one terminal line per DEX ("RAYDIUM  SOL 67 · USDC 91"), each within its own venue. */
+.lp-venues {
+  display: grid;
+  align-content: start;
+  gap: 3px;
+  min-width: 164px;
+  padding: 7px 10px 8px;
+  border: 1px solid var(--line);
+  border-radius: var(--r-md);
+  cursor: help;
+}
+.lp-venue {
+  display: grid;
+  grid-template-columns: 62px auto auto auto;
+  align-items: baseline;
+  gap: 0 6px;
+  font-size: var(--fs-xs);
+  line-height: 16px;
+  white-space: nowrap;
+}
+.lp-venue-name {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  font-family: var(--sans);
+  font-size: 10px;
+  font-weight: 600;
+  letter-spacing: 0.07em;
+  color: var(--muted);
+}
+.lp-venue-name::before {
+  content: '';
+  width: 5px;
+  height: 5px;
+  border-radius: 50%;
+  background: var(--muted);
+}
+.lp-venue.dex-meteora .lp-venue-name::before {
+  background: #ff8a3d;
+}
+.lp-venue.dex-raydium .lp-venue-name::before {
+  background: #5ac4ff;
+}
+.lp-venue.dex-orca .lp-venue-name::before {
+  background: #ffd36e;
+}
+.lp-venue-q {
+  display: inline-flex;
+  align-items: baseline;
+  gap: 4px;
+}
+.lp-venue-k {
+  font-size: 10px;
+  letter-spacing: 0.05em;
+  color: var(--faint);
+}
+.lp-venue-q .lp-score {
+  font-size: var(--fs-md);
+  font-weight: 600;
+}
+.lp-venue-sep {
+  color: var(--faint);
+}
+.lp-venue-none {
+  font-family: var(--mono);
 }
 
 /* Details: one wrapping line of LABEL value pairs under the identity, plus the evidence disclosure. */
@@ -2163,6 +2312,15 @@ main {
 }
 /* Narrow desktops and tablets: the underlying section takes its own row under the market strip and trend. */
 @media (max-width: 1100px) {
+  /* Tiles side by side, the per-venue score block under them: a grid, so the head's score column is only as wide as the two tiles. */
+  .card-lp {
+    display: grid;
+    grid-template-columns: repeat(2, minmax(140px, 1fr));
+  }
+  .lp-venues {
+    grid-column: 1 / -1;
+    min-width: 0;
+  }
   .card-head {
     grid-template-columns: minmax(0, 1fr) 150px auto;
     grid-template-areas:
@@ -2386,6 +2544,9 @@ main {
   }
   .lp-head-src {
     max-width: none;
+  }
+  .lp-venues {
+    flex: 1 1 100%;
   }
   .card-under {
     display: grid;

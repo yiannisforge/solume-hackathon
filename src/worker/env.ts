@@ -18,7 +18,7 @@ export interface Env {
   SOLANA_WS_URL?: string;
   /** On-chain 5m/1h/6h layer for Raydium/Orca: off | shadow (collect + diagnostics only) | on (authoritative). */
   ONCHAIN_WINDOWS?: string;
-  /** meteora | all — which DEXes the live service, the pools endpoint and the scheduled discovery / refresh cover. */
+  /** meteora | tracked | all — which DEXes the live service, the pools endpoint and the scheduled discovery / refresh cover. */
   LIVE_DEX_SCOPE?: string;
   /**
    * Support ("buy me a coffee") — intentionally PUBLIC values, returned by GET /api/support:

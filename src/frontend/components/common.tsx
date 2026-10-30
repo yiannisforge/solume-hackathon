@@ -70,6 +70,8 @@ export function Badge({ children, tone = 'accent', title }: { children: ReactNod
 /** Self-hosted service logos (public/icons): never hot-linked. A service without one falls back to its text label. */
 export const SERVICE_ICONS: Readonly<Record<string, string>> = {
   Meteora: '/icons/meteora.svg',
+  Raydium: '/icons/raydium.png',
+  Orca: '/icons/orca.png',
   GMGN: '/icons/gmgn.svg',
   'DEX Screener': '/icons/dexscreener.png',
   Solscan: '/icons/solscan.png',
@@ -78,7 +80,7 @@ export const SERVICE_ICONS: Readonly<Record<string, string>> = {
 
 /** What the link opens, for the tooltip / accessible name: "Token on Solscan", "Pool on DEX Screener". */
 export function serviceLinkTitle(l: ExternalLink, subject: 'token' | 'pool'): string {
-  if (l.native) return `Open this pool on ${l.label}`;
+  if (l.native) return l.label === 'Raydium' || l.label === 'Orca' ? `Open on ${l.label}` : `Open this pool on ${l.label}`;
   if (l.label === 'GMGN') return 'Token chart on GMGN';
   if (l.label === 'Solscan') return subject === 'pool' ? 'Pool account on Solscan' : 'Token on Solscan';
   if (l.label === 'Solana Explorer') return 'Token on Solana Explorer';

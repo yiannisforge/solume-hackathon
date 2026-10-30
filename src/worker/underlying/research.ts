@@ -55,6 +55,21 @@ export interface ResearchRow {
   tokenVol24h: number | null;
   transferFeeBps: number | null;
   unavailable: string | null;
+  /** Venue of best_sol_pool / best_usdc_pool (the headline Meteora score pool, or the highest-volume Meteora pool). */
+  bestSolDex: string | null;
+  bestUsdcDex: string | null;
+  /** Best scoreable pool per venue and quote at capture time (each score relative to that venue's pools only). */
+  venues: ResearchVenueRow[];
+}
+
+export interface ResearchVenueRow {
+  dex: string;
+  quote: 'SOL' | 'USDC';
+  pool: string;
+  lp1h: number | null;
+  tvl: number | null;
+  vol1h: number | null;
+  fees1h: number | null;
 }
 
 const COLUMNS = [
@@ -62,7 +77,7 @@ const COLUMNS = [
   'ref_price', 'ref_at', 'ref_kind', 'ref_feed', 'session', 'token_price', 'token_at', 'divergence_pct',
   'best_sol_pool', 'best_usdc_pool', 'sol_tvl', 'usdc_tvl', 'sol_vol_1h', 'usdc_vol_1h', 'sol_vol_24h', 'usdc_vol_24h',
   'sol_fees_1h', 'usdc_fees_1h', 'sol_lp_1h', 'usdc_lp_1h', 'sol_vol_tvl_1h', 'usdc_vol_tvl_1h',
-  'token_vol_1h', 'token_vol_24h', 'transfer_fee_bps', 'unavailable',
+  'token_vol_1h', 'token_vol_24h', 'transfer_fee_bps', 'unavailable', 'best_sol_dex', 'best_usdc_dex',
 ] as const;
 
 export function researchInsert(db: D1Database, r: ResearchRow): D1PreparedStatement {
@@ -71,16 +86,24 @@ export function researchInsert(db: D1Database, r: ResearchRow): D1PreparedStatem
     r.refPrice, r.refAt, r.refKind, r.refFeed, r.session, r.tokenPrice, r.tokenAt, r.divergencePct,
     r.bestSolPool, r.bestUsdcPool, r.solTvl, r.usdcTvl, r.solVol1h, r.usdcVol1h, r.solVol24h, r.usdcVol24h,
     r.solFees1h, r.usdcFees1h, r.solLp1h, r.usdcLp1h, r.solVolTvl1h, r.usdcVolTvl1h,
-    r.tokenVol1h, r.tokenVol24h, r.transferFeeBps, r.unavailable,
+    r.tokenVol1h, r.tokenVol24h, r.transferFeeBps, r.unavailable, r.bestSolDex, r.bestUsdcDex,
   ];
   return db.prepare(`INSERT OR IGNORE INTO underlying_snapshots (${COLUMNS.join(', ')}) VALUES (${COLUMNS.map((_, i) => `?${i + 1}`).join(', ')})`).bind(...values);
 }
 
-/** Store rows (idempotent per mint / bucket). Returns how many statements ran. */
+/** One row per (mint, bucket, venue, quote): the venue's best scoreable pool and its 1H figures. */
+export function venueInsert(db: D1Database, r: ResearchRow, v: ResearchVenueRow): D1PreparedStatement {
+  return db
+    .prepare(`INSERT OR IGNORE INTO lp_venue_snapshots (bucket_at, mint, dex, quote, pool, lp_1h, tvl, vol_1h, fees_1h) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9)`)
+    .bind(r.bucketAt, r.mint, v.dex, v.quote, v.pool, v.lp1h, v.tvl, v.vol1h, v.fees1h);
+}
+
+/** Store rows (idempotent per mint / bucket, and per venue / quote). Returns how many statements ran. */
 export async function storeResearch(db: D1Database, rows: readonly ResearchRow[]): Promise<number> {
   if (rows.length === 0) return 0;
-  await runBatched(db, rows.map((r) => researchInsert(db, r)), 80);
-  return rows.length;
+  const stmts = rows.flatMap((r) => [researchInsert(db, r), ...r.venues.map((v) => venueInsert(db, r, v))]);
+  await runBatched(db, stmts, 80);
+  return stmts.length;
 }
 
 /** Bounded retention: delete at most `limit` rows older than `retentionMs`. Returns rows deleted. */
@@ -90,7 +113,8 @@ export async function pruneResearch(db: D1Database, now: number, retentionMs: nu
     .prepare(`DELETE FROM underlying_snapshots WHERE (mint, bucket_at) IN (SELECT mint, bucket_at FROM underlying_snapshots WHERE bucket_at < ?1 ORDER BY bucket_at LIMIT ?2)`)
     .bind(cutoff, limit)
     .run();
-  return res.meta.changes ?? 0;
+  const venues = await db.prepare(`DELETE FROM lp_venue_snapshots WHERE rowid IN (SELECT rowid FROM lp_venue_snapshots WHERE bucket_at < ?1 ORDER BY bucket_at LIMIT ?2)`).bind(cutoff, limit).run();
+  return (res.meta.changes ?? 0) + (venues.meta.changes ?? 0);
 }
 
 export async function researchStats(db: D1Database): Promise<{ rows: number; oldestBucket: number | null; newestBucket: number | null; mints: number }> {

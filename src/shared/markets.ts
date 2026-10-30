@@ -128,7 +128,7 @@ export function computeVolumeSplit(pools: readonly SplitPoolInput[], tf: Timefra
     return {
       ...base,
       status: 'unavailable',
-      reason: `${names} ${notReported.size === 1 ? 'does' : 'do'} not publish ${TIMEFRAME_LABEL_SHORT[tf]} pool volume`,
+      reason: `${names} ${TIMEFRAME_LABEL_SHORT[tf]} short-window data not currently monitored`,
     };
   }
 

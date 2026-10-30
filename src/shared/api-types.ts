@@ -44,6 +44,8 @@ export interface DexPresence {
 /** Highest LP Opportunity Score among an asset's eligible Meteora pools for the selected timeframe. */
 export interface BestLpView {
   address: string;
+  /** DEX family the score ranks within (meteora | raydium | orca). */
+  family: string;
   dexName: string;
   /** "TTWO / USDC". */
   pair: string | null;
@@ -98,6 +100,13 @@ export interface AssetListItem {
   usdcVolTvl: number | null;
   /** The asset's main Meteora pools for the selected timeframe (by volume), and how many others it has; null = not requested (beyond the page). */
   meteora: { usdc: PoolView | null; sol: PoolView | null; otherCount: number } | null;
+  /** Per tracked venue (Meteora, Raydium, Orca) in scope: the top USDC and SOL pool by selected-timeframe volume; empty = not requested. */
+  venues: VenueView[];
+  /**
+   * Best LP Score per venue and quote (each venue ranked within its own DEX only; never a cross-DEX winner).
+   * Meteora's entries equal bestLpSol / bestLpUsdc. Empty while nothing is scoreable or outside scope.
+   */
+  lpVenues: LpVenueView[];
   /** Token links (explorers, GMGN). */
   links: ExternalLink[];
   isNew: boolean;
@@ -119,6 +128,29 @@ export interface AssetListResponse {
   liveCount: number;
   /** LP scores are ranked (false while the scoring universe is warming up: every score is —). */
   lpReady: boolean;
+  /** Per DEX family: its scoring universe is ranked (Meteora's entry equals lpReady). */
+  lpReadyByVenue: Record<string, boolean>;
+}
+
+/** An asset's best scoreable SOL and USDC pool on one DEX (scores are relative to that DEX's pools only). */
+export interface LpVenueView {
+  family: string;
+  name: string;
+  /** That venue's scoring universe is live enough to rank (false = warming up: scores withheld). */
+  ready: boolean;
+  sol: BestLpView | null;
+  usdc: BestLpView | null;
+}
+
+/** One tracked venue's main pools for the selected timeframe. */
+export interface VenueView {
+  family: string;
+  name: string;
+  usdc: PoolView | null;
+  sol: PoolView | null;
+  otherCount: number;
+  /** Σ live selected-timeframe volume over the venue's eligible pools (null = none live). */
+  volume: number | null;
 }
 
 export interface PoolEnrichmentView {
@@ -152,7 +184,18 @@ export interface PoolView {
   /** When the current values were fetched (≤ 60 s); null = not live (values are null). */
   liveAt: number | null;
   volumes: TimeframeValues<number | null>;
+  /** LP-attributable fees per timeframe (Raydium / Orca totals scaled by the LP share; null when that share is unknown). */
   fees: TimeframeValues<FeeValue | null>;
+  /** Share of the swap fee kept by LPs for this pool (Meteora: fees are already LP-only, null). */
+  lpFeeShare: number | null;
+  /** Timeframes whose fees are the exact LP-attributable amount emitted per swap (Orca lp_fee), not a share of a total. */
+  lpFeeExact?: Timeframe[];
+  /**
+   * Where each timeframe's volume comes from: meteora = Meteora's Data API (1H / 24H rolling, 5M / 6H from its
+   * five-minute history); onchain = the pool's swap events (rolling, ending on a 10-second boundary behind the fetch);
+   * api = the DEX's own rolling 24 h figure at the last refresh. null = no value.
+   */
+  windowSource: TimeframeValues<'meteora' | 'onchain' | 'api' | null>;
   /** Timeframes whose volume and fees are measured on-chain from the pool's swap events (Raydium, Orca 5m/1h/6h). */
   onchain: Timeframe[];
   /** On-chain timeframes whose window is not yet fully observed (shown as warming up, never extrapolated). */
@@ -160,8 +203,12 @@ export interface PoolView {
   /** On-chain timeframes observed in full but not currently verified against the chain (shown as —). */
   unverified: Timeframe[];
   feeModel: FeeModel | null;
-  /** LP Opportunity Score for the selected timeframe (relative to every scoreable Meteora pool); null = not scoreable now. */
+  /** LP Opportunity Score for the selected timeframe, relative to the scoreable pools of this pool's own DEX; null = not scoreable now. */
   lp: LpScore | null;
+  /** Why there is no score right now (null when `lp` is set). */
+  lpReason: string | null;
+  /** On-chain timeframes still warming up: milliseconds of the window observed so far ("warming up · 38m / 1h"). */
+  warmingObservedMs: Partial<Record<Timeframe, number>>;
   /**
    * Exact interval (unix seconds) behind a window built from Meteora's 5-minute history buckets.
    * 5m: the last COMPLETE bucket [start, end) — it ended 0–5 min before the fetch (partial = false).
@@ -218,9 +265,13 @@ export interface AssetPoolsResponse {
   pools: PoolView[];
   /** Meteora selection by selected-timeframe volume (addresses into `pools`). */
   meteora: { usdc: string | null; sol: string | null; others: string[] };
+  /** Per tracked venue: top USDC / SOL pool and the rest (addresses into `pools`), venues by live volume. */
+  venues: { family: string; name: string; usdc: string | null; sol: string | null; others: string[]; volume: number | null }[];
   split: VolumeSplitView;
   /** LP scores are ranked (false while the scoring universe is warming up). */
   lpReady: boolean;
+  /** Per DEX family: its scoring universe is ranked. */
+  lpReadyByVenue: Record<string, boolean>;
 }
 
 export interface CandidateView {

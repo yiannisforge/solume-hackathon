@@ -255,7 +255,7 @@ describe('background tick and live API', () => {
     expect(p24.pools.map((p) => p.volumes['24h'])).toEqual([2_000_000, 3_100_000]);
     const p1h = await api<AssetPoolsResponse>(`/api/assets/${TTWO}/pools?timeframe=1h`);
     expect(p1h.pools.find((p) => p.dexId === 'raydium-clmm')!.volumes['1h']).toBeNull(); // Raydium publishes 24h only
-    expect(p1h.split).toMatchObject({ status: 'unavailable', reason: 'Raydium does not publish 1H pool volume' });
+    expect(p1h.split).toMatchObject({ status: 'unavailable', reason: 'Raydium 1H short-window data not currently monitored' });
   });
 
   it('API filters: issuer, type, dex, status, search, markets (req 12)', async () => {

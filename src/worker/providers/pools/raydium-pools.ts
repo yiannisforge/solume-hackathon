@@ -33,8 +33,13 @@ const PROGRAMS: Record<string, { id: string; name: string; poolType: string }> =
 };
 const RAYDIUM_DEX_IDS = new Set(Object.values(PROGRAMS).map((p) => p.id));
 
-function lpFeeShare(protocol: number | null | undefined, fund: number | null | undefined, creatorFees: boolean): number | null {
-  if (creatorFees || typeof protocol !== 'number' || typeof fund !== 'number') return null;
+/**
+ * Share of the trade fee kept by LPs: protocol and fund fees are fractions (per 1e6) of the trade fee. A
+ * CPMM creator fee (LaunchLab-migrated pools) is a separate bucket on top of the trade fee — it neither
+ * reaches LPs nor changes how the trade fee itself is split, so it does not affect the share.
+ */
+function lpFeeShare(protocol: number | null | undefined, fund: number | null | undefined): number | null {
+  if (typeof protocol !== 'number' || typeof fund !== 'number') return null;
   const share = 1 - (protocol + fund) / 1_000_000;
   return share > 0 && share <= 1 ? share : null;
 }
@@ -68,7 +73,8 @@ export function normalizeRaydiumPool(raw: unknown, capturedAt: number): Normaliz
   // `price` is mintA priced in mintB; only convertible to USD when mintB is USDC.
   const basePriceUsd = p.mintB.address === USDC_MINT ? num(p.price) : null;
   const feeRatePct = num(p.feeRate) !== null ? Number((num(p.feeRate)! * 100).toPrecision(10)) : null;
-  // LaunchLab-migrated CPMM pools can carry creator fees on top of the trade fee.
+  // LaunchLab-migrated CPMM pools charge a creator fee on top of the trade fee, and the API's `feeRate` is the
+  // swapper's total (trade + creator): never usable for a volume × rate LP-fee estimate, so no fixed model there.
   const fixed = p.hasDynamicFee === false && feeRatePct !== null && !p.launchMigratePool;
   const tickSpacing = dex.poolType === 'CLMM' ? num(p.config?.tickSpacing) : null;
   const fees24h = num(p.day?.volumeFee);
@@ -90,7 +96,9 @@ export function normalizeRaydiumPool(raw: unknown, capturedAt: number): Normaliz
       liquidityUsd: num(p.tvl),
       fdvUsd: null,
       transactions: null,
-      fees: !p.launchMigratePool && feeRatePct !== null && fees24h !== null ? { '24h': { usd: fees24h, estimated: false } } : null,
+      // `day.volumeFee` is the trade-fee bucket only (volumeFee / volume = the config trade rate, also on
+      // creator-fee pools — verified against the live API), so it is a valid total-trade-fee figure for every pool.
+      fees: feeRatePct !== null && fees24h !== null ? { '24h': { usd: fees24h, estimated: false } } : null,
     },
     source: RAYDIUM_POOLS_ID,
     enrichment: {
@@ -103,9 +111,8 @@ export function normalizeRaydiumPool(raw: unknown, capturedAt: number): Normaliz
         feeModel: fixed ? 'fixed' : p.hasDynamicFee ? 'dynamic' : null,
         variableFee: p.hasDynamicFee ? 'dynamic' : null,
         tickSpacing,
-        // Share of the trade fee kept by LPs: protocol and fund fees are fractions (per 1e6) of it
-        // (Raydium `spilt_fees`). LaunchLab-migrated CPMM pools also pay a creator fee: no LP share given.
-        lpFeeShare: lpFeeShare(p.config?.protocolFeeRate, p.config?.fundFeeRate, p.launchMigratePool === true),
+        // Share of the trade fee kept by LPs (Raydium `spilt_fees`); independent of any creator fee.
+        lpFeeShare: lpFeeShare(p.config?.protocolFeeRate, p.config?.fundFeeRate),
       },
       metadata: { programId: p.programId, type: p.type ?? null },
     },

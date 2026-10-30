@@ -25,7 +25,10 @@ export function formatTurnover(v: number): string {
   return v >= 1 ? `${v.toFixed(1)}x` : `${v.toPrecision(2)}x`;
 }
 
-const scoreText = (lp: LpScore) => `${lp.estimated ? '≈ ' : ''}${lp.score}`;
+export const scoreText = (lp: LpScore) => `${lp.estimated ? '≈ ' : ''}${lp.score}`;
+
+/** Venue name for the score's percentile universe ("Meteora", "Raydium", "Orca"). */
+export const venueName = (family: string) => (family === 'raydium' ? 'Raydium' : family === 'orca' ? 'Orca' : family === 'meteora' ? 'Meteora' : family);
 
 /** Full explanation: the actual timeframe metrics, the fee source and what the score does (not) mean. */
 const hhmm = (unixS: number) => new Date(unixS * 1000).toISOString().slice(11, 16);
@@ -51,9 +54,9 @@ export function lpTitle(lp: LpScore, timeframe: Timeframe, transferFee?: Transfe
     `${tf} LP fees: ${formatUsdCompact(lp.lpFeesUsd)}`,
     `Current liquidity (TVL): ${formatUsdCompact(lp.liquidityUsd)} — the pool's state at its last refresh, the denominator for every timeframe`,
     `Fee source: ${SOURCE_LABEL[lp.feeSource]}${lp.feeSource === 'estimate' ? ' (live volume × fixed fee rate × LP share)' : ''}`,
-    `Percentiles among ${lp.universe} eligible pools that traded in the last ${tf}: fee yield ${lp.percentiles.feeYield} · turnover ${lp.percentiles.turnover} · volume ${lp.percentiles.volume}`,
+    `Percentiles among ${lp.universe} eligible ${venueName(lp.family)} pools that traded in the last ${tf}: fee yield ${lp.percentiles.feeYield} · turnover ${lp.percentiles.turnover} · volume ${lp.percentiles.volume}`,
     '',
-    `Relative score versus other eligible Solume pools for the selected timeframe (${w(LP_WEIGHTS.feeYield)} fee yield, ${w(LP_WEIGHTS.turnover)} turnover, ${w(LP_WEIGHTS.volume)} volume percentiles). A high score means the pool ranks highly right now — not that it is profitable, nor a probability of profit.`,
+    `LP Score ranks this pool against other scoreable ${venueName(lp.family)} pools for the selected timeframe (${w(LP_WEIGHTS.feeYield)} fee yield, ${w(LP_WEIGHTS.turnover)} turnover, ${w(LP_WEIGHTS.volume)} volume percentiles). A high score means the pool ranks highly right now — not that it is profitable, nor a probability of profit. The same formula is used on every DEX, but each DEX is its own percentile universe: a ${venueName(lp.family)} score is not claimed to be equivalent to the same score on another DEX.`,
     lp.volumeUsd === 0 ? `No ${tf} volume: an idle pool ranks below every active pool (score 0).` : null,
     lp.estimated ? '≈ indicates the selected-timeframe fee value is estimated rather than directly measured.' : null,
     lp.thin ? `Thin liquidity: under ${formatUsdCompact(THIN_LIQUIDITY_USD)} in the pool — little capital can be deployed before the opportunity changes.` : null,
@@ -133,6 +136,7 @@ export function LpScoreCell({
   ready,
   transferFee,
   liquidityUsd,
+  reason,
 }: {
   lp: LpScore | null;
   timeframe: Timeframe;
@@ -140,10 +144,12 @@ export function LpScoreCell({
   transferFee?: TransferFeeView | null;
   /** For the no-score reason. */
   liquidityUsd?: number | null;
+  /** The server's exact reason for no score (takes precedence over the generic one). */
+  reason?: string | null;
 }) {
   if (!lp) {
     return (
-      <span className="muted" title={noScoreReason(timeframe, ready, liquidityUsd)}>
+      <span className="muted" title={reason ?? noScoreReason(timeframe, ready, liquidityUsd)}>
         —
       </span>
     );

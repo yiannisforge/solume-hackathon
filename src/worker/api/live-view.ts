@@ -9,12 +9,15 @@
  * figure. Structural data (pool identity, DEX, type, bin/tick, configured fee,
  * creation time) comes from D1 and is never erased by a missing live value.
  */
-import type { AssetListItem, AssetListResponse, AssetPoolsResponse, BestLpView, PoolEnrichmentView, PoolView, VolumeSplitView } from '../../shared/api-types';
+import type { AssetListItem, AssetListResponse, AssetPoolsResponse, BestLpView, LpVenueView, PoolEnrichmentView, PoolView, VenueView, VolumeSplitView } from '../../shared/api-types';
+import { LP_VENUES, MIN_SCORE_LIQUIDITY_USD, type BestPool } from '../../shared/lp-score';
+import { NOT_MONITORED_REASON } from '../../shared/venues';
 import type { UnderlyingUnavailable, UnderlyingView } from '../../shared/underlying';
 import { mapUnderlying, type UnderlyingMapping } from '../underlying/mapping';
-import { LIVE_MAX_AGE_MS, LP_SORT_ALIASES, TIMEFRAMES, type Timeframe } from '../../shared/domain';
+import { LIVE_MAX_AGE_MS, LP_SORT_ALIASES, TIMEFRAMES, TIMEFRAME_LABEL_SHORT, type Timeframe } from '../../shared/domain';
 import { dexDisplayName, dexFamily, dexFamilyName, displayPair, isEligiblePool } from '../../shared/eligibility';
 import { computeVolumeSplit, selectMeteoraPools, type SplitPoolInput } from '../../shared/markets';
+import { isTrackedFamily, selectVenuePools } from '../../shared/venues';
 import { dexInfoSummary, poolFees, poolLinks, type FeeModel } from '../../shared/pools';
 import type { AppConfig } from '../config';
 import { tokenLinks } from './links';
@@ -66,6 +69,8 @@ interface StoredFeeInfo {
   feeModel?: 'fixed' | 'dynamic' | null;
   variableFee?: 'dynamic' | 'adaptive' | null;
   tickSpacing?: number | null;
+  /** Share of the trade fee kept by LPs (Raydium: 1 − (protocol + fund) / 1e6; Orca: 1 − protocolFeeRate / 10 000). */
+  lpFeeShare?: number | null;
 }
 
 /** Eligible pools per asset (structure from D1). */
@@ -81,8 +86,8 @@ async function eligiblePoolsByAsset(db: D1Database, mints: string[]): Promise<Ma
   return out;
 }
 
-/** Pools in the product's scope: Meteora only, or every DEX (LIVE_DEX_SCOPE=all). */
-const inScope = (dexId: string, scope: AppConfig['liveDexScope']) => scope === 'all' || dexFamily(dexId) === 'meteora';
+/** Pools in the product's scope: Meteora only, the tracked venues (Meteora, Raydium, Orca), or every DEX (LIVE_DEX_SCOPE=all). */
+const inScope = (dexId: string, scope: AppConfig['liveDexScope']) => scope === 'all' || (scope === 'tracked' ? isTrackedFamily(dexFamily(dexId)) : dexFamily(dexId) === 'meteora');
 
 function liveRequestAsset(mint: string, pools: PoolWithStateRow[], scope: AppConfig['liveDexScope']): LiveAssetRequest {
   return {
@@ -98,10 +103,10 @@ function liveRequestAsset(mint: string, pools: PoolWithStateRow[], scope: AppCon
  * native source's report. A field the live answer omits (null) keeps the
  * stored value, so a missing value never erases valid structure.
  */
-function enrichmentFor(r: PoolWithStateRow, live: LivePool | undefined): { view: PoolEnrichmentView | null; model: FeeModel | null } {
+function enrichmentFor(r: PoolWithStateRow, live: LivePool | undefined): { view: PoolEnrichmentView | null; model: FeeModel | null; lpFeeShare: number | null } {
   const le = live?.enrichment ?? null;
   const stored = r.enrichment_status === 'ok';
-  if (!le && !stored) return { view: null, model: null };
+  if (!le && !stored) return { view: null, model: null, lpFeeShare: null };
   const present = (o: Record<string, unknown> | null | undefined) =>
     Object.fromEntries(Object.entries(o ?? {}).filter(([, v]) => v !== null && v !== undefined));
   const poolType = le?.poolType ?? (stored ? r.pool_type : null);
@@ -115,9 +120,11 @@ function enrichmentFor(r: PoolWithStateRow, live: LivePool | undefined): { view:
     feeRatePct,
     variableFee: fee.variableFee ?? (poolType === 'DLMM' ? 'dynamic' : null),
   };
+  const share = typeof fee.lpFeeShare === 'number' && fee.lpFeeShare > 0 && fee.lpFeeShare <= 1 ? fee.lpFeeShare : null;
   return {
     view: { source: le?.source ?? r.enrichment_source ?? 'unknown', ...info, summary: dexInfoSummary(info) },
     model: fee.feeModel ? { kind: fee.feeModel, ratePct: feeRatePct } : null,
+    lpFeeShare: share,
   };
 }
 
@@ -128,12 +135,54 @@ function isDisplayable(r: PoolWithStateRow, live: LivePool | undefined, tf: Time
   return isLiveMarket(rowToPoolWithState(r));
 }
 
-function poolView(r: PoolWithStateRow, mint: string, symbol: string, liveRaw: LivePool | undefined, newPools: Set<string>, now: number, lp: LiveResponse['lp']): PoolView {
+/**
+ * Why a pool has no LP Score right now, in the order a reader can act on: not live, its venue's universe warming,
+ * dust liquidity, then the timeframe's inputs (short on-chain windows: not monitored / warming / audit pending;
+ * fees: LP share unknown, dynamic fee partly estimated, no figure).
+ */
+function lpUnscoreableReason(live: LivePool | undefined, tf: Timeframe, family: string, lpFeeShare: number | null, model: FeeModel | null, ready: boolean, familyName: string): string {
+  const label = TIMEFRAME_LABEL_SHORT[tf];
+  if (!live) return 'Not refreshed within 60 s';
+  if (!ready) return `${familyName} LP Scores are warming up: every eligible ${familyName} pool is being refreshed so scores rank against all of them`;
+  if ((live.liquidityUsd ?? 0) < MIN_SCORE_LIQUIDITY_USD) return `No LP Score: under $${MIN_SCORE_LIQUIDITY_USD} of liquidity (dust, or withdrawn) — fee yield and turnover against it would not be meaningful`;
+  const onchain = family === 'raydium' || family === 'orca';
+  if (onchain && tf !== '24h') {
+    const st = live.windowStatus?.[tf];
+    if (st === undefined) return `No LP Score: ${NOT_MONITORED_REASON}`;
+    if (st === 'warming') return `No LP Score yet: the ${label} on-chain window is still warming up (scored once the whole window has been observed)`;
+    if (st === 'unverified') return `No LP Score right now: the ${label} on-chain window is observed but not verified against the chain (audit pending)`;
+    if (lpFeeShare === null && live.windowLpAttributed !== true) return `No LP Score: this pool's LP share of the swap fee is unknown, so LP fees cannot be attributed`;
+    const fee = live.fees?.[tf];
+    if (fee?.estimated && model?.kind !== 'fixed') return `No LP Score: part of the ${label} swap fees could only be estimated and this pool's fee is dynamic, so the LP fee is not trustworthy`;
+    if (!fee) return `No LP Score: no ${label} LP fee figure for this pool`;
+    if (live.volume[tf] === null) return `No LP Score: no ${label} volume for this pool`;
+  } else if (onchain) {
+    if (lpFeeShare === null) return `No LP Score: this pool's LP share of the swap fee is unknown, so LP fees cannot be attributed`;
+    if (!live.fees?.['24h']) return `No LP Score: the ${familyName} API reported no 24H fee figure for this pool`;
+    if (live.volume['24h'] === null) return `No LP Score: no 24H volume for this pool`;
+  } else {
+    if (live.volume[tf] === null) return `No LP Score: no live ${label} volume for this pool`;
+    if (!live.fees?.[tf]) return `No LP Score: no ${label} LP fee figure (dynamic / adaptive fees are never estimated)`;
+  }
+  return `No LP Score: needs live ${label} volume, ${label} LP fees and current liquidity`;
+}
+
+function poolView(r: PoolWithStateRow, mint: string, symbol: string, liveRaw: LivePool | undefined, newPools: Set<string>, now: number, lp: LiveResponse['lp'], readyByVenue: Record<string, boolean> = {}): PoolView {
   const live = liveRaw && isLive(liveRaw.at, now) && !liveRaw.missing ? liveRaw : undefined;
-  const { view: enrichment, model } = enrichmentFor(r, liveRaw);
+  const { view: enrichment, model, lpFeeShare } = enrichmentFor(r, liveRaw);
   const volumes = Object.fromEntries(TIMEFRAMES.map((t) => [t, live ? live.volume[t] : null])) as Record<Timeframe, number | null>;
   const assetIsLiveBase = live ? live.baseMint === mint : false;
   const family = dexFamily(r.dex_id);
+  // Fees shown are always LP-attributable: Meteora reports LP fees (protocol share separate); Raydium / Orca figures
+  // (API 24 h, on-chain swap events, fixed-rate estimates) are TOTAL swap fees, so they are scaled by the pool's LP
+  // share — and withheld (—) when that share is unknown (e.g. LaunchLab creator fees) rather than overstated.
+  const rawFees = live ? poolFees(live.fees, volumes, model) : { '5m': null, '1h': null, '6h': null, '24h': null };
+  // Orca on-chain windows already carry the exact lp_fee per swap: no share to apply there.
+  const exactLp = (t: Timeframe) => live?.windowLpAttributed === true && live.windowStatus?.[t] !== undefined;
+  const fees = family === 'meteora' ? rawFees : (Object.fromEntries(TIMEFRAMES.map((t) => [t, rawFees[t] && (exactLp(t) || lpFeeShare !== null) ? { usd: exactLp(t) ? rawFees[t]!.usd : rawFees[t]!.usd * lpFeeShare!, estimated: rawFees[t]!.estimated } : null])) as PoolView['fees']);
+  const windowSource = Object.fromEntries(
+    TIMEFRAMES.map((t) => [t, !live || volumes[t] === null ? null : family === 'meteora' ? 'meteora' : live.windowStatus?.[t] !== undefined ? 'onchain' : t === '24h' ? 'api' : null]),
+  ) as PoolView['windowSource'];
   return {
     network: r.network,
     address: r.address,
@@ -148,12 +197,17 @@ function poolView(r: PoolWithStateRow, mint: string, symbol: string, liveRaw: Li
     measured: liveSourceFor(r.dex_id) !== null,
     liveAt: live?.at ?? null,
     volumes,
-    fees: live ? poolFees(live.fees, volumes, model) : { '5m': null, '1h': null, '6h': null, '24h': null },
+    fees,
+    lpFeeShare,
+    lpFeeExact: live ? TIMEFRAMES.filter((t) => exactLp(t)) : [],
+    windowSource,
     onchain: live ? TIMEFRAMES.filter((t) => live.windowStatus?.[t] !== undefined) : [],
     warming: live ? TIMEFRAMES.filter((t) => live.windowStatus?.[t] === 'warming') : [],
     unverified: live ? TIMEFRAMES.filter((t) => live.windowStatus?.[t] === 'unverified') : [],
     feeModel: model,
     lp: live ? (lp[r.address] ?? null) : null,
+    lpReason: live && lp[r.address] ? null : lpUnscoreableReason(live, tfOf(volumes, live), family, lpFeeShare, model, readyByVenue[family] ?? false, dexFamilyName(family)),
+    warmingObservedMs: live?.windowObserved ?? {},
     windows: live?.windows ?? null,
     priceUsd: live ? (assetIsLiveBase ? live.basePriceUsd : live.quotePriceUsd) : null,
     liquidityUsd: live?.liquidityUsd ?? null,
@@ -163,6 +217,10 @@ function poolView(r: PoolWithStateRow, mint: string, symbol: string, liveRaw: Li
     links: poolLinks(r.dex_id, r.address, mint, enrichment?.poolType ?? null),
   };
 }
+
+/** The selected timeframe for the current response (poolView's callers set it; the reason text names it). */
+let currentTf: Timeframe = '1h';
+const tfOf = (_v: unknown, _l: unknown): Timeframe => currentTf;
 
 function splitFor(rows: PoolWithStateRow[], live: Record<string, LivePool>, tf: Timeframe, now: number): VolumeSplitView {
   const inputs: SplitPoolInput[] = [];
@@ -250,6 +308,15 @@ function rankValue(r: AssetWithRanking, live: LiveResponse, q: AssetListQuery): 
       return live.lpReady ? (live.bestLp[r.mint]?.SOL?.score.score ?? null) : null;
     case 'lp_usdc':
       return live.lpReady ? (live.bestLp[r.mint]?.USDC?.score.score ?? null) : null;
+    // Per-venue scores: each ranked within its own DEX (never comparable across venues); null until that venue is ranked.
+    case 'lp_sol_raydium':
+      return live.lpReadyByVenue?.raydium ? (live.bestLpByVenue?.[r.mint]?.raydium?.SOL?.score.score ?? null) : null;
+    case 'lp_usdc_raydium':
+      return live.lpReadyByVenue?.raydium ? (live.bestLpByVenue?.[r.mint]?.raydium?.USDC?.score.score ?? null) : null;
+    case 'lp_sol_orca':
+      return live.lpReadyByVenue?.orca ? (live.bestLpByVenue?.[r.mint]?.orca?.SOL?.score.score ?? null) : null;
+    case 'lp_usdc_orca':
+      return live.lpReadyByVenue?.orca ? (live.bestLpByVenue?.[r.mint]?.orca?.USDC?.score.score ?? null) : null;
     case 'vol_tvl':
       return live.lpReady ? (live.volTvl[r.mint] ?? null) : null;
     // Highest per-pool selected-timeframe Vol/TVL among the asset's live eligible Meteora pools of that quote (each pool's
@@ -281,18 +348,33 @@ function compareRanked(a: number | string | null, b: number | string | null, dir
   return dir === 'asc' ? c : -c;
 }
 
-/** The asset's best-scoring Meteora pool of one quote for the selected timeframe, labelled "TTWO / USDC · Meteora" from its stored row. */
-function bestLpFor(r: AssetWithRanking, live: LiveResponse, rows: PoolWithStateRow[] | undefined, quote: 'SOL' | 'USDC'): BestLpView | null {
-  const best = live.lpReady ? live.bestLp[r.mint]?.[quote] : undefined;
-  if (!best) return null;
+/** A best-pool view labelled "TTWO / USDC · Meteora" from its stored row. */
+function bestLpView(r: AssetWithRanking, live: LiveResponse, rows: PoolWithStateRow[] | undefined, best: BestPool): BestLpView {
   const row = rows?.find((p) => p.address === best.address);
   return {
     address: best.address,
+    family: dexFamily(best.dexId),
     dexName: dexFamilyName(dexFamily(best.dexId)),
     pair: row ? displayPair({ baseMint: row.base_mint, quoteMint: row.quote_mint, baseSymbol: row.base_symbol, quoteSymbol: row.quote_symbol }, r.mint, r.symbol) : null,
     info: row ? (enrichmentFor(row, live.pools[row.address]).view?.summary ?? null) : null,
     lp: best.score,
   };
+}
+
+/** The asset's best-scoring Meteora pool of one quote for the selected timeframe (the headline score; unchanged semantics). */
+function bestLpFor(r: AssetWithRanking, live: LiveResponse, rows: PoolWithStateRow[] | undefined, quote: 'SOL' | 'USDC'): BestLpView | null {
+  const best = live.lpReady ? live.bestLp[r.mint]?.[quote] : undefined;
+  return best ? bestLpView(r, live, rows, best) : null;
+}
+
+/** Best SOL / USDC score per tracked venue in scope, each ranked within its own DEX; Meteora's entry equals the headline scores. */
+function lpVenuesFor(r: AssetWithRanking, live: LiveResponse, rows: PoolWithStateRow[] | undefined, scope: AppConfig['liveDexScope']): LpVenueView[] {
+  const families = scope === 'meteora' ? ['meteora'] : LP_VENUES;
+  return families.map((family) => {
+    const ready = live.lpReadyByVenue?.[family] ?? false;
+    const b = ready ? live.bestLpByVenue?.[r.mint]?.[family] : undefined;
+    return { family, name: dexFamilyName(family), ready, sol: b?.SOL ? bestLpView(r, live, rows, b.SOL) : null, usdc: b?.USDC ? bestLpView(r, live, rows, b.USDC) : null };
+  });
 }
 
 function assetItem(
@@ -304,6 +386,7 @@ function assetItem(
   now: number,
   rows?: PoolWithStateRow[],
   meteora: AssetListItem['meteora'] = null,
+  venues: VenueView[] = [],
 ): AssetListItem {
   const tok = live.tokens[r.mint];
   const stats = tok && isLive(tok.at, now) ? tok.stats : null;
@@ -332,12 +415,14 @@ function assetItem(
     transferFee: mapTransferFee(r),
     bestLpSol: bestLpFor(r, live, rows, 'SOL'),
     bestLpUsdc: bestLpFor(r, live, rows, 'USDC'),
+    lpVenues: lpVenuesFor(r, live, rows, config.liveDexScope),
     volTvl: live.lpReady ? (live.volTvl[r.mint] ?? null) : null,
     solPoolVolume: live.poolVolume?.[r.mint]?.SOL ?? null,
     usdcPoolVolume: live.poolVolume?.[r.mint]?.USDC ?? null,
     solVolTvl: live.volTvlByQuote?.[r.mint]?.SOL ?? null,
     usdcVolTvl: live.volTvlByQuote?.[r.mint]?.USDC ?? null,
     meteora,
+    venues,
     links: tokenLinks(r.mint),
     isNew: r.is_backfill === 0 && now - r.first_seen <= config.newBadgeMs,
     hasNewPool: r.has_new_pool === 1,
@@ -393,6 +478,8 @@ export async function listAssetsLive(
     ...live,
     tokens,
     bestLp: headline.bestLp,
+    bestLpByVenue: headline.bestLpByVenue,
+    lpReadyByVenue: headline.lpReadyByVenue,
     volTvl: headline.volTvl,
     liquidity: headline.liquidity,
     poolVolume: headline.poolVolume,
@@ -400,6 +487,7 @@ export async function listAssetsLive(
     lpReady: headline.lpReady,
   };
   const t = merged.now;
+  currentTf = tf;
 
   let totalVolume = 0;
   let liveCount = 0;
@@ -427,19 +515,37 @@ export async function listAssetsLive(
         t,
         assetRows,
         assetRows ? meteoraTop(assetRows, r.mint, r.symbol, merged, tf, t) : { usdc: null, sol: null, otherCount: 0 },
+        assetRows ? venueTop(assetRows, r.mint, r.symbol, merged, tf, t, config.liveDexScope) : [],
       );
     }),
     totalVolume,
     liveCount,
     lpReady: merged.lpReady,
+    lpReadyByVenue: merged.lpReadyByVenue ?? {},
   };
+}
+
+/** Per tracked venue in scope: the asset's top USDC and top SOL pool by selected-timeframe volume, and how many others it has there. */
+function venueTop(rows: PoolWithStateRow[], mint: string, symbol: string, live: LiveResponse, tf: Timeframe, now: number, scope: AppConfig['liveDexScope']): VenueView[] {
+  const shown = rows.filter((r) => inScope(r.dex_id, scope) && isTrackedFamily(dexFamily(r.dex_id)) && isDisplayable(r, live.pools[r.address], tf));
+  const newPools = newPoolAddresses(rows, now);
+  const views = shown.map((r) => poolView(r, mint, symbol, live.pools[r.address], newPools, now, live.lp, live.lpReadyByVenue));
+  const byAddress = new Map(views.map((p) => [p.address, p]));
+  return selectVenuePools(views.map((p) => ({ ...p, volume: p.volumes[tf] }))).map((v) => ({
+    family: v.family,
+    name: v.name,
+    usdc: v.usdc ? byAddress.get(v.usdc.address)! : null,
+    sol: v.sol ? byAddress.get(v.sol.address)! : null,
+    otherCount: v.others.length,
+    volume: v.volume,
+  }));
 }
 
 /** The asset's main Meteora pools for the selected timeframe (highest-volume USDC and SOL pool), and how many others it has. */
 function meteoraTop(rows: PoolWithStateRow[], mint: string, symbol: string, live: LiveResponse, tf: Timeframe, now: number): NonNullable<AssetListItem['meteora']> {
   const met = rows.filter((r) => dexFamily(r.dex_id) === 'meteora' && isDisplayable(r, live.pools[r.address], tf));
   const newPools = newPoolAddresses(rows, now);
-  const views = met.map((r) => poolView(r, mint, symbol, live.pools[r.address], newPools, now, live.lp));
+  const views = met.map((r) => poolView(r, mint, symbol, live.pools[r.address], newPools, now, live.lp, live.lpReadyByVenue));
   const sel = selectMeteoraPools(views.map((p) => ({ ...p, volume: p.volumes[tf] })));
   const byAddress = new Map(views.map((p) => [p.address, p]));
   return { usdc: sel.usdc ? byAddress.get(sel.usdc.address)! : null, sol: sel.sol ? byAddress.get(sel.sol.address)! : null, otherCount: sel.others.length };
@@ -471,6 +577,7 @@ export async function assetPoolsLive(
   const live = await liveService.request({ tf, tokens: [mint], assets: [liveRequestAsset(mint, rows, scope)], mode: 'expanded' });
   persist(live, rowsByAsset);
   const now = live.now;
+  currentTf = tf;
 
   // Pools a live source just discovered are not in D1 yet: show them from the snapshot.
   const known = new Set(rows.map((r) => r.address));
@@ -480,10 +587,11 @@ export async function assetPoolsLive(
   const all = [...rows, ...discoveredRows];
   const newPools = newPoolAddresses(all, now);
   const pools = sortPools(
-    all.filter((r) => isDisplayable(r, live.pools[r.address], tf)).map((r) => poolView(r, mint, symbol, live.pools[r.address], newPools, now, live.lp)),
+    all.filter((r) => isDisplayable(r, live.pools[r.address], tf)).map((r) => poolView(r, mint, symbol, live.pools[r.address], newPools, now, live.lp, live.lpReadyByVenue)),
     tf,
   );
   const meteora = selectMeteoraPools(pools.filter((p) => p.family === 'meteora').map((p) => ({ ...p, volume: p.volumes[tf] })));
+  const venues = selectVenuePools(pools.map((p) => ({ ...p, volume: p.volumes[tf] }))).map((v) => ({ family: v.family, name: v.name, usdc: v.usdc?.address ?? null, sol: v.sol?.address ?? null, others: v.others.map((p) => p.address), volume: v.volume }));
   return {
     mint,
     symbol,
@@ -491,8 +599,10 @@ export async function assetPoolsLive(
     generatedAt: now,
     pools,
     meteora: { usdc: meteora.usdc?.address ?? null, sol: meteora.sol?.address ?? null, others: meteora.others.map((p) => p.address) },
+    venues,
     split: splitFor(all, live.pools, tf, now),
     lpReady: live.lpReady,
+    lpReadyByVenue: live.lpReadyByVenue ?? {},
   };
 }
 

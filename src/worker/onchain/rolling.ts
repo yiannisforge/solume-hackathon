@@ -149,6 +149,21 @@ export class RollingVolumes {
     return cursor >= toMs;
   }
 
+  /** Milliseconds of [fromMs, toMs) that are covered (observed or backfilled), for warming progress. */
+  coveredMs(pool: string, fromMs: number, toMs: number): number {
+    const s = this.series.get(pool);
+    if (!s || !(toMs > fromMs)) return 0;
+    const ivs: Interval[] = [...s.covered, ...(s.openSince !== null ? [[s.openSince, toMs] as Interval] : [])];
+    let total = 0;
+    for (const [a, b] of ivs) {
+      const lo = Math.max(a, fromMs);
+      const hi = Math.min(b, toMs);
+      if (hi > lo) total += hi - lo;
+    }
+    // Intervals are merged and disjoint except the open one, which may overlap a restored interval: cap at the span.
+    return Math.min(total, toMs - fromMs);
+  }
+
   /** Observed-since time of the current uninterrupted coverage ending now (null if not observing). */
   observedSince(pool: string, nowMs: number): number | null {
     const s = this.series.get(pool);

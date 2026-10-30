@@ -39,7 +39,7 @@ export function jobLabel(name: JobName, config: Pick<AppConfig, 'liveDexScope'>)
   return JOB_LABELS[name];
 }
 
-/** Scheduled pool sources: with LIVE_DEX_SCOPE=meteora nothing customer-facing uses Raydium / Orca, so they are neither scanned nor refreshed. */
+/** Scheduled pool sources: with LIVE_DEX_SCOPE=meteora nothing customer-facing uses Raydium / Orca, so they are neither scanned nor refreshed; tracked / all scan every free source. */
 export function scheduledPoolSources(config: Pick<AppConfig, 'liveDexScope'>): PoolSource[] {
   return config.liveDexScope === 'meteora' ? freePoolSources.filter((s) => s.family === 'meteora') : freePoolSources;
 }

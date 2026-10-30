@@ -4,6 +4,10 @@
   "main": "src/worker/index.ts",
   "compatibility_date": "2026-10-01",
   "compatibility_flags": ["nodejs_compat"],
+  // Production is served only through the Cloudflare Access-protected custom domain (solume.fun):
+  // the public workers.dev hostname and preview URLs stay disabled so Access cannot be bypassed.
+  "workers_dev": false,
+  "preview_urls": false,
 
   // React build output is served by Workers Static Assets. Only /api/* runs the
   // Worker first; every other path is a static asset or falls back to index.html.
@@ -48,14 +52,15 @@
     "NEW_BADGE_HOURS": "24",
     // On-chain 5m/1h/6h volume for Raydium/Orca (free Solana WebSocket, inside LiveMarket):
     // off | shadow (collected, diagnostics only) | on (shown). Off: the Meteora-focused product shows no Raydium/Orca data.
-    "ONCHAIN_WINDOWS": "off",
+    "ONCHAIN_WINDOWS": "on",
     // Helius Free HTTP lane (key: secret HELIUS_API_KEY_1, one budget):
     // off | probe (validate the key only) | on (expanded-asset audits, gap/missing-swap repair, restart recovery).
     // Off: only the on-chain collector uses it (the secret stays configured).
     "HELIUS_LANE": "off",
-    // Meteora-focused product: only Meteora pools are refreshed live, returned, discovered and refreshed in the
-    // background (all = every free source, incl. Raydium / Orca — the retained multi-DEX machinery).
-    "LIVE_DEX_SCOPE": "meteora",
+    // tracked = the venues Solume measures (Meteora DLMM / DAMM v2, Raydium CLMM / CPMM / AMM v4, Orca Whirlpool /
+    // Splash) for the verified asset universe: discovered, refreshed and served live; asset-level "has markets" and the
+    // quote filters stay Meteora-based. meteora = Meteora only; all = every stored DEX, measured or not.
+    "LIVE_DEX_SCOPE": "tracked",
     // Support ("Buy me a coffee"): intentionally PUBLIC values served by GET /api/support — a Stripe hosted
     // Payment Link (https://buy.stripe.com/…) and the receiving Solana wallet address. Empty = not configured
     // (the Support page shows a "not set up yet" state). Never put a key or a private wallet here.

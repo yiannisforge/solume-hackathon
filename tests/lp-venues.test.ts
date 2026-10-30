@@ -1,0 +1,580 @@
+/**
+ * Phase 2: LP Scores per venue. The same 65 / 25 / 10 formula on Meteora, Raydium and Orca,
+ * each DEX its own percentile universe (never one cross-DEX distribution); scoreability
+ * rules per venue and timeframe; best SOL / USDC per venue; sorts; filter and failure isolation;
+ * research snapshots per venue.
+ */
+import { env } from 'cloudflare:workers';
+import { createElement } from 'react';
+import { renderToStaticMarkup } from 'react-dom/server';
+import { beforeEach, describe, expect, it } from 'vitest';
+import type { AssetListItem, AssetListResponse, AssetPoolsResponse } from '../src/shared/api-types';
+import { LP_WEIGHTS, bestByAssetVenueQuote, isScoreable, scoreByVenue, scoreUniverse, type LpInput } from '../src/shared/lp-score';
+import { AssetCard } from '../src/frontend/components/AssetCard';
+import { LpVenues } from '../src/frontend/components/LpVenues';
+import { lpTitle } from '../src/frontend/components/LpScore';
+import { silentLogger } from '../src/worker/lib/log';
+import { lpInputFor, type LiveDeps, type LivePool } from '../src/worker/live/core';
+import { normalizeRaydiumPool } from '../src/worker/providers/pools/raydium-pools';
+import { loadLiveUniverse } from '../src/worker/live/universe';
+import { ingestPools } from '../src/worker/services/pool-ingest';
+import { syncRwaSources } from '../src/worker/services/source-sync';
+import { recomputeSummaries } from '../src/worker/services/summaries';
+import { buildResearchRows } from '../src/worker/underlying/capture';
+import { bucketOf, pruneResearch, storeResearch } from '../src/worker/underlying/research';
+import { UnderlyingService } from '../src/worker/underlying/service';
+import {
+  FakeTokenProvider,
+  USDC,
+  WSOL,
+  addr,
+  dexApis,
+  historyBuckets,
+  liveCore,
+  market,
+  meteoraPoolJson,
+  orcaPoolJson,
+  pool,
+  raydiumPoolJson,
+  resetDb,
+  rwaAsset,
+  staticSource,
+  testApp,
+  testContext,
+  type DexApiScript,
+} from './helpers';
+
+beforeEach(resetDb);
+
+// ---- Pure scoring: one formula, one universe per DEX ---------------------------------------
+
+const input = (address: string, dexId: string, volumeUsd: number | null, lpFeesUsd: number | null, liquidityUsd: number | null, quote: 'USDC' | 'SOL' = 'USDC', assetMint = 'A'): LpInput => ({
+  address,
+  assetMint,
+  dexId,
+  volumeUsd,
+  lpFees: lpFeesUsd === null ? null : { usd: lpFeesUsd, source: 'onchain', estimated: false },
+  liquidityUsd,
+  quote,
+});
+
+describe('per-venue LP Score (pure)', () => {
+  it('exact 65 / 25 / 10 weighting of the fee-efficiency, Vol/TVL and absolute-volume percentiles within one venue', () => {
+    // Equal TVL: turnover ranks like volume (A < B < C), fee yield ranks the other way (A > B > C).
+    const ray = [input('A', 'raydium-clmm', 1_000, 30, 10_000), input('B', 'raydium-clmm', 2_000, 20, 10_000), input('C', 'raydium-cpmm', 3_000, 10, 10_000)];
+    const s = scoreByVenue(ray);
+    expect(LP_WEIGHTS).toEqual({ feeYield: 0.65, turnover: 0.25, volume: 0.1 });
+    expect(s.get('A')).toMatchObject({ family: 'raydium', universe: 3, percentiles: { feeYield: 100, turnover: 0, volume: 0 }, score: 65, feeYield: 0.003, turnover: 0.1 });
+    expect(s.get('B')).toMatchObject({ percentiles: { feeYield: 50, turnover: 50, volume: 50 }, score: 50 });
+    expect(s.get('C')).toMatchObject({ percentiles: { feeYield: 0, turnover: 100, volume: 100 }, score: Math.round(0.25 * 100 + 0.1 * 100) });
+    // The same inputs through the existing Meteora scorer give the same numbers: one formula.
+    const met = scoreUniverse(ray.map((p) => ({ ...p, dexId: 'meteora' })));
+    for (const a of ['A', 'B', 'C']) expect(met.get(a)!.score).toBe(s.get(a)!.score);
+    expect(met.get('A')!.family).toBe('meteora');
+  });
+
+  it('three separate universes: a pool on one DEX never moves a percentile on another; Meteora alone is unchanged', () => {
+    const base = [
+      input('m1', 'meteora', 1_000, 1, 10_000),
+      input('m2', 'meteora-damm-v2', 4_000, 2, 10_000),
+      input('r1', 'raydium-clmm', 500, 5, 10_000),
+      input('r2', 'raydium-cpmm', 9_000, 1, 10_000),
+      input('o1', 'orca', 2_000, 2, 10_000),
+    ];
+    const s = scoreByVenue(base);
+    expect([...s.values()].map((x) => [x.family, x.universe])).toEqual([
+      ['meteora', 2],
+      ['meteora', 2],
+      ['raydium', 2],
+      ['raydium', 2],
+      ['orca', 1],
+    ]);
+    expect(s.get('o1')!.score).toBe(50); // alone in its universe: mid-rank on every metric
+    // Meteora scores equal the Meteora-only scorer (unchanged behaviour)…
+    const meteoraOnly = scoreUniverse(base.filter((p) => p.dexId.startsWith('meteora')));
+    for (const a of ['m1', 'm2']) expect(s.get(a)).toEqual(meteoraOnly.get(a));
+    // …and do not move when Raydium / Orca pools with extreme figures are added (and vice versa).
+    const extreme = [...base, input('r3', 'raydium-clmm', 10_000_000, 100_000, 10_000), input('o2', 'orca', 0.01, 0.0001, 10_000)];
+    const s2 = scoreByVenue(extreme);
+    for (const a of ['m1', 'm2']) expect(s2.get(a)).toEqual(s.get(a));
+    expect(s2.get('r3')!.score).toBe(100);
+    expect(s2.get('r1')!.score).not.toBe(s.get('r1')!.score); // its own venue did change
+    expect(s2.get('o1')!.score).toBe(Math.round(0.65 * 100 + 0.25 * 100 + 0.1 * 100));
+    // No cross-DEX distribution: a Raydium 100 and a Meteora 100 come from different populations.
+    expect(new Set([...s2.values()].map((x) => x.family)).size).toBe(3);
+  });
+
+  it('scoreability per venue: TVL < $100, missing fees or missing volume exclude a pool from its own universe only', () => {
+    const inputs = [
+      input('ok', 'orca', 1_000, 1, 10_000),
+      input('dust', 'orca', 1_000, 1, 99),
+      input('nofee', 'orca', 1_000, null, 10_000),
+      input('novol', 'orca', null, 1, 10_000),
+      input('r', 'raydium-clmm', 1_000, 1, 10_000),
+    ];
+    expect(inputs.filter(isScoreable).map((p) => p.address)).toEqual(['ok', 'r']);
+    const s = scoreByVenue(inputs);
+    expect([...s.keys()]).toEqual(['ok', 'r']);
+    expect(s.get('ok')!.universe).toBe(1);
+  });
+
+  it('best SOL and best USDC per venue: highest score of that venue and quote, never substituted across quotes or venues', () => {
+    const inputs = [
+      input('m-u', 'meteora', 1_000, 1, 10_000, 'USDC'),
+      input('m-u2', 'meteora', 5_000, 9, 10_000, 'USDC'),
+      input('r-s', 'raydium-clmm', 1_000, 1, 10_000, 'SOL'),
+      input('r-s2', 'raydium-clmm', 100, 0.1, 10_000, 'SOL'),
+      input('o-u', 'orca', 1_000, 1, 10_000, 'USDC'),
+    ];
+    const best = bestByAssetVenueQuote(inputs, scoreByVenue(inputs)).get('A')!;
+    expect(best.meteora!.USDC!.address).toBe('m-u2');
+    expect(best.meteora!.SOL).toBeUndefined();
+    expect(best.raydium!.SOL!.address).toBe('r-s');
+    expect(best.raydium!.USDC).toBeUndefined();
+    expect(best.orca!.USDC!.address).toBe('o-u');
+    expect(best.orca!.SOL).toBeUndefined();
+  });
+});
+
+// ---- Fee inputs per venue -------------------------------------------------------------------
+
+const livePool = (over: Partial<LivePool>): LivePool => ({
+  address: 'p',
+  dexId: 'raydium-clmm',
+  source: 'pools:raydium',
+  at: 1_000,
+  missing: false,
+  missingWindows: [],
+  baseMint: 'ASSET',
+  quoteMint: USDC,
+  volume: { '5m': 100, '1h': 1_000, '6h': 5_000, '24h': 20_000 },
+  fees: { '1h': { usd: 2.5, estimated: false }, '24h': { usd: 50, estimated: false } },
+  windows: null,
+  liquidityUsd: 10_000,
+  basePriceUsd: 1,
+  quotePriceUsd: 1,
+  enrichment: { source: 'pools:raydium', status: 'ok', poolType: 'CLMM', binStep: null, feeInfo: { feeRatePct: 0.25, feeModel: 'fixed', variableFee: null, tickSpacing: 60, lpFeeShare: 0.84 }, metadata: {} },
+  ...over,
+});
+
+describe('LP-attributable fee inputs per venue and timeframe', () => {
+  it('Raydium short window: exact on-chain swap fees × LP share (protocol + fund excluded); warming / unverified / not monitored → no fee, no score', () => {
+    const complete = lpInputFor(livePool({ windowStatus: { '1h': 'complete' } }), '1h')!;
+    expect(complete.lpFees).toEqual({ usd: 2.5 * 0.84, source: 'onchain', estimated: false });
+    expect(isScoreable(complete)).toBe(true);
+    for (const st of ['warming', 'unverified'] as const) {
+      const p = lpInputFor(livePool({ windowStatus: { '1h': st }, volume: { '5m': null, '1h': null, '6h': null, '24h': 20_000 }, fees: { '24h': { usd: 50, estimated: false } } }), '1h')!;
+      expect(p.lpFees).toBeNull();
+      expect(isScoreable(p)).toBe(false);
+    }
+    // Not monitored: no window status, no 1H figure from the API → never volume × rate.
+    const unmonitored = lpInputFor(livePool({ volume: { '5m': null, '1h': null, '6h': null, '24h': 20_000 }, fees: { '24h': { usd: 50, estimated: false } } }), '1h')!;
+    expect(unmonitored.lpFees).toBeNull();
+    expect(isScoreable(unmonitored)).toBe(false);
+  });
+
+  it('a window whose fees are partly estimated is trusted only for a fixed-fee pool; dynamic / adaptive fees make it unscoreable', () => {
+    const fixed = lpInputFor(livePool({ windowStatus: { '1h': 'complete' }, fees: { '1h': { usd: 2.5, estimated: true } } }), '1h')!;
+    expect(fixed.lpFees).toMatchObject({ usd: 2.5 * 0.84, source: 'onchain', estimated: true });
+    const adaptive = lpInputFor(
+      livePool({
+        dexId: 'orca',
+        windowStatus: { '1h': 'complete' },
+        fees: { '1h': { usd: 2.5, estimated: true } },
+        enrichment: { source: 'pools:orca', status: 'ok', poolType: 'Whirlpool', binStep: null, feeInfo: { feeRatePct: 0.3, feeModel: 'dynamic', variableFee: 'adaptive', tickSpacing: 64, lpFeeShare: 0.87 }, metadata: {} },
+      }),
+      '1h',
+    )!;
+    expect(adaptive.lpFees).toBeNull();
+  });
+
+  it('Orca: a complete window carries the exact emitted lp_fee (no share applied); 24H from the protocol API × LP share; an unknown LP share → no fee', () => {
+    const orca = livePool({ dexId: 'orca', enrichment: { source: 'pools:orca', status: 'ok', poolType: 'Whirlpool', binStep: null, feeInfo: { feeRatePct: 0.04, feeModel: 'fixed', variableFee: null, tickSpacing: 4, lpFeeShare: 0.87 }, metadata: {} } });
+    // The collector marks Orca windows as LP-attributed: the figure is used as emitted, not × 0.87.
+    expect(lpInputFor({ ...orca, windowStatus: { '1h': 'complete' }, windowLpAttributed: true }, '1h')!.lpFees).toEqual({ usd: 2.5, source: 'onchain', estimated: false });
+    // Exact LP fee needs no LP share at all.
+    const exactNoShare = { ...orca, windowStatus: { '1h': 'complete' as const }, windowLpAttributed: true, enrichment: { ...orca.enrichment!, feeInfo: { ...orca.enrichment!.feeInfo, lpFeeShare: null } } };
+    expect(lpInputFor(exactNoShare, '1h')!.lpFees).toEqual({ usd: 2.5, source: 'onchain', estimated: false });
+    expect(lpInputFor(orca, '24h')!.lpFees).toEqual({ usd: 50 * 0.87, source: 'native', estimated: false });
+    const noShare = livePool({ windowStatus: { '1h': 'complete' }, enrichment: { source: 'pools:raydium', status: 'ok', poolType: 'CPMM', binStep: null, feeInfo: { feeRatePct: 0.25, feeModel: 'fixed', variableFee: null, tickSpacing: null, lpFeeShare: null }, metadata: {} } });
+    expect(lpInputFor(noShare, '1h')!.lpFees).toBeNull();
+    expect(lpInputFor(noShare, '24h')!.lpFees).toBeNull();
+  });
+
+  it('Raydium CPMM with a creator fee: the API LP share stays the trade-fee split, 24H volumeFee is the trade-fee bucket, no volume × rate estimate; creator fee never raises the score', () => {
+    const creator = normalizeRaydiumPool({ ...raydiumPoolJson({ id: 'cp-creator', mintA: 'ASSET', symA: 'A', mintB: USDC, symB: 'USDC', feeRate: 0.0125, dayVolume: 100_000, tvl: 50_000 }), type: 'Standard', programId: 'CPMMoo8L3F4NbTegBCKVNunggL7H1ZpdTHKxQB5qKP1C', launchMigratePool: true, config: { tradeFeeRate: 2_500, protocolFeeRate: 120_000, fundFeeRate: 40_000, creatorFeeRate: 10_000 }, day: { volume: 100_000, volumeFee: 250 } }, 1)!;
+    const plain = normalizeRaydiumPool({ ...raydiumPoolJson({ id: 'cp-plain', mintA: 'ASSET', symA: 'A', mintB: USDC, symB: 'USDC', feeRate: 0.0025, dayVolume: 100_000, tvl: 50_000 }), type: 'Standard', programId: 'CPMMoo8L3F4NbTegBCKVNunggL7H1ZpdTHKxQB5qKP1C', launchMigratePool: false, config: { tradeFeeRate: 2_500, protocolFeeRate: 120_000, fundFeeRate: 40_000, creatorFeeRate: 0 }, day: { volume: 100_000, volumeFee: 250 } }, 1)!;
+    expect(creator.dexId).toBe('raydium-cpmm');
+    expect(creator.enrichment?.feeInfo).toMatchObject({ lpFeeShare: 0.84, feeModel: null }); // share known; swapper rate 1.25 % is not an LP-fee rate → no estimate
+    expect(plain.enrichment?.feeInfo).toMatchObject({ lpFeeShare: 0.84, feeModel: 'fixed' });
+    expect(creator.market?.fees?.['24h']).toEqual({ usd: 250, estimated: false }); // the trade-fee bucket (0.25 % of volume), creator fee not in it
+    // Same trade-fee basis → identical 24H LP inputs and identical scores, creator fee or not.
+    const toLive = (p: typeof creator): LivePool => livePool({ address: p.address, dexId: p.dexId, volume: { '5m': null, '1h': null, '6h': null, '24h': 100_000 }, fees: { '24h': { usd: 250, estimated: false } }, liquidityUsd: 50_000, enrichment: p.enrichment ?? null });
+    const inputs = [lpInputFor(toLive(creator), '24h')!, lpInputFor(toLive(plain), '24h')!];
+    expect(inputs[0]!.lpFees).toEqual({ usd: 250 * 0.84, source: 'native', estimated: false });
+    expect(inputs[0]!.lpFees).toEqual(inputs[1]!.lpFees);
+    const s = scoreByVenue(inputs);
+    expect(s.get('cp-creator')!.score).toBe(s.get('cp-plain')!.score);
+    expect(s.get('cp-creator')!.lpFeesUsd).toBe(210);
+    // On-chain: a complete CPMM window's trade fee × share; the creator bucket is excluded at the event level (turnover tests).
+    expect(lpInputFor({ ...toLive(creator), volume: { '5m': null, '1h': 1_000, '6h': null, '24h': 100_000 }, fees: { '1h': { usd: 2.5, estimated: false } }, windowStatus: { '1h': 'complete' } }, '1h')!.lpFees).toEqual({ usd: 2.5 * 0.84, source: 'onchain', estimated: false });
+  });
+
+  it('an explicit zero volume is scoreable (idle: score 0) while an unavailable volume is not scoreable', () => {
+    const idle = lpInputFor(livePool({ volume: { '5m': null, '1h': null, '6h': null, '24h': 0 }, fees: { '24h': { usd: 0, estimated: false } } }), '24h')!;
+    expect(isScoreable(idle)).toBe(true);
+    const unavailable = lpInputFor(livePool({ volume: { '5m': null, '1h': null, '6h': null, '24h': null }, fees: { '24h': { usd: 0, estimated: false } } }), '24h')!;
+    expect(isScoreable(unavailable)).toBe(false);
+    const s = scoreByVenue([idle, unavailable, lpInputFor(livePool({ address: 'busy' }), '24h')!]);
+    expect(s.get('p')!.score).toBe(0);
+    expect(s.get('p')!.universe).toBe(1); // idle pools are not in the ranked population
+    expect(s.has('p') && !s.has('unavailable')).toBe(true);
+  });
+
+  it('Meteora inputs are untouched: native LP fees as reported, no LP-share scaling', () => {
+    const m = livePool({ dexId: 'meteora', enrichment: null });
+    expect(lpInputFor(m, '1h')!.lpFees).toEqual({ usd: 2.5, source: 'native', estimated: false });
+  });
+});
+
+// ---- Live service + API ---------------------------------------------------------------------
+
+const NVDAX = addr('lpv-NVDAx');
+const TTWO = addr('lpv-TTWO');
+const M_USDC = addr('lpv-m-usdc');
+const M_SOL = addr('lpv-m-sol');
+const R_USDC = addr('lpv-r-usdc');
+const R_SOL = addr('lpv-r-sol');
+const R_SOL_SMALL = addr('lpv-r-sol-small');
+const O_USDC = addr('lpv-o-usdc');
+const T_M_USDC = addr('lpv-t-m-usdc');
+const T_R_USDC = addr('lpv-t-r-usdc');
+const T_O_SOL = addr('lpv-t-o-sol');
+
+type Windows = NonNullable<LiveDeps['windows']>;
+/** Complete on-chain windows per pool (1h volume given; 5m = /12, 6h = ×5; fees 0.25 % of volume, exact). */
+const complete =
+  (perPool: Record<string, number>, warming: string[] = []): Windows =>
+  (address, now) => {
+    const v = perPool[address];
+    if (v === undefined) return null;
+    if (warming.includes(address)) return { at: now - 2_000, volume: {}, fees: {}, status: { '5m': 'warming', '1h': 'warming', '6h': 'warming' }, observed: { '1h': 38 * 60_000, '6h': 2 * 3_600_000 + 12 * 60_000, '5m': 60_000 } };
+    const fee = (x: number) => ({ usd: x * 0.0025, estimated: false });
+    // Orca pools: the collector hands over the exact lp_fee (already LP-attributable).
+    const lpAttributed = address === O_USDC || address === T_O_SOL;
+    return { at: now - 2_000, volume: { '5m': v / 12, '1h': v, '6h': v * 5 }, fees: { '5m': fee(v / 12), '1h': fee(v), '6h': fee(v * 5) }, status: { '5m': 'complete', '1h': 'complete', '6h': 'complete' }, lpAttributed };
+  };
+
+/**
+ * Two assets. NVDAx: Meteora USDC + SOL, Raydium CLMM USDC (big) + two SOL, Orca USDC.
+ * TTWO: Meteora USDC, Raydium USDC, Orca SOL. Raydium LP share 0.84, Orca 0.87.
+ */
+async function seed(opts: { windows?: Windows; script?: Partial<DexApiScript>; vars?: Record<string, string>; now?: () => number } = {}) {
+  const ctx = testContext({ sources: [staticSource('rwa:issuer', 'first_party', [rwaAsset(NVDAX, 'NVDAx'), rwaAsset(TTWO, 'TTWO')])] });
+  await syncRwaSources(ctx);
+  const P = (address: string, mint: string, sym: string, quote: string, dexId: string, v24: number) => pool(address, { mint, symbol: sym }, { mint: quote, symbol: quote === USDC ? 'USDC' : 'SOL' }, dexId, market({ '24h': v24 }));
+  await ingestPools(
+    ctx,
+    [
+      P(M_USDC, NVDAX, 'NVDAx', USDC, 'meteora', 300_000),
+      P(M_SOL, NVDAX, 'NVDAx', WSOL, 'meteora', 40_000),
+      P(R_USDC, NVDAX, 'NVDAx', USDC, 'raydium-clmm', 1_690_000),
+      P(R_SOL, NVDAX, 'NVDAx', WSOL, 'raydium-clmm', 409_000),
+      P(R_SOL_SMALL, NVDAX, 'NVDAx', WSOL, 'raydium-clmm', 26_000),
+      P(O_USDC, NVDAX, 'NVDAx', USDC, 'orca', 814_000),
+      P(T_M_USDC, TTWO, 'TTWO', USDC, 'meteora', 100_000),
+      P(T_R_USDC, TTWO, 'TTWO', USDC, 'raydium-clmm', 50_000),
+      P(T_O_SOL, TTWO, 'TTWO', WSOL, 'orca', 20_000),
+    ],
+    { via: 'reconciliation', backfill: () => true },
+  );
+  await recomputeSummaries(ctx, [NVDAX, TTWO]);
+  const tokens = new FakeTokenProvider();
+  tokens.set(NVDAX, { '5m': 5_000, '1h': 100_000, '6h': 600_000, '24h': 3_500_000 }, 190);
+  tokens.set(TTWO, { '5m': 500, '1h': 10_000, '6h': 60_000, '24h': 350_000 }, 205);
+  const script: DexApiScript = {
+    dlmm: {
+      [NVDAX]: [
+        meteoraPoolJson({ address: M_USDC, x: NVDAX, xSymbol: 'NVDAx', y: USDC, ySymbol: 'USDC', volume: { '30m': 6_000, '1h': 12_000, '12h': 150_000, '24h': 300_000 }, binStep: 10, baseFeePct: 0.1, tvl: 500_000 }),
+        meteoraPoolJson({ address: M_SOL, x: NVDAX, xSymbol: 'NVDAx', y: WSOL, ySymbol: 'SOL', volume: { '30m': 1_000, '1h': 2_000, '12h': 20_000, '24h': 40_000 }, binStep: 20, baseFeePct: 0.2, tvl: 60_000 }),
+      ],
+      [TTWO]: [meteoraPoolJson({ address: T_M_USDC, x: TTWO, xSymbol: 'TTWO', y: USDC, ySymbol: 'USDC', volume: { '30m': 2_000, '1h': 4_000, '12h': 50_000, '24h': 100_000 }, binStep: 10, baseFeePct: 0.1, tvl: 20_000 })],
+    },
+    raydium: [
+      raydiumPoolJson({ id: R_USDC, mintA: NVDAX, symA: 'NVDAx', mintB: USDC, symB: 'USDC', feeRate: 0.001, dayVolume: 1_690_000, tvl: 3_100_000, tickSpacing: 10 }),
+      raydiumPoolJson({ id: R_SOL, mintA: WSOL, symA: 'WSOL', mintB: NVDAX, symB: 'NVDAx', feeRate: 0.0025, dayVolume: 409_000, tvl: 262_000 }),
+      raydiumPoolJson({ id: R_SOL_SMALL, mintA: NVDAX, symA: 'NVDAx', mintB: WSOL, symB: 'WSOL', feeRate: 0.0025, dayVolume: 26_000, tvl: 113_000 }),
+      raydiumPoolJson({ id: T_R_USDC, mintA: TTWO, symA: 'TTWO', mintB: USDC, symB: 'USDC', feeRate: 0.0025, dayVolume: 50_000, tvl: 10_000 }),
+    ],
+    orca: [
+      orcaPoolJson({ address: O_USDC, mintA: NVDAX, symA: 'NVDAx', mintB: USDC, symB: 'USDC', feeRate: 400, adaptive: false, tvl: 317_000, volume24h: 814_000, fees24h: 3_256 }),
+      orcaPoolJson({ address: T_O_SOL, mintA: TTWO, symA: 'TTWO', mintB: WSOL, symB: 'SOL', feeRate: 3000, adaptive: false, tvl: 5_000, volume24h: 20_000, fees24h: 60 }),
+    ],
+    history: {
+      [M_USDC]: historyBuckets(Date.now(), { volume: 1_000, fees: 1 }),
+      [M_SOL]: historyBuckets(Date.now(), { volume: 100, fees: 0.2 }),
+      [T_M_USDC]: historyBuckets(Date.now(), { volume: 300, fees: 0.3 }),
+    },
+    ...opts.script,
+  };
+  const calls: string[] = [];
+  const core = liveCore({ tokens, fetchFn: dexApis(script, calls), awaitBackground: true, ...(opts.windows ? { windows: opts.windows } : {}), ...(opts.now ? { now: opts.now } : {}) });
+  const families = opts.vars?.LIVE_DEX_SCOPE === 'meteora' ? ['meteora'] : undefined;
+  core.setUniverse(await loadLiveUniverse(env.DB, families));
+  const api = testApp(core, { LIVE_DEX_SCOPE: 'tracked', ...opts.vars });
+  // First use activates the universes; one background pass ranks them.
+  await api<AssetListResponse>('/api/assets?timeframe=1h&limit=1');
+  await core.tick();
+  return { ctx, core, api, calls, script, tokens };
+}
+
+const ALL_WINDOWS = { [R_USDC]: 60_000, [R_SOL]: 20_000, [R_SOL_SMALL]: 1_000, [O_USDC]: 30_000, [T_R_USDC]: 4_000, [T_O_SOL]: 2_000 };
+
+describe('per-venue LP Scores through the API', () => {
+  it('1H: Raydium pools rank among Raydium pools, Orca among Orca, Meteora among Meteora; the Meteora scores equal the Meteora-only run', async () => {
+    const { api } = await seed({ windows: complete(ALL_WINDOWS) });
+    const res = await api<AssetPoolsResponse>(`/api/assets/${NVDAX}/pools?timeframe=1h`);
+    expect(res.lpReadyByVenue).toEqual({ meteora: true, raydium: true, orca: true });
+    const by = new Map(res.pools.map((p) => [p.address, p]));
+    // Raydium: 4 scoreable Raydium pools across both assets (3 NVDAx + 1 TTWO) form the universe.
+    for (const a of [R_USDC, R_SOL, R_SOL_SMALL]) expect(by.get(a)!.lp).toMatchObject({ family: 'raydium', universe: 4, feeSource: 'onchain' });
+    expect(by.get(O_USDC)!.lp).toMatchObject({ family: 'orca', universe: 2, feeSource: 'onchain' });
+    // Orca: the exact emitted lp_fee is the score input and the displayed fee (no × 0.87); the row says so.
+    expect(by.get(O_USDC)!.lp!.lpFeesUsd).toBeCloseTo(30_000 * 0.0025, 9);
+    expect(by.get(O_USDC)!.fees['1h']!.usd).toBeCloseTo(30_000 * 0.0025, 9);
+    expect(by.get(O_USDC)!.lpFeeExact).toEqual(['5m', '1h', '6h']);
+    expect(by.get(R_USDC)!.lpFeeExact).toEqual([]);
+    for (const a of [M_USDC, M_SOL]) expect(by.get(a)!.lp).toMatchObject({ family: 'meteora', universe: 3, feeSource: 'native' });
+    // Exact inputs: on-chain total fees × LP share; TVL current; fee efficiency and Vol/TVL from them.
+    const r = by.get(R_USDC)!.lp!;
+    expect(r.volumeUsd).toBe(60_000);
+    expect(r.lpFeesUsd).toBeCloseTo(60_000 * 0.0025 * 0.84, 6);
+    expect(r.liquidityUsd).toBe(3_100_000);
+    expect(r.feeYield).toBeCloseTo(r.lpFeesUsd / r.liquidityUsd, 12);
+    expect(r.turnover).toBeCloseTo(60_000 / 3_100_000, 12);
+    expect(r.score).toBe(Math.round(0.65 * r.percentiles.feeYield + 0.25 * r.percentiles.turnover + 0.1 * r.percentiles.volume));
+    // Meteora scores are identical with and without any Raydium / Orca window (separate universes).
+    await resetDb();
+    const plain = await (await seed()).api<AssetPoolsResponse>(`/api/assets/${NVDAX}/pools?timeframe=1h`);
+    const score = (x: AssetPoolsResponse, a: string) => x.pools.find((p) => p.address === a)!.lp;
+    for (const a of [M_USDC, M_SOL]) expect(score(plain, a)).toEqual(score(res, a));
+    for (const a of [R_USDC, O_USDC]) {
+      expect(score(plain, a)).toBeNull();
+      expect(plain.pools.find((p) => p.address === a)!.lpReason).toContain('short-window data not currently monitored');
+    }
+  });
+
+  it('cards expose the best SOL / USDC score per venue; headline tiles and the existing sorts stay Meteora; per-venue sorts rank by that venue only', async () => {
+    const { api } = await seed({ windows: complete(ALL_WINDOWS) });
+    const list = await api<AssetListResponse>('/api/assets?timeframe=1h');
+    expect(list.lpReadyByVenue).toEqual({ meteora: true, raydium: true, orca: true });
+    const nv = list.items.find((a) => a.mint === NVDAX)!;
+    expect(nv.bestLpUsdc!.family).toBe('meteora');
+    expect(nv.bestLpUsdc!.address).toBe(M_USDC);
+    const venues = Object.fromEntries(nv.lpVenues.map((v) => [v.family, v]));
+    expect(venues.meteora!.usdc!.address).toBe(M_USDC);
+    expect(venues.meteora!.usdc!.lp).toEqual(nv.bestLpUsdc!.lp);
+    expect(venues.meteora!.sol!.address).toBe(M_SOL);
+    expect(venues.raydium!.usdc!.address).toBe(R_USDC);
+    expect([R_SOL, R_SOL_SMALL]).toContain(venues.raydium!.sol!.address);
+    expect(venues.raydium!.sol!.lp.family).toBe('raydium');
+    expect(venues.orca!.usdc!.address).toBe(O_USDC);
+    expect(venues.orca!.sol).toBeNull(); // no SOL-quoted Orca pool: never substituted by the USDC one
+    const tt = list.items.find((a) => a.mint === TTWO)!;
+    expect(Object.fromEntries(tt.lpVenues.map((v) => [v.family, [v.sol?.address ?? null, v.usdc?.address ?? null]]))).toEqual({ meteora: [null, T_M_USDC], raydium: [null, T_R_USDC], orca: [T_O_SOL, null] });
+    // Sorts: lp_usdc (Meteora) unchanged; lp_usdc_raydium ranks by the Raydium USDC score; lp_sol_orca puts the asset with an Orca SOL pool first.
+    const order = async (sort: string) => (await api<AssetListResponse>(`/api/assets?timeframe=1h&sort=${sort}`)).items.map((a) => a.mint);
+    const metUsdc = (a: AssetListItem) => a.bestLpUsdc!.lp.score;
+    const byMet = [nv, tt].sort((a, b) => metUsdc(b) - metUsdc(a)).map((a) => a.mint);
+    expect(await order('lp_usdc')).toEqual(byMet);
+    const rayUsdc = (a: AssetListItem) => a.lpVenues.find((v) => v.family === 'raydium')!.usdc!.lp.score;
+    const byRay = [nv, tt].sort((a, b) => rayUsdc(b) - rayUsdc(a) || a.symbol.localeCompare(b.symbol)).map((a) => a.mint);
+    expect(await order('lp_usdc_raydium')).toEqual(byRay);
+    expect(await order('lp_sol_orca')).toEqual([TTWO, NVDAX]); // NVDAx has no Orca SOL pool → null → last
+  });
+
+  it('unscoreable Raydium / Orca pools say exactly why: warming (with progress), not monitored, dust TVL, unknown LP share', async () => {
+    const { api } = await seed({ windows: complete(ALL_WINDOWS, [R_SOL]) });
+    const res = await api<AssetPoolsResponse>(`/api/assets/${NVDAX}/pools?timeframe=1h`);
+    const by = new Map(res.pools.map((p) => [p.address, p]));
+    expect(by.get(R_SOL)!.lp).toBeNull();
+    expect(by.get(R_SOL)!.lpReason).toContain('still warming up');
+    expect(by.get(R_SOL)!.warmingObservedMs).toEqual({ '1h': 38 * 60_000, '6h': 2 * 3_600_000 + 12 * 60_000, '5m': 60_000 });
+    // The warming pool is outside the Raydium universe: 3 scoreable Raydium pools remain.
+    expect(by.get(R_USDC)!.lp!.universe).toBe(3);
+    // Dust TVL on Orca (TTWO / SOL TVL $5k → make it $50 via the API): not scoreable, with the reason.
+    await resetDb();
+    const dust = await seed({ windows: complete(ALL_WINDOWS), script: { orca: [orcaPoolJson({ address: O_USDC, mintA: NVDAX, symA: 'NVDAx', mintB: USDC, symB: 'USDC', feeRate: 400, adaptive: false, tvl: 317_000, volume24h: 814_000, fees24h: 3_256 }), orcaPoolJson({ address: T_O_SOL, mintA: TTWO, symA: 'TTWO', mintB: WSOL, symB: 'SOL', feeRate: 3000, adaptive: false, tvl: 50, volume24h: 20_000, fees24h: 60 })] } });
+    const t = await dust.api<AssetPoolsResponse>(`/api/assets/${TTWO}/pools?timeframe=1h`);
+    const o = t.pools.find((p) => p.address === T_O_SOL)!;
+    expect(o.lp).toBeNull();
+    expect(o.lpReason).toContain('under $100 of liquidity');
+    // A LaunchLab-migrated CPMM pool (creator fee on top of the trade fee): the creator bucket never enters the basis,
+    // the trade fee's LP share is known (84 %), so the pool is scored like any other; the swapper's 1.25 % rate is not estimated from.
+    await resetDb();
+    const launch = await seed({ windows: complete(ALL_WINDOWS), script: { raydium: [{ ...raydiumPoolJson({ id: T_R_USDC, mintA: TTWO, symA: 'TTWO', mintB: USDC, symB: 'USDC', feeRate: 0.0125, dayVolume: 50_000, tvl: 10_000 }), launchMigratePool: true, config: { tradeFeeRate: 2_500, protocolFeeRate: 120_000, fundFeeRate: 40_000, creatorFeeRate: 10_000 }, day: { volume: 50_000, volumeFee: 125 } }] } });
+    const l = await launch.api<AssetPoolsResponse>(`/api/assets/${TTWO}/pools?timeframe=1h`);
+    const lr = l.pools.find((p) => p.address === T_R_USDC)!;
+    expect(lr.lpFeeShare).toBeCloseTo(0.84, 9);
+    expect(lr.fees['1h']!.usd).toBeCloseTo(4_000 * 0.0025 * 0.84, 9); // on-chain trade fee × LP share
+    expect(lr.lp).toMatchObject({ family: 'raydium', feeSource: 'onchain' });
+    expect(lr.lp!.lpFeesUsd).toBeCloseTo(4_000 * 0.0025 * 0.84, 9);
+    expect(lr.lpReason).toBeNull();
+    // An unknown LP share (no fee config at all) still means no fee and no score.
+    await resetDb();
+    const noCfg = await seed({ windows: complete(ALL_WINDOWS), script: { raydium: [{ ...raydiumPoolJson({ id: T_R_USDC, mintA: TTWO, symA: 'TTWO', mintB: USDC, symB: 'USDC', feeRate: 0.0025, dayVolume: 50_000, tvl: 10_000 }), config: null }] } });
+    const n = await noCfg.api<AssetPoolsResponse>(`/api/assets/${TTWO}/pools?timeframe=1h`);
+    const nr = n.pools.find((p) => p.address === T_R_USDC)!;
+    expect(nr.fees['1h']).toBeNull();
+    expect(nr.lp).toBeNull();
+    expect(nr.lpReason).toContain('LP share of the swap fee is unknown');
+  });
+
+  it('24H: Raydium / Orca scored from the protocol API aggregates × LP share (provenance native), no local observation needed', async () => {
+    const { api } = await seed();
+    const res = await api<AssetPoolsResponse>(`/api/assets/${NVDAX}/pools?timeframe=24h`);
+    const by = new Map(res.pools.map((p) => [p.address, p]));
+    const r = by.get(R_USDC)!;
+    expect(r.windowSource['24h']).toBe('api');
+    expect(r.lp).toMatchObject({ family: 'raydium', feeSource: 'native', volumeUsd: 1_690_000, liquidityUsd: 3_100_000 });
+    expect(r.lp!.lpFeesUsd).toBeCloseTo(1_690_000 * 0.001 * 0.84, 6);
+    const o = by.get(O_USDC)!;
+    expect(o.lp).toMatchObject({ family: 'orca', feeSource: 'native', volumeUsd: 814_000 });
+    expect(o.lp!.lpFeesUsd).toBeCloseTo(3_256 * 0.87, 6);
+    expect(by.get(M_USDC)!.lp).toMatchObject({ family: 'meteora', feeSource: 'native', volumeUsd: 300_000 });
+  });
+
+  it('5M: Raydium / Orca score their rolling on-chain window while Meteora scores its last complete 5-minute bucket — honest per venue, never normalised', async () => {
+    const { api, core } = await seed({ windows: complete(ALL_WINDOWS) });
+    await api<AssetListResponse>('/api/assets?timeframe=5m');
+    await core.tick();
+    const res = await api<AssetPoolsResponse>(`/api/assets/${NVDAX}/pools?timeframe=5m`);
+    const by = new Map(res.pools.map((p) => [p.address, p]));
+    const r = by.get(R_USDC)!;
+    expect(r.lp).toMatchObject({ family: 'raydium', volumeUsd: 5_000, feeSource: 'onchain' });
+    expect(r.lp!.window).toMatchObject({ partial: true, buckets: 30 }); // rolling, 10-second buckets
+    expect(r.windowSource['5m']).toBe('onchain');
+    const m = by.get(M_USDC)!;
+    expect(m.lp).toMatchObject({ family: 'meteora', volumeUsd: 1_000, feeSource: 'native' });
+    expect(m.lp!.window).toMatchObject({ partial: false, buckets: 1 }); // the last complete 5-minute interval, as before
+    expect(m.windowSource['5m']).toBe('meteora');
+  });
+
+  it('the DEX row filter is presentation only: the same scores whatever is displayed; the venue block always shows every venue', async () => {
+    const { api } = await seed({ windows: complete(ALL_WINDOWS) });
+    const list = await api<AssetListResponse>('/api/assets?timeframe=1h');
+    const nv = list.items.find((a) => a.mint === NVDAX)!;
+    const pools = await api<AssetPoolsResponse>(`/api/assets/${NVDAX}/pools?timeframe=1h&dex=orca`);
+    expect(pools.pools.find((p) => p.address === R_USDC)!.lp).toEqual(nv.lpVenues.find((v) => v.family === 'raydium')!.usdc!.lp);
+    const card = (dex: 'all' | 'orca') => renderToStaticMarkup(createElement(AssetCard, { a: nv, timeframe: '1h', lpReady: true, othersOpen: false, onToggleOthers: () => undefined, dex }));
+    for (const dex of ['all', 'orca'] as const) {
+      const html = card(dex);
+      expect(html).toContain('class="lp-venues"');
+      for (const name of ['METEORA', 'RAYDIUM', 'ORCA']) expect(html).toContain(`>${name}<`);
+      expect(html).toContain(`>${nv.lpVenues.find((v) => v.family === 'raydium')!.usdc!.lp.score}<`);
+    }
+    expect(card('orca')).not.toContain('>RAYDIUM · CLMM<');
+    expect(card('all')).toContain('>RAYDIUM · CLMM<');
+  });
+
+  it('partial DEX failure: an Orca outage withholds Orca scores only; Meteora and Raydium scores are unchanged', async () => {
+    let t = Date.now();
+    const { api, core, script } = await seed({ windows: complete(ALL_WINDOWS), now: () => t });
+    const before = await api<AssetListResponse>('/api/assets?timeframe=1h');
+    script.fail = { orca: 100 };
+    t += 70_000; // every value expires; the next background pass refreshes Meteora and Raydium, Orca fails
+    await core.tick();
+    const after = await api<AssetListResponse>('/api/assets?timeframe=1h');
+    expect(after.lpReadyByVenue).toEqual({ meteora: true, raydium: true, orca: false });
+    const nvB = before.items.find((a) => a.mint === NVDAX)!;
+    const nvA = after.items.find((a) => a.mint === NVDAX)!;
+    expect(nvA.bestLpUsdc!.lp).toEqual(nvB.bestLpUsdc!.lp);
+    const venue = (a: AssetListItem, f: string) => a.lpVenues.find((v) => v.family === f)!;
+    const noWindow = (lp: AssetListItem['bestLpUsdc']) => ({ ...lp!.lp, window: null }); // the rolling on-chain window moved on by 70 s
+    expect(noWindow(venue(nvA, 'raydium').usdc)).toEqual(noWindow(venue(nvB, 'raydium').usdc));
+    expect(venue(nvA, 'orca')).toMatchObject({ ready: false, usdc: null, sol: null });
+  });
+
+  it('LIVE_DEX_SCOPE=meteora: a single Meteora venue, nothing else refreshed or scored', async () => {
+    const { api, calls } = await seed({ vars: { LIVE_DEX_SCOPE: 'meteora' } });
+    const list = await api<AssetListResponse>('/api/assets?timeframe=1h');
+    expect(list.items.find((a) => a.mint === NVDAX)!.lpVenues.map((v) => v.family)).toEqual(['meteora']);
+    expect(calls.some((u) => /raydium|orca/.test(new URL(u).host))).toBe(false);
+  });
+
+  it('research snapshots record the venue of the headline pools and one row per venue / quote with that venue\'s score', async () => {
+    const { api, core } = await seed({ windows: complete(ALL_WINDOWS) });
+    await api<AssetListResponse>('/api/assets?timeframe=1h');
+    const t = Date.now();
+    const live = core.snapshot({ tf: '1h', tokens: [NVDAX, TTWO], assets: core.universeAssets(), mode: 'visible' });
+    const svc = new UnderlyingService({ client: null, log: silentLogger, now: () => t, skipProbe: true });
+    const assets = [{ mint: NVDAX, symbol: 'NVDAx', name: 'NVDAx', issuer_id: 'backpack', asset_type: 'stock' as const, underlying_symbol: 'NVDA', underlying_name: 'NVIDIA', isin: null, metadata_json: JSON.stringify({ exchange: 'US' }), current_transfer_fee_bps: 0 }];
+    const poolsByMint = new Map(core.universeAssets().map((a) => [a.mint, a.pools.map((p) => ({ address: p.address, quoteMint: p.quoteMint, family: p.dexId.startsWith('meteora') ? 'meteora' : p.dexId.startsWith('raydium') ? 'raydium' : 'orca' }))]));
+    const { rows } = buildResearchRows({ now: t, bucketAt: bucketOf(t), assets, live, poolsByMint, underlying: svc });
+    expect(rows).toHaveLength(1);
+    const row = rows[0]!;
+    expect(row).toMatchObject({ bestUsdcPool: M_USDC, bestSolPool: M_SOL, bestSolDex: 'meteora', bestUsdcDex: 'meteora' });
+    expect(row.venues.map((v) => [v.dex, v.quote, v.pool]).sort()).toEqual(
+      [
+        ['meteora', 'USDC', M_USDC],
+        ['meteora', 'SOL', M_SOL],
+        ['raydium', 'USDC', R_USDC],
+        ['raydium', 'SOL', live.bestLpByVenue[NVDAX]!.raydium!.SOL!.address],
+        ['orca', 'USDC', O_USDC],
+      ].sort(),
+    );
+    for (const v of row.venues) {
+      expect(v.lp1h).toBe(live.lp[v.pool]!.score);
+      expect(v.fees1h).toBe(live.lp[v.pool]!.lpFeesUsd); // LP-attributable, the score's own input — never the gross swap fee
+    }
+    expect(row.venues.find((v) => v.dex === 'raydium' && v.quote === 'USDC')!.fees1h).toBeCloseTo(60_000 * 0.0025 * 0.84, 6);
+    expect(row.venues.find((v) => v.dex === 'orca')!.fees1h).toBeCloseTo(30_000 * 0.0025, 6);
+    expect(await storeResearch(env.DB, rows)).toBe(1 + row.venues.length);
+    const stored = await env.DB.prepare('SELECT dex, quote, pool, lp_1h, tvl FROM lp_venue_snapshots WHERE mint = ?1 ORDER BY dex, quote').bind(NVDAX).all<{ dex: string; quote: string; pool: string; lp_1h: number; tvl: number }>();
+    expect(stored.results.length).toBe(5);
+    expect(stored.results.find((r) => r.dex === 'raydium' && r.quote === 'USDC')).toMatchObject({ pool: R_USDC, tvl: 3_100_000 });
+    const head = await env.DB.prepare('SELECT best_sol_dex, best_usdc_dex FROM underlying_snapshots WHERE mint = ?1').bind(NVDAX).first<{ best_sol_dex: string; best_usdc_dex: string }>();
+    expect(head).toEqual({ best_sol_dex: 'meteora', best_usdc_dex: 'meteora' });
+    // Idempotent per bucket; retention removes both tables' rows beyond the cutoff.
+    expect(await storeResearch(env.DB, rows)).toBe(1 + row.venues.length);
+    expect((await env.DB.prepare('SELECT COUNT(*) AS n FROM lp_venue_snapshots').first<{ n: number }>())!.n).toBe(5);
+    expect(await pruneResearch(env.DB, t + 91 * 86_400_000, 90 * 86_400_000)).toBe(6);
+    expect((await env.DB.prepare('SELECT COUNT(*) AS n FROM lp_venue_snapshots').first<{ n: number }>())!.n).toBe(0);
+  });
+});
+
+// ---- UI -------------------------------------------------------------------------------------
+
+describe('per-venue score UI', () => {
+  it('pool-cell tooltip names the venue the score ranks within and the non-equivalence across DEXes', () => {
+    const lp = { score: 91, estimated: false, feeSource: 'onchain' as const, feeYield: 0.001, turnover: 0.4, volumeUsd: 20_000, lpFeesUsd: 20, liquidityUsd: 50_000, percentiles: { feeYield: 95, turnover: 90, volume: 80 }, universe: 61, family: 'raydium', thin: false, window: null };
+    const t = lpTitle(lp, '1h');
+    expect(t).toContain('LP Score ranks this pool against other scoreable Raydium pools for the selected timeframe');
+    expect(t).toContain('Percentiles among 61 eligible Raydium pools');
+    expect(t).toContain('a Raydium score is not claimed to be equivalent to the same score on another DEX');
+  });
+
+  it('the venue block: one compact line per DEX, SOL and USDC each, — with the reason when a venue is warming or has no scoreable pool', () => {
+    const lp = (score: number, family: string) => ({ score, estimated: false, feeSource: 'onchain' as const, feeYield: 0.001, turnover: 0.4, volumeUsd: 20_000, lpFeesUsd: 20, liquidityUsd: 50_000, percentiles: { feeYield: 95, turnover: 90, volume: 80 }, universe: 61, family, thin: false, window: null });
+    const best = (address: string, family: string, score: number, pair: string) => ({ address, family, dexName: family === 'raydium' ? 'Raydium' : 'Meteora', pair, info: null, lp: lp(score, family) });
+    const html = renderToStaticMarkup(
+      createElement(LpVenues, {
+        timeframe: '1h',
+        venues: [
+          { family: 'meteora', name: 'Meteora', ready: true, sol: best('m-s', 'meteora', 82, 'NFLX / SOL'), usdc: best('m-u', 'meteora', 79, 'NFLX / USDC') },
+          { family: 'raydium', name: 'Raydium', ready: true, sol: best('r-s', 'raydium', 67, 'NFLX / SOL'), usdc: best('r-u', 'raydium', 91, 'NFLX / USDC') },
+          { family: 'orca', name: 'Orca', ready: false, sol: null, usdc: null },
+        ],
+      }),
+    );
+    expect(html).toContain('>METEORA<');
+    expect(html).toContain('>RAYDIUM<');
+    expect(html).toContain('>ORCA<');
+    expect((html.match(/class="lp-venue-k">SOL</g) ?? []).length).toBe(3);
+    for (const s of [82, 79, 67, 91]) expect(html).toContain(`>${s}<`);
+    expect(html).toContain('Orca LP Scores are warming up');
+    expect(html).toContain('ranked against other scoreable Raydium pools only');
+    expect(html).toContain('NFLX / USDC · Raydium');
+    expect(html).not.toMatch(/best overall|winner/i);
+  });
+});

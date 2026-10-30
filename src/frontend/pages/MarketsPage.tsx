@@ -1,6 +1,8 @@
 import { useCallback, useEffect, useMemo, useState } from 'react';
 import type { FiltersResponse } from '../../shared/api-types';
 import { ASSET_TYPE_LABELS, DEFAULT_TIMEFRAME, LP_SORT_ALIASES, QUOTE_FILTERS, SORT_FIELDS, TIMEFRAMES, type AssetSortField, type QuoteFilter, type SortDirection, type Timeframe } from '../../shared/domain';
+import { DEX_FILTERS, type DexFilter } from '../../shared/venues';
+import { TOKEN_VOLUME_TEXT } from '../components/DexVolume';
 import { AssetBatch } from '../components/AssetBatch';
 import { EmptyState, ErrorBanner } from '../components/common';
 import { Icon } from '../components/Icon';
@@ -26,6 +28,8 @@ export function MarketsPage() {
   const status = qs.get('status') ?? '';
   const fee = pick(qs.get('fee'), ['all', 'none', 'bearing'] as const, 'all');
   const quote = pick<QuoteFilter>(qs.get('quote'), QUOTE_FILTERS, 'all');
+  // DEX filter: which tracked venue's pools the cards show; it never changes which assets are listed.
+  const dex = pick<DexFilter>(qs.get('dex'), DEX_FILTERS, 'all');
   const newOnly = qs.get('new') === '1';
   const includeAll = qs.get('all') === '1';
   const [search, setSearch] = useState(qs.get('q') ?? '');
@@ -90,7 +94,7 @@ export function MarketsPage() {
   const openMint = qs.get('open');
   // Stable, so memoised cards do not re-render when the page does.
   const onToggleOthers = useCallback((mint: string, open: boolean) => setQs({ open: open ? mint : null }), [setQs]);
-  const activeFilters = [type, issuer, status, fee !== 'all', quote !== 'all', newOnly, includeAll].filter(Boolean).length;
+  const activeFilters = [type, issuer, status, fee !== 'all', quote !== 'all', dex !== 'all', newOnly, includeAll].filter(Boolean).length;
   const filtered = activeFilters > 0 || Boolean(debounced);
   const tf = TIMEFRAME_SHORT[timeframe];
   const clearFilters = () =>
@@ -102,6 +106,7 @@ export function MarketsPage() {
       quote: null,
       new: null,
       all: null,
+      dex: null,
       q: null,
     });
 
@@ -120,8 +125,18 @@ export function MarketsPage() {
             </span>
             <select className={sort !== 'volume' ? 'is-set' : undefined} value={sort} onChange={(e) => onSortField(e.target.value as AssetSortField)} aria-label="Sort by">
               <option value="volume">{tf} token volume</option>
-              <option value="lp_sol">{tf} SOL LP score</option>
-              <option value="lp_usdc">{tf} USDC LP score</option>
+              <optgroup label="Meteora LP Score">
+                <option value="lp_sol">{tf} SOL LP score</option>
+                <option value="lp_usdc">{tf} USDC LP score</option>
+              </optgroup>
+              <optgroup label="Raydium LP Score (Raydium pools only)">
+                <option value="lp_sol_raydium">{tf} SOL LP score · Raydium</option>
+                <option value="lp_usdc_raydium">{tf} USDC LP score · Raydium</option>
+              </optgroup>
+              <optgroup label="Orca LP Score (Orca pools only)">
+                <option value="lp_sol_orca">{tf} SOL LP score · Orca</option>
+                <option value="lp_usdc_orca">{tf} USDC LP score · Orca</option>
+              </optgroup>
               <option value="vol_tvl">{tf} Vol/TVL</option>
               <option value="sol_vol_tvl">{tf} SOL Vol/TVL</option>
               <option value="usdc_vol_tvl">{tf} USDC Vol/TVL</option>
@@ -165,7 +180,7 @@ export function MarketsPage() {
                 </span>
                 <span
                   className="stat"
-                  title={`Sum of live (≤ 60 s) Jupiter token-level volume for the selected timeframe over ${first.stats.liveCount} assets with live data — not Meteora pool volume`}
+                  title={`Sum of live (≤ 60 s) token-level volume for the selected timeframe over ${first.stats.liveCount} assets with live data. ${TOKEN_VOLUME_TEXT}`}
                 >
                   <b>{formatUsdCompact(first.stats.totalVolume)}</b>
                   <span className="stat-label">{TIMEFRAME_SHORT[shownTf]} token volume</span>
@@ -202,6 +217,18 @@ export function MarketsPage() {
             <option value="sol">Quote pools: SOL</option>
             <option value="usdc">Quote pools: USDC</option>
             <option value="both">Quote pools: Both</option>
+          </select>
+          <select
+            className={dex !== 'all' ? 'is-set' : undefined}
+            value={dex}
+            onChange={(e) => setQs({ dex: e.target.value === 'all' ? null : e.target.value })}
+            aria-label="DEX pools"
+            title="Which tracked DEX's pools the cards show (Meteora, Raydium or Orca). Filters displayed pools only — assets are not filtered"
+          >
+            <option value="all">DEX pools: All</option>
+            <option value="meteora">DEX pools: Meteora</option>
+            <option value="raydium">DEX pools: Raydium</option>
+            <option value="orca">DEX pools: Orca</option>
           </select>
           <select
             className={fee !== 'all' ? 'is-set' : undefined}
@@ -259,6 +286,7 @@ export function MarketsPage() {
             onToggleOthers={onToggleOthers}
             exclude={excludedBefore(summaries, offset)}
             onSummary={onSummary}
+            dex={dex}
           />
         ))}
       </div>
