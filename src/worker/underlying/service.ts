@@ -21,7 +21,7 @@ import { ProviderError } from '../lib/http';
 import { mapWithConcurrency } from '../lib/util';
 import { DATA_BASE, NotEntitledError, TRADING_BASES, type AlpacaAsset, type AlpacaClient, type AlpacaFeed, type CalendarDay, type RawQuote, type RawSnapshot } from './alpaca';
 import { allMarketStatus } from './exchanges';
-import type { UnderlyingMapping } from './mapping';
+import { withinListing, type UnderlyingMapping } from './mapping';
 import { QUALITY, selectReference, type LastClose, type ReferenceResult } from './reference';
 import { NEW_YORK, classifyUsSession, shiftDate, zonedParts, zonedTime, type UsSessionState } from './session';
 
@@ -356,7 +356,9 @@ export class UnderlyingService {
         const st = this.state(s);
         const snap = snaps.get(s);
         if (snap) {
-          st.snapshot = snap;
+          // Daily bars dated before the current instrument listed under a reused ticker are a predecessor's: never a previous close here.
+          const own = (b: typeof snap.dailyBar) => (b && withinListing(s, zonedParts(b.t, NEW_YORK).date) ? b : null);
+          st.snapshot = { ...snap, dailyBar: own(snap.dailyBar), prevDailyBar: own(snap.prevDailyBar) };
           st.snapshotAt = at;
         }
       }
@@ -445,7 +447,11 @@ export class UnderlyingService {
       try {
         const bars = await client.dailyBars(want.filter((s) => !got.has(s)), feed, startMs, endMs);
         for (const [symbol, list] of bars) {
-          const usable = list.filter((b) => zonedParts(b.t, NEW_YORK).date <= sess.lastCloseDate! && Number.isFinite(b.c) && b.c > 0);
+          // Bars dated before the current instrument's first trading day belong to a previous holder of the ticker.
+          const usable = list.filter((b) => {
+            const date = zonedParts(b.t, NEW_YORK).date;
+            return date <= sess.lastCloseDate! && withinListing(symbol, date) && Number.isFinite(b.c) && b.c > 0;
+          });
           const last = usable[usable.length - 1];
           if (!last) continue;
           const date = zonedParts(last.t, NEW_YORK).date;
@@ -469,7 +475,7 @@ export class UnderlyingService {
       if (got.has(s)) continue;
       const st = this.state(s);
       const candidates = [st.snapshot?.dailyBar, st.snapshot?.prevDailyBar].filter((b): b is NonNullable<typeof b> => !!b && b.c > 0);
-      const match = candidates.find((b) => zonedParts(b.t, NEW_YORK).date === sess.lastCloseDate);
+      const match = candidates.find((b) => zonedParts(b.t, NEW_YORK).date === sess.lastCloseDate && withinListing(s, sess.lastCloseDate));
       if (match) st.lastClose = { price: match.c, date: sess.lastCloseDate!, closeAt: closeAtFor(sess.lastCloseDate!), feed: 'iex_daily' };
     }
   }
@@ -486,6 +492,7 @@ export class UnderlyingService {
       const flagged = new Map<string, string>();
       for (const sp of splits) {
         const ex = sp.exDate ?? sp.processDate;
+        if (!withinListing(sp.symbol, ex)) continue; // a predecessor's corporate action under a reused ticker
         // In effect from two days before the ex-date (issuer / token repricing may lead) until two days after.
         if (ex && ex >= shiftDate(today, -2) && ex <= shiftDate(today, 2)) flagged.set(sp.symbol, `${sp.kind} ${sp.oldRate ?? '?'}:${sp.newRate ?? '?'} ex ${ex}`);
       }

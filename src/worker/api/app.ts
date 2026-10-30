@@ -216,7 +216,7 @@ export function createApp(opts: AppOptions = {}) {
     c.header('cache-control', 'no-store');
     const body: Record<string, unknown> = {
       coverage: mappingCoverage(mappings),
-      mappings: mappings.map((m) => ({ mint: m.mint, symbol: assets.find((a) => a.mint === m.mint)?.symbol, type: m.type, providerSymbol: m.providerSymbol, market: m.market, priced: m.priced, reason: m.reason, provenance: m.provenance })),
+      mappings: mappings.map((m) => ({ mint: m.mint, symbol: assets.find((a) => a.mint === m.mint)?.symbol, type: m.type, providerSymbol: m.providerSymbol, market: m.market, priced: m.priced, reason: m.reason, provenance: m.provenance, listedFrom: m.listedFrom })),
       ...(diag as object),
     };
     return c.json(body);

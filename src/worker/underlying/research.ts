@@ -60,6 +60,12 @@ export interface ResearchRow {
   bestUsdcDex: string | null;
   /** Best scoreable pool per venue and quote at capture time (each score relative to that venue's pools only). */
   venues: ResearchVenueRow[];
+  /** Regular-market open of the snapshot's trading day (epoch ms) and the bucket's offset from it in minutes; null outside a trading day. */
+  sessionOpenAt: number | null;
+  minutesFromOpen: number | null;
+  /** Σ live 1H volume / LP-attributable fees over the asset's eligible pools per venue (null when any active pool lacks the figure). */
+  dexVol1h: Record<'meteora' | 'raydium' | 'orca', number | null>;
+  dexFees1h: Record<'meteora' | 'raydium' | 'orca', number | null>;
 }
 
 export interface ResearchVenueRow {
@@ -78,6 +84,7 @@ const COLUMNS = [
   'best_sol_pool', 'best_usdc_pool', 'sol_tvl', 'usdc_tvl', 'sol_vol_1h', 'usdc_vol_1h', 'sol_vol_24h', 'usdc_vol_24h',
   'sol_fees_1h', 'usdc_fees_1h', 'sol_lp_1h', 'usdc_lp_1h', 'sol_vol_tvl_1h', 'usdc_vol_tvl_1h',
   'token_vol_1h', 'token_vol_24h', 'transfer_fee_bps', 'unavailable', 'best_sol_dex', 'best_usdc_dex',
+  'session_open_at', 'minutes_from_open', 'dex_vol_1h_meteora', 'dex_vol_1h_raydium', 'dex_vol_1h_orca', 'dex_fees_1h_meteora', 'dex_fees_1h_raydium', 'dex_fees_1h_orca',
 ] as const;
 
 export function researchInsert(db: D1Database, r: ResearchRow): D1PreparedStatement {
@@ -87,6 +94,7 @@ export function researchInsert(db: D1Database, r: ResearchRow): D1PreparedStatem
     r.bestSolPool, r.bestUsdcPool, r.solTvl, r.usdcTvl, r.solVol1h, r.usdcVol1h, r.solVol24h, r.usdcVol24h,
     r.solFees1h, r.usdcFees1h, r.solLp1h, r.usdcLp1h, r.solVolTvl1h, r.usdcVolTvl1h,
     r.tokenVol1h, r.tokenVol24h, r.transferFeeBps, r.unavailable, r.bestSolDex, r.bestUsdcDex,
+    r.sessionOpenAt, r.minutesFromOpen, r.dexVol1h.meteora, r.dexVol1h.raydium, r.dexVol1h.orca, r.dexFees1h.meteora, r.dexFees1h.raydium, r.dexFees1h.orca,
   ];
   return db.prepare(`INSERT OR IGNORE INTO underlying_snapshots (${COLUMNS.join(', ')}) VALUES (${COLUMNS.map((_, i) => `?${i + 1}`).join(', ')})`).bind(...values);
 }

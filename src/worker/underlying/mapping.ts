@@ -38,6 +38,12 @@ export interface UnderlyingMapping {
   cusip: string | null;
   /** Which issuer facts established the mapping, e.g. "xstocks:mic=XNAS", "backpack:exchange=US". */
   provenance: string;
+  /**
+   * First trading date (YYYY-MM-DD, New York) of the CURRENT instrument under the provider symbol, when the ticker is
+   * known to have been used by a different security before; provider data dated earlier must never be attached to this
+   * underlying. Null when no reassignment is known.
+   */
+  listedFrom: string | null;
   /** True when v1 prices this underlying. */
   priced: boolean;
   /** Why not priced. */
@@ -57,6 +63,19 @@ const COMMODITY_ETF_TICKERS = new Set(['GLD', 'IAU', 'GLDM', 'SGOL', 'BAR', 'AAA
  * represent private-market exposure, not the listed security, and stay unpriced.
  */
 const PRIVATE_ISSUERS = new Set(['prestocks', 'tessera']);
+/**
+ * Provider symbols whose history does not belong to one instrument. Space Exploration Technologies Corp. listed on
+ * Nasdaq on 12 June 2026; Nasdaq records that the ticker SPCX was used by a different security before, so bars,
+ * corporate actions or stored history dated before that day are the predecessor's and are never associated with SpaceX.
+ */
+export const REFERENCE_LISTED_FROM: Readonly<Record<string, string>> = { SPCX: '2026-06-12' };
+
+/** True when provider data dated `date` (YYYY-MM-DD, New York) may be attributed to the current instrument behind `symbol`. */
+export function withinListing(symbol: string | null | undefined, date: string | null | undefined): boolean {
+  if (!symbol || !date) return true;
+  const from = REFERENCE_LISTED_FROM[symbol.toUpperCase()];
+  return from === undefined || date >= from;
+}
 
 interface IssuerMeta {
   exchange?: string | null;
@@ -81,6 +100,7 @@ const unmapped = (a: MappableAsset, type: UnderlyingType, reason: 'private' | 'u
   providerSymbol: null,
   cusip: null,
   provenance,
+  listedFrom: null,
   priced: false,
   reason,
 });
@@ -145,6 +165,7 @@ export function mapUnderlying(a: MappableAsset): UnderlyingMapping {
     providerSymbol: ticker,
     cusip,
     provenance: type === 'commodity' ? `${provenance} (US-listed commodity fund ${ticker})` : provenance,
+    listedFrom: REFERENCE_LISTED_FROM[ticker] ?? null,
     priced: true,
     reason: null,
   };

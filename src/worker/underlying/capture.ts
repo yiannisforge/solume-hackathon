@@ -4,7 +4,8 @@
  * from the live service's current values plus the underlying reference.
  */
 import { USDC_MINT, WSOL_MINT } from '../../shared/eligibility';
-import type { LiveResponse } from '../live/core';
+import { lpInputFor, type LiveResponse } from '../live/core';
+import { NEW_YORK, zonedTime } from './session';
 import { mapUnderlying, type MappableAsset, type UnderlyingMapping } from './mapping';
 import type { ResearchRow, ResearchVenueRow } from './research';
 import { dexFamily } from '../../shared/eligibility';
@@ -120,10 +121,49 @@ function bestPool(live: LiveResponse, mint: string, quote: 'SOL' | 'USDC', pools
   return best;
 }
 
+type Venue = 'meteora' | 'raydium' | 'orca';
+const VENUES: Venue[] = ['meteora', 'raydium', 'orca'];
+
+/** Share of a venue's 24 h volume that the pools carrying a 1H figure must hold before their sum stands for the venue (the volume split's rule). */
+export const VENUE_ACTIVITY_COVERAGE = 0.95;
+
+/**
+ * Σ live 1H volume and LP-attributable 1H fees over the asset's eligible pools, per venue. Pools without the 1H
+ * figure (unmonitored, warming, unknown LP share) are left out; the sum is kept only when the pools that have
+ * it hold ≥ 95 % of the venue's 24 h volume among its active pools — the same coverage rule as the DEX volume
+ * split — otherwise null, never a silent undercount. Idle pools (no 24 h volume) contribute nothing.
+ */
+export function venueActivity(live: LiveResponse, pools: { address: string; family?: string }[], coverage = VENUE_ACTIVITY_COVERAGE): { vol: Record<Venue, number | null>; fees: Record<Venue, number | null> } {
+  const vol: Record<Venue, number | null> = { meteora: null, raydium: null, orca: null };
+  const fees: Record<Venue, number | null> = { meteora: null, raydium: null, orca: null };
+  for (const v of VENUES) {
+    const mine = pools.filter((p) => (p.family ?? dexFamily(live.pools[p.address]?.dexId ?? '')) === v).map((p) => live.pools[p.address]).filter((p): p is NonNullable<typeof p> => !!p && !p.missing);
+    const active = mine.filter((p) => (p.volume['24h'] ?? 0) > 0);
+    if (active.length === 0) continue;
+    const total24h = active.reduce((s, p) => s + (p.volume['24h'] ?? 0), 0);
+    const inputs = active.map((p) => ({ p, i: lpInputFor(p, '1h') }));
+    const withVol = inputs.filter(({ i }) => i !== null && i.volumeUsd !== null);
+    const withFee = inputs.filter(({ i }) => i !== null && i.lpFees !== null);
+    const covered = (xs: typeof inputs) => xs.reduce((s, { p }) => s + (p.volume['24h'] ?? 0), 0) >= coverage * total24h;
+    if (withVol.length > 0 && covered(withVol)) vol[v] = withVol.reduce((s, { i }) => s + i!.volumeUsd!, 0);
+    if (withFee.length > 0 && covered(withFee)) fees[v] = withFee.reduce((s, { i }) => s + i!.lpFees!.usd, 0);
+  }
+  return { vol, fees };
+}
+
+/** The trading day's regular-market open for the snapshot's instant (null outside a trading day or without a calendar). */
+export function sessionOpenFor(underlying: Pick<UnderlyingService, 'session'>, now: number): number | null {
+  const s = underlying.session(now);
+  if (!s?.day) return null;
+  return zonedTime(s.day.date, s.day.open, NEW_YORK);
+}
+
 /** One row per mapped (priced or not) asset with a live token price; no row when nothing live is known for the token. */
 export function buildResearchRows(input: CaptureInput): { rows: ResearchRow[]; mappings: UnderlyingMapping[] } {
   const rows: ResearchRow[] = [];
   const mappings: UnderlyingMapping[] = [];
+  const sessionOpenAt = sessionOpenFor(input.underlying, input.now);
+  const minutesFromOpen = sessionOpenAt === null ? null : Math.round((input.bucketAt - sessionOpenAt) / 60_000);
   for (const a of input.assets) {
     const m = mapUnderlying(a);
     mappings.push(m);
@@ -134,6 +174,7 @@ export function buildResearchRows(input: CaptureInput): { rows: ResearchRow[]; m
     const pools = input.poolsByMint.get(a.mint) ?? [];
     const sol = bestPool(input.live, a.mint, 'SOL', pools);
     const usdc = bestPool(input.live, a.mint, 'USDC', pools);
+    const activity = venueActivity(input.live, pools);
     rows.push({
       bucketAt: input.bucketAt,
       mint: a.mint,
@@ -170,6 +211,10 @@ export function buildResearchRows(input: CaptureInput): { rows: ResearchRow[]; m
       bestSolDex: sol ? 'meteora' : null,
       bestUsdcDex: usdc ? 'meteora' : null,
       venues: venueRows(input.live, a.mint),
+      sessionOpenAt,
+      minutesFromOpen,
+      dexVol1h: activity.vol,
+      dexFees1h: activity.fees,
     });
   }
   return { rows, mappings };

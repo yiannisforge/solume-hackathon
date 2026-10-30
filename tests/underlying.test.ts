@@ -20,7 +20,7 @@ import { syncRwaSources } from '../src/worker/services/source-sync';
 import { AlpacaClient, type CalendarDay } from '../src/worker/underlying/alpaca';
 import { buildResearchRows } from '../src/worker/underlying/capture';
 import { allMarketStatus, exchangeStatus, EXCHANGES } from '../src/worker/underlying/exchanges';
-import { mapUnderlying, mappingCoverage } from '../src/worker/underlying/mapping';
+import { mapUnderlying, mappingCoverage, withinListing } from '../src/worker/underlying/mapping';
 import { QUALITY, quoteMidpoint, selectReference, type LastClose } from '../src/worker/underlying/reference';
 import { bucketOf, pruneResearch, researchStats, storeResearch, type ResearchRow } from '../src/worker/underlying/research';
 import { namesAgree, UNDERLYING_TIMING, UnderlyingService } from '../src/worker/underlying/service';
@@ -62,6 +62,17 @@ describe('mapping by exact mint', () => {
     expect(ondo).toMatchObject({ priced: true, providerSymbol: 'AAPL', market: 'US', provenance: 'ondo:isin=US0378331005', cusip: '037833100' });
     const qqq = mapUnderlying(base({ mint: addr('QQQ-bp'), symbol: 'QQQ', asset_type: 'etf', underlying_symbol: 'QQQ', underlying_name: 'Invesco QQQ' }));
     expect(qqq).toMatchObject({ priced: true, type: 'etf', providerSymbol: 'QQQ' });
+    // SpaceX: Backpack's exact mint records a US listing, so it is priced against SPCX (Space Exploration Technologies
+    // Corp., Nasdaq). The ticker belonged to another security before SpaceX listed on 12 June 2026, so the mapping
+    // carries that date and provider data dated earlier is never attributed to SpaceX.
+    const spcx = mapUnderlying(base({ mint: 'SPCXxcqXj6e5dJDVNovHN8744zkbhM2bYudU45BimGb', symbol: 'SPCX', name: 'SpaceX - Backpack Securities', underlying_symbol: 'SPCX', underlying_name: 'SpaceX', metadata_json: JSON.stringify({ backpackSymbol: 'SPCX.US', exchange: 'US' }) }));
+    expect(spcx).toMatchObject({ priced: true, type: 'equity', providerSymbol: 'SPCX', market: 'US', provenance: 'backpack:exchange=US', listedFrom: '2026-06-12' });
+    expect(bp.listedFrom).toBeNull();
+    expect(withinListing('SPCX', '2026-06-11')).toBe(false);
+    expect(withinListing('SPCX', '2026-06-12')).toBe(true);
+    expect(withinListing('spcx', '2026-10-30')).toBe(true);
+    expect(withinListing('TTWO', '2001-01-01')).toBe(true);
+    expect(withinListing('SPCX', null)).toBe(true);
   });
 
   it('never maps by ticker alone: the same ticker without issuer listing evidence is unsupported; private / pre-IPO never gets a reference', () => {
@@ -486,6 +497,47 @@ describe('underlying service', () => {
     expect(svc.view(TTWO, { price: 205, at: t }, t)).toMatchObject({ reference: { price: 204.6, kind: 'overnight_quote', sourceLabel: 'Overnight indicative', isClose: false }, divergence: { comparison: 'TOKEN / UNDERLYING' } });
   });
 
+  it('reused ticker: provider bars and corporate actions dated before the current instrument listed are never attributed to it', async () => {
+    const SPCX = mapUnderlying(base({ mint: 'SPCXxcqXj6e5dJDVNovHN8744zkbhM2bYudU45BimGb', symbol: 'SPCX', name: 'SpaceX - Backpack Securities', underlying_symbol: 'SPCX', underlying_name: 'SpaceX', metadata_json: JSON.stringify({ backpackSymbol: 'SPCX.US', exchange: 'US' }) }));
+    const assets = {
+      SPCX: { symbol: 'SPCX', name: 'Space Exploration Technologies Corp. Class A Common Stock', exchange: 'NASDAQ', status: 'active', tradable: true, class: 'us_equity' },
+      TTWO: { symbol: 'TTWO', name: 'Take-Two Interactive Software, Inc.', exchange: 'NASDAQ', status: 'active', tradable: true, class: 'us_equity' },
+    };
+    // Saturday: the bars endpoint answers for SPCX only with a bar dated before 12 June 2026 (the predecessor's) and the
+    // snapshot's own daily bars are pre-listing too. TTWO keeps its ordinary last close from the same call.
+    const t = et('2026-10-31', '12:00');
+    const old = (c: number) => ({ latestQuote: { t: iso(et('2026-10-30', '15:59')), bp: c, ap: c + 0.2, bs: 1, as: 1, z: 'Q' }, latestTrade: null, minuteBar: null, dailyBar: bar('2026-06-11', 12.4), prevDailyBar: bar('2026-06-10', 12.5) });
+    const script: Script = { snapshots: { SPCX: old(300), TTWO: { ...old(203.5), dailyBar: null, prevDailyBar: null } }, bars: { SPCX: [bar('2026-06-10', 12.5)], TTWO: [bar('2026-06-10', 150), bar('2026-10-30', 203.69)] }, assets };
+    const svc = new UnderlyingService({ client: scriptedAlpaca(script, [], () => t), log: silentLogger, now: () => t, skipProbe: true });
+    await svc.request([SPCX, TTWO], { wait: true });
+    await svc.refreshNow();
+    expect(svc.view(TTWO, { price: 210, at: t }, t).reference).toMatchObject({ kind: 'last_close', price: 203.69 });
+    const v = svc.view(SPCX, { price: 310, at: t }, t);
+    expect(v.reference).toBeNull();
+    expect(v.divergence).toBeNull();
+    const d = svc.diagnostics(['SPCX'], t).symbols[0]!;
+    expect(d.mapping).toMatchObject({ listedFrom: '2026-06-12' });
+    expect(d.dailyBar).toBeNull();
+    expect(d.prevDailyBar).toBeNull();
+    // SpaceX's first trading day: a reverse split the predecessor took the day before (inside the +/-2-day window) is
+    // ignored for SPCX, while the same action on TTWO is still honoured; the pre-listing previous close is not used
+    // for the implausible-move check either, so SpaceX's own first quote is a valid reference.
+    const t2 = et('2026-06-12', '10:13');
+    const juneCal: CalendarDay[] = ['2026-06-10', '2026-06-11', '2026-06-12', '2026-06-15'].map((date) => ({ date, open: '09:30', close: '16:00', sessionOpen: '04:00', sessionClose: '20:00' }));
+    const q = (bp: number, prev: number) => ({ latestQuote: { t: iso(t2 - 1_000), bp, ap: bp + 0.1, bs: 1, as: 1, z: 'Q' }, latestTrade: null, minuteBar: null, dailyBar: null, prevDailyBar: bar('2026-06-11', prev) });
+    const script2: Script = {
+      calendar: juneCal,
+      snapshots: { SPCX: q(250, 12.4), TTWO: q(200, 199) },
+      assets,
+      splits: [{ symbol: 'SPCX', ex_date: '2026-06-11', process_date: '2026-06-11', old_rate: 10, new_rate: 1 }, { symbol: 'TTWO', ex_date: '2026-06-11', process_date: '2026-06-11', old_rate: 1, new_rate: 2 }],
+    };
+    const svc2 = new UnderlyingService({ client: scriptedAlpaca(script2, [], () => t2), log: silentLogger, now: () => t2, skipProbe: true });
+    await svc2.request([SPCX, TTWO], { wait: true });
+    await svc2.refreshNow();
+    expect(svc2.view(TTWO, { price: 201, at: t2 }, t2)).toMatchObject({ reference: null, unavailable: 'corporate_action' });
+    expect(svc2.view(SPCX, { price: 251, at: t2 }, t2)).toMatchObject({ reference: { price: 250.05, kind: 'quote_mid' }, unavailable: null });
+  });
+
   it('symbol verification: a ticker that is not an active US equity, or whose name contradicts the issuer, is withheld; a split in effect withholds divergence', async () => {
     const t = et('2026-10-27', '10:13');
     const script: Script = {
@@ -639,6 +691,10 @@ describe('research snapshots (D1)', () => {
     bestSolDex: null,
     bestUsdcDex: null,
     venues: [],
+    sessionOpenAt: null,
+    minutesFromOpen: null,
+    dexVol1h: { meteora: null, raydium: null, orca: null },
+    dexFees1h: { meteora: null, raydium: null, orca: null },
     bucketAt,
     mint,
     capturedAt: bucketAt + 3_000,

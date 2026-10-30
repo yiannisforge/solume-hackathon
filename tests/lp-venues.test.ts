@@ -20,7 +20,8 @@ import { loadLiveUniverse } from '../src/worker/live/universe';
 import { ingestPools } from '../src/worker/services/pool-ingest';
 import { syncRwaSources } from '../src/worker/services/source-sync';
 import { recomputeSummaries } from '../src/worker/services/summaries';
-import { buildResearchRows } from '../src/worker/underlying/capture';
+import { buildResearchRows, sessionOpenFor, venueActivity } from '../src/worker/underlying/capture';
+import { dexFamily as dexFamilyOf } from '../src/shared/eligibility';
 import { bucketOf, pruneResearch, storeResearch } from '../src/worker/underlying/research';
 import { UnderlyingService } from '../src/worker/underlying/service';
 import {
@@ -529,7 +530,30 @@ describe('per-venue LP Scores through the API', () => {
     }
     expect(row.venues.find((v) => v.dex === 'raydium' && v.quote === 'USDC')!.fees1h).toBeCloseTo(60_000 * 0.0025 * 0.84, 6);
     expect(row.venues.find((v) => v.dex === 'orca')!.fees1h).toBeCloseTo(30_000 * 0.0025, 6);
+    // Session-research fields: per-venue activity sums (complete venues only) and the open-relative stamp (null without a calendar).
+    expect(row.dexVol1h).toEqual({ meteora: 14_000, raydium: 81_000, orca: 30_000 });
+    expect(row.dexFees1h.meteora).toBeCloseTo(16, 6); // Meteora LP fees as reported: 12 000 × 0.1 % + 2 000 × 0.2 %
+    expect(row.dexFees1h.raydium).toBeCloseTo(81_000 * 0.0025 * 0.84, 6);
+    expect(row.dexFees1h.orca).toBeCloseTo(30_000 * 0.0025, 6);
+    expect(row.sessionOpenAt).toBeNull();
+    expect(row.minutesFromOpen).toBeNull();
+    // Coverage rule: a venue sum stands when the pools with a 1H figure hold ≥ 95 % of the venue's active 24 h volume.
+    const nvPools = core.universeAssets().find((x) => x.mint === NVDAX)!.pools.map((p) => ({ address: p.address, family: dexFamilyOf(p.dexId) }));
+    // Drop the smallest Raydium pool's window (26k of 2.125M 24h volume = 1.2 %): the Raydium sum still stands, without it.
+    const partial = { ...live, pools: { ...live.pools, [R_SOL_SMALL]: { ...live.pools[R_SOL_SMALL]!, volume: { ...live.pools[R_SOL_SMALL]!.volume, '1h': null }, windowStatus: { '1h': 'warming' as const } } } };
+    expect(venueActivity(partial, nvPools).vol.raydium).toBe(80_000);
+    // Drop the big Raydium pool's window (1.69M of 2.125M = 80 %): the sum would undercount → null; Meteora and Orca unaffected.
+    const missing = { ...live, pools: { ...live.pools, [R_USDC]: { ...live.pools[R_USDC]!, volume: { ...live.pools[R_USDC]!.volume, '1h': null }, windowStatus: { '1h': 'warming' as const } } } };
+    expect(venueActivity(missing, nvPools).vol).toEqual({ meteora: 14_000, raydium: null, orca: 30_000 });
+    expect(venueActivity(missing, nvPools).fees.raydium).toBeNull();
+    const cal = { date: '2026-11-02', open: '09:30', close: '16:00', sessionOpen: '04:00', sessionClose: '20:00' };
+    const fakeSession = { session: () => ({ session: 'pre_market' as const, tradingDate: cal.date, lastCloseDate: null, lastCloseAt: null, day: cal, nextChangeAt: null }) };
+    expect(sessionOpenFor(fakeSession, t)).toBe(Date.UTC(2026, 10, 2, 14, 30)); // 09:30 EST after the DST change
+    expect(sessionOpenFor({ session: () => null }, t)).toBeNull();
     expect(await storeResearch(env.DB, rows)).toBe(1 + row.venues.length);
+    const back = await env.DB.prepare('SELECT session_open_at, minutes_from_open, dex_vol_1h_raydium, dex_fees_1h_orca FROM underlying_snapshots WHERE mint = ?1').bind(NVDAX).first<{ session_open_at: number | null; minutes_from_open: number | null; dex_vol_1h_raydium: number; dex_fees_1h_orca: number }>();
+    expect(back).toMatchObject({ session_open_at: null, minutes_from_open: null, dex_vol_1h_raydium: 81_000 });
+    expect(back!.dex_fees_1h_orca).toBeCloseTo(75, 6);
     const stored = await env.DB.prepare('SELECT dex, quote, pool, lp_1h, tvl FROM lp_venue_snapshots WHERE mint = ?1 ORDER BY dex, quote').bind(NVDAX).all<{ dex: string; quote: string; pool: string; lp_1h: number; tvl: number }>();
     expect(stored.results.length).toBe(5);
     expect(stored.results.find((r) => r.dex === 'raydium' && r.quote === 'USDC')).toMatchObject({ pool: R_USDC, tvl: 3_100_000 });
