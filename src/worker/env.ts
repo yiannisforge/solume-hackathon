@@ -26,11 +26,13 @@ export interface Env {
    */
   SUPPORT_STRIPE_URL?: string;
   SUPPORT_SOLANA_ADDRESS?: string;
-  /** Helius Free HTTP lane: off | probe (validate the key only) | on. One key, one budget. */
+  /** The Helius key in the on-chain RPC pool: on | off. One keyed endpoint ("helius") with its own pace and credit budget. */
   HELIUS_LANE?: string;
-  /** Credit guards for the lane (defaults 30000 / 900000; Free = 1M credits/month per project). */
-  HELIUS_DAILY_CREDITS?: string;
-  HELIUS_MONTHLY_CREDITS?: string;
+  /** The key's credit limits per UTC day / month: one number each (defaults 27000 / 850000). */
+  HELIUS_KEY_DAILY_CREDITS?: string;
+  HELIUS_KEY_MONTHLY_CREDITS?: string;
+  /** The key's request rate ceiling (default 5/s; Helius Free allows 10/s). */
+  HELIUS_KEY_MAX_RPS?: string;
   /** Underlying research snapshots (5-minute) retention in days (default 90). */
   UNDERLYING_RESEARCH_RETENTION_DAYS?: string;
 
@@ -38,7 +40,7 @@ export interface Env {
   TOKENS_XYZ_API_KEY?: string;
   JUPITER_API_KEY?: string;
   ADMIN_TOKEN?: string;
-  /** Helius Free API key (a secret; never logged or exposed). */
+  /** The Helius API key (a secret; exactly one is read; never logged or exposed: the endpoint is named "helius"). */
   HELIUS_API_KEY_1?: string;
   /** Alpaca Market Data (Basic) credentials: secrets only, server-side only, never logged or exposed. */
   ALPACA_API_KEY_ID?: string;

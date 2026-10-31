@@ -124,6 +124,8 @@ export interface Selection {
   /** Pool → audit interval. */
   auditMs: Map<string, number>;
   counts: { expanded: number; visible: number; baseline: number; fill: number };
+  /** Pool → scheduling tier for a constrained RPC: 0 expanded, 1 visible, 2 baseline, 3 fill (lowest wins). */
+  tiers: Map<string, number>;
   /** Expected audits per second after budgeting. */
   auditRate: number;
 }
@@ -159,14 +161,18 @@ export function selectPools(
   const out: PoolCandidate[] = [];
   const auditMs = new Map<string, number>();
   const counts = { expanded: 0, visible: 0, baseline: 0, fill: 0 };
+  const tiers = new Map<string, number>();
+  const TIER: Record<keyof typeof counts, number> = { expanded: 0, visible: 1, baseline: 2, fill: 3 };
   const add = (c: PoolCandidate, ms: number, kind: keyof typeof counts, capped: boolean) => {
     if (auditMs.has(c.address)) {
       auditMs.set(c.address, Math.min(auditMs.get(c.address)!, ms));
+      tiers.set(c.address, Math.min(tiers.get(c.address) ?? 3, TIER[kind]));
       return true;
     }
     if (capped && out.length - counts.expanded >= cap) return false;
     out.push(c);
     auditMs.set(c.address, ms);
+    tiers.set(c.address, TIER[kind]);
     counts[kind]++;
     return true;
   };
@@ -196,7 +202,7 @@ export function selectPools(
     const factor = flex / Math.max(0.05, SELECTION.auditBudgetPerSec - fixed);
     for (const [a, ms] of auditMs) if (ms >= SELECTION.auditActiveMs) auditMs.set(a, Math.min(SELECTION.auditMaxMs, Math.round(ms * factor)));
   }
-  return { pools: out, auditMs, counts, auditRate: Math.round(rate(() => true) * 100) / 100 };
+  return { pools: out, auditMs, counts, tiers, auditRate: Math.round(rate(() => true) * 100) / 100 };
 }
 
 const QUOTE_OF: Record<string, { quote: 'USDC' | 'SOL'; decimals: number }> = {
@@ -204,21 +210,76 @@ const QUOTE_OF: Record<string, { quote: 'USDC' | 'SOL'; decimals: number }> = {
   [WSOL_MINT]: { quote: 'SOL', decimals: 9 },
 };
 
+/** Accounts per getMultipleAccounts call: PublicNode's keyless HTTP allows at most 10 (-32602 above that). */
+export const RESOLVE_BATCH = 10;
+
 /**
- * Token order from the pool accounts (getMultipleAccounts, 100 per call). A pool
+ * Token order from the pool accounts (getMultipleAccounts, RESOLVE_BATCH per call). A pool
  * whose owner program or mints do not match its D1 identity is not tracked.
- * Results are cached by address (pool token order never changes).
+ * Results are cached by address (pool token order never changes). If the RPC fails part-way, the pools resolved so
+ * far are returned (in priority order, so the most important come first) and the rest are tried on the next update,
+ * instead of tracking nothing at all.
  */
-export async function resolvePools(rpc: RpcClient, candidates: PoolCandidate[], cache: Map<string, TrackedPool | null>): Promise<TrackedPool[]> {
+export async function resolvePools(rpc: RpcClient, candidates: PoolCandidate[], cache: Map<string, TrackedPool | null>, onError?: (err: unknown) => void): Promise<TrackedPool[]> {
   const todo = candidates.filter((c) => !cache.has(c.address));
-  for (const batch of chunk(todo, 100)) {
-    const res = await rpc.call<{ value: ({ owner: string; data: [string, string] | string } | null)[] }>('getMultipleAccounts', [
-      batch.map((c) => c.address),
-      { encoding: 'base64', commitment: 'confirmed' },
-    ]);
-    batch.forEach((c, i) => cache.set(c.address, trackedFromAccount(c, res.value?.[i] ?? null)));
+  for (const batch of chunk(todo, RESOLVE_BATCH)) {
+    try {
+      const res = await rpc.call<{ value: ({ owner: string; data: [string, string] | string } | null)[] }>('getMultipleAccounts', [
+        batch.map((c) => c.address),
+        { encoding: 'base64', commitment: 'confirmed' },
+      ]);
+      batch.forEach((c, i) => cache.set(c.address, trackedFromAccount(c, res.value?.[i] ?? null)));
+    } catch (err) {
+      if (!onError) throw err;
+      onError(err);
+      break;
+    }
   }
   return candidates.map((c) => cache.get(c.address)).filter((p): p is TrackedPool => !!p);
+}
+
+/**
+ * The resolved registry survives restarts (Durable Object storage): a pool account's program, mints and quote index
+ * never change, so after a deploy the selection is tracked at once instead of being re-resolved 10 accounts at a
+ * time through the keyless quota (measured 31 Oct 2026: 2 minutes, tracked 10 → 140). Pools that did not resolve
+ * (null) are not kept: they are retried after a restart.
+ */
+export const REGISTRY_CACHE_MAX = 2_000;
+const KINDS = new Set(Object.values(ONCHAIN_DEX_KINDS));
+
+export function savedRegistry(cache: Map<string, TrackedPool | null>): TrackedPool[] {
+  return [...cache.values()].filter((p): p is TrackedPool => !!p).slice(-REGISTRY_CACHE_MAX);
+}
+
+/** Load a saved registry into the cache (entries already in it win; malformed entries are ignored). Returns how many were loaded. */
+export function restoreRegistry(cache: Map<string, TrackedPool | null>, saved: unknown): number {
+  if (!Array.isArray(saved)) return 0;
+  let n = 0;
+  for (const x of saved as Partial<TrackedPool>[]) {
+    if (
+      !x ||
+      typeof x.address !== 'string' ||
+      !KINDS.has(x.kind as OnchainKind) ||
+      (x.quote !== 'USDC' && x.quote !== 'SOL') ||
+      typeof x.quoteMint !== 'string' ||
+      (x.quoteIndex !== 0 && x.quoteIndex !== 1) ||
+      typeof x.quoteDecimals !== 'number' ||
+      typeof x.assetMint !== 'string' ||
+      cache.has(x.address)
+    )
+      continue;
+    cache.set(x.address, {
+      address: x.address,
+      kind: x.kind as OnchainKind,
+      quote: x.quote,
+      quoteMint: x.quoteMint,
+      quoteIndex: x.quoteIndex,
+      quoteDecimals: x.quoteDecimals,
+      assetMint: x.assetMint,
+    });
+    n++;
+  }
+  return n;
 }
 
 export function trackedFromAccount(c: PoolCandidate, account: { owner: string; data: [string, string] | string } | null): TrackedPool | null {

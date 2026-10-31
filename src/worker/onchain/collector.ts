@@ -30,8 +30,7 @@ import { parseLogs } from './events';
 import { QuotePrices } from './prices';
 import { SlotClock } from './slot-clock';
 import { BUCKET_MS, RETAIN_MS, RollingVolumes, type MinuteRecord, type WindowValue } from './rolling';
-import { HeliusUnavailable, type HeliusPriority } from './helius';
-import { TX_OPTIONS, type RpcClient } from './rpc';
+import { TX_OPTIONS, isRpcBusy, type RpcClient } from './rpc';
 import { quoteTurnover, type TrackedPool } from './turnover';
 
 export interface SocketLike {
@@ -67,8 +66,12 @@ export const COLLECTOR_LIMITS = {
   deadAfterMs: 90_000,
   /** A heartbeat unanswered this long → the connection is dead (quiet pools send nothing else). */
   heartbeatTimeoutMs: 30_000,
-  /** Gap backfill / fallbacks stop after this long per tick so heartbeats keep their cadence. */
-  workDeadlineMs: 8_000,
+  /**
+   * RPC work stops after this long per tick: the alarm fires every 10 s, and a paced request may still wait up to
+   * 1.5 s for its slot (rpc.ts) plus its response, so the last one ends well inside the interval. Paged listings and
+   * transaction batches check it too (measured: 8 s let ticks run into the next alarm, which was then canceled).
+   */
+  workDeadlineMs: 6_500,
   /**
    * Stale-while-revalidate: a pool's last VERIFIED short-window values keep being served for this long while the
    * replacement window is still being observed (restart gap, reconnect, resubscribe) or audited (overdue, repair,
@@ -101,20 +104,32 @@ export const COLLECTOR_LIMITS = {
   /** One getBlockTime reference per minute keeps the slot clock fitted. */
   clockRefMs: 60_000,
   /**
-   * Token bucket for all collector RPC (audits, repairs, backfill, lookups): the
-   * free keyless provider rate-limits above roughly 1 call/s from one origin.
+   * Token bucket for all collector RPC (audits, repairs, backfill, lookups) when the client states no budget of its
+   * own: the free keyless providers rate-limit above roughly 1 call/s from one origin. With the keyed endpoint the rate
+   * is the client's budgetPerSec() (keyless share + the key's credit refill rate).
    */
   rpcPerSecond: 1,
-  rpcBurst: 15,
-  /** While a backlog of gaps exists, this share of the budget goes to backfill (the rest to audits). */
-  backfillShare: 0.6,
-  /** Helius lane (optional, its own budget): pools audited this often or faster are expanded-asset pools. */
+  /**
+   * At least one tick's worth (10 s at 1/s; with the keyed endpoint 10 s at its rate). It used to be 15, refilled
+   * during a provider cooldown and spent in one go the moment the cooldown ended, re-triggering the throttle; the
+   * per-endpoint pacing in rpc.ts now spaces every request.
+   */
+  rpcBurst: 10,
+  /**
+   * More missing swaps than this in one audit (a subscription that silently stopped on a busy pool) are not repaired
+   * one getTransaction at a time: their span becomes a hole (windows covering it show as not yet observed, never an
+   * undercount) and the pool is resubscribed. Measured 31 Oct 2026: one pool missing 317 swaps queued ~1,200–1,500
+   * repairs against ~20 successful keyless calls a minute, starving every other pool's audits for over an hour.
+   */
+  maxRepairsPerAudit: 20,
+  /** The same with the keyed endpoint (credits for a few hundred repairs): a dead subscription's swaps are fetched. */
+  maxRepairsPerAuditKeyed: 250,
+  /** A gap whose end is older than this can no longer affect any served window (5M / 1H / 6H): dropped. */
+  gapRelevantMs: 6 * 3_600_000,
+  /** A gap ending within this still affects the 1H window (scheduled ahead of gaps that only affect 6H). */
+  gapRecentMs: 3_600_000,
+  /** Pools audited this often or faster are expanded-asset pools (scheduled first). */
   expandedAuditMs: 30_000,
-  /** Time per tick the lane may take before the free-provider pass. */
-  heliusPassMs: 5_000,
-  heliusConcurrency: 6,
-  /** Calls one gap-backfill step may make on the lane. */
-  heliusGapCalls: 12,
   /** A SOL-quoted swap waits this long for a SOL price sample before it becomes a coverage hole. */
   pricingWaitMs: 5 * 60_000,
   dedupeMs: 20 * 60_000,
@@ -140,7 +155,7 @@ interface PoolEntry extends TrackedPool {
   subscribedAt: number | null;
   /** Audits never look before this (first subscription of this instance + 5 s; earlier time is restored/backfilled). */
   auditFloor: number | null;
-  /** The last audit could not list the whole interval (retried on the lane with full pages). */
+  /** The last audit could not list the whole interval (retried with full pages). */
   lastAuditIncomplete: boolean;
   /** Subscription being replaced (make-before-break resubscribe): unsubscribed once the new one is confirmed. */
   replacingSub: number | null;
@@ -268,7 +283,6 @@ interface RepairEvent {
   t: number;
   kind: 'missing' | 'repaired' | 'repair_failed' | 'incomplete' | 'resubscribe';
   pool: string;
-  lane?: string;
   n?: number;
   waitedSec?: number;
   attempts?: number;
@@ -282,7 +296,7 @@ interface RepairEvent {
   queued?: number;
 }
 
-const isRateLimited = (err: unknown) => /rate limit|cooling down|429/i.test(errorMessage(err));
+const isRateLimited = (err: unknown) => /rate limit|cooling down|429|quota|keyless refusal/i.test(errorMessage(err));
 
 /**
  * Windows end on a bucket boundary at least settleMs behind now: every bucket
@@ -333,16 +347,25 @@ export class OnchainCollector {
     subscribeTimeouts: 0,
     audits: 0,
     rpcBudgetUsed: 0,
-    heliusTasks: 0,
     auditFailures: 0,
     auditIncomplete: 0,
     socketAudits: 0,
     auditMissing: 0,
     auditRepaired: 0,
+    /** Missing swaps not fetched one by one (too many in one audit): their span is left uncovered instead. */
+    repairsAbandoned: 0,
     auditResubscribes: 0,
     /** Audits that found a signature already repaired once (should stay 0). */
     auditRediscovered: 0,
     repairFetchFailures: 0,
+    /** Audits that verified (listing complete, whatever was found missing queued for repair). */
+    auditOk: 0,
+    /** Work skipped because no RPC endpoint could take a request (nothing sent; not a provider failure). */
+    rpcBusy: 0,
+    /** WebSocket bytes received (stream volume: what a metered stream provider would bill). */
+    wsBytes: 0,
+    backfillSteps: 0,
+    backfillFailures: 0,
     backfilledSwaps: 0,
     backfilledGaps: 0,
     unrecoveredGaps: 0,
@@ -354,8 +377,6 @@ export class OnchainCollector {
   private readonly startedAt: number;
   /** Repair-path events (diagnostics only): missing-swap detections, repairs, failures, incomplete audits, resubscribes. */
   private readonly repairLog: RepairEvent[] = [];
-  /** Helius pass per priority: tasks offered, run, failed, total ms (diagnostics only). */
-  private readonly laneStats: Record<string, { offered: number; run: number; failed: number; ms: number }> = {};
   /** Signatures repaired recently (to detect the same transaction being rediscovered). */
   private readonly repairedSigs = new Map<string, number>();
 
@@ -431,7 +452,9 @@ export class OnchainCollector {
    * newly added here get that much recent history recovered over RPC (used for
    * an asset someone is looking at, so its 5m window is available at once).
    */
-  setPools(list: TrackedPool[], backfillMs: ReadonlyMap<string, number> = new Map(), auditMs: ReadonlyMap<string, number> = new Map()): void {
+  setPools(list: TrackedPool[], backfillMs: ReadonlyMap<string, number> = new Map(), auditMs: ReadonlyMap<string, number> = new Map(), tiers?: ReadonlyMap<string, number>): void {
+    // Scheduling tiers from the selection; without them, expanded-cadence pools are tier 0 and the rest baseline.
+    this.tiers = new Map(list.map((p) => [p.address, tiers?.get(p.address) ?? ((auditMs.get(p.address) ?? COLLECTOR_LIMITS.auditIntervalMs) <= COLLECTOR_LIMITS.expandedAuditMs ? 0 : 2)]));
     // Audit cadence may change for pools already tracked (e.g. their asset was just expanded).
     for (const [a, ms] of auditMs) {
       const e = this.pools.get(a);
@@ -675,6 +698,7 @@ export class OnchainCollector {
     conn.lastAliveAt = now;
     conn.messages++;
     conn.bytes += text.length;
+    this.stats.wsBytes += text.length;
     let msg: {
       id?: number;
       result?: unknown;
@@ -904,10 +928,15 @@ export class OnchainCollector {
   /** Truncated-log fallbacks first (they hold a pool's windows back), then gap backfill, within an RPC budget per tick. */
   private async work(deadline: number) {
     const now = this.deps.now();
-    this.rpcTokens = Math.min(COLLECTOR_LIMITS.rpcBurst, this.rpcTokens + ((now - (this.lastRefill || now)) / 1000) * COLLECTOR_LIMITS.rpcPerSecond);
+    const rate = this.rpcRate();
+    this.rpcTokens = Math.min(Math.max(COLLECTOR_LIMITS.rpcBurst, Math.ceil(rate * 10)), this.rpcTokens + ((now - (this.lastRefill || now)) / 1000) * rate);
     this.lastRefill = now;
-    await this.heliusPass(deadline);
-    const start = Math.floor(this.rpcTokens);
+    this.tickDeadline = deadline;
+    // Never plan more than the healthy endpoints can take before the deadline (none while every endpoint cools).
+    const cap = this.deps.rpc.capacity ? this.deps.rpc.capacity(Math.max(0, deadline - now)) : Infinity;
+    const start = Math.max(0, Math.min(Math.floor(this.rpcTokens), cap));
+    // Every endpoint cooling: the tick does no free-provider work (counted, nothing sent).
+    if (cap === 0) this.stats.rpcBusy++;
     let budget = start;
     try {
       budget = await this.workWith(budget, deadline, now);
@@ -917,132 +946,17 @@ export class OnchainCollector {
     }
   }
 
-  /** Free provider, or the Helius lane when a priority is given (that call then never falls back silently). */
-  private rpcCall<T>(method: string, params: unknown[], lane?: HeliusPriority): Promise<T> {
-    return lane && this.deps.rpc.callLane ? this.deps.rpc.callLane<T>(method, params, lane) : this.deps.rpc.call<T>(method, params);
+  /** One RPC call for a pool's work (the keyed endpoint first, a keyless one when it cannot take it). */
+  private rpcCall<T>(method: string, params: unknown[]): Promise<T> {
+    return this.deps.rpc.call<T>(method, params);
   }
 
-  /**
-   * Helius lane (its own budget, optional): high-value work first, concurrently
-   * within the lane's limits. Order: missing-swap repairs and truncated-log
-   * lookups (a finite set of single calls; each pool waiting on one is blocked),
-   * expanded-asset audits, then pool by pool in selection priority: the pool's
-   * gap backfill and its unblocking audit (never audited since the (re)start,
-   * overdue, or last audit incomplete). After a restart there are hundreds of
-   * gaps; they no longer hold repairs back, and a low-priority pool's gap no
-   * longer delays a busy pool's audit. Anything the lane cannot take stays
-   * queued for the free-provider pass.
-   */
-  private async heliusPass(deadline: number): Promise<void> {
-    const rpc = this.deps.rpc;
-    if (!rpc.callLane || !rpc.laneCapacity || !rpc.laneAllows) return;
-    const now = this.deps.now();
-    type Task = { lane: HeliusPriority; run: () => Promise<unknown> };
-    const tasks: Task[] = [];
-    const due = [...this.pools.values()]
-      .filter((e) => e.subId !== null && e.auditFloor !== null && now >= e.nextAuditAt)
-      .sort((a, b) => a.nextAuditAt - b.nextAuditAt);
-    for (const r of [...this.repairs]) tasks.push({ lane: 'repair', run: () => this.repairTask(r) });
-    for (const fb of [...this.fallbacks]) tasks.push({ lane: 'repair', run: () => this.fallbackTask(fb) });
-    for (const e of due)
-      if (e.auditMs <= COLLECTOR_LIMITS.expandedAuditMs)
-        tasks.push({ lane: 'expanded', run: () => this.auditPool(e, COLLECTOR_LIMITS.auditPages, 'expanded') });
-    // Then pool by pool in selection priority (looked-at assets, then by volume): its gap backfill, then its
-    // unblocking audit — so the busiest pools are complete and verified first, and a quiet pool's gap
-    // never holds back a busy pool's audit (or the reverse).
-    const prio = (pool: string) => this.priority.get(pool) ?? 1e9;
-    const perPool: { p: number; k: number; task: Task }[] = [];
-    for (const g of this.gaps) perPool.push({ p: prio(g.pool), k: 0, task: { lane: 'gap', run: () => this.gapTask(g) } });
-    for (const e of due)
-      if (e.auditMs > COLLECTOR_LIMITS.expandedAuditMs && this.auditBlocked(e, now))
-        perPool.push({ p: prio(e.address), k: 1, task: { lane: 'recovery', run: () => this.auditPool(e, COLLECTOR_LIMITS.auditPages, 'recovery') } });
-    perPool.sort((a, b) => a.p - b.p || a.k - b.k);
-    for (const x of perPool) tasks.push(x.task);
-    if (tasks.length === 0) return;
-    for (const t of tasks) (this.laneStats[t.lane] ??= { offered: 0, run: 0, failed: 0, ms: 0 }).offered++;
-    const passDeadline = Math.min(deadline, now + COLLECTOR_LIMITS.heliusPassMs);
-    let next = 0;
-    let idleWaits = 0;
-    const worker = async () => {
-      while (next < tasks.length && this.deps.now() < passDeadline) {
-        const t = tasks[next]!;
-        if (!rpc.laneAllows!(t.lane)) {
-          next++; // guard / no healthy key for this priority: the free pass handles it
-          continue;
-        }
-        if (rpc.laneCapacity!(t.lane) < 1) {
-          // Tokens refill at the shared rate (one per ~125 ms); stop if nothing frees up.
-          if (++idleWaits > 3 * COLLECTOR_LIMITS.heliusConcurrency) break;
-          await new Promise((r) => setTimeout(r, 150));
-          continue;
-        }
-        idleWaits = 0;
-        next++;
-        this.stats.heliusTasks++;
-        const ls = this.laneStats[t.lane]!;
-        const t0 = this.deps.now();
-        ls.run++;
-        try {
-          await t.run();
-        } catch {
-          ls.failed++;
-          // left queued; retried next tick (lane or free provider)
-        } finally {
-          ls.ms += this.deps.now() - t0;
-        }
-      }
-    };
-    await Promise.all(Array.from({ length: COLLECTOR_LIMITS.heliusConcurrency }, worker));
+  /** Requests per second the endpoints sustain (keyless share + keyed credit rates); 1/s for a plain client. */
+  private rpcRate(): number {
+    return this.deps.rpc.budgetPerSec?.() ?? COLLECTOR_LIMITS.rpcPerSecond;
   }
 
-  /**
-   * A pool whose windows are withheld because its audit is not keeping up: never
-   * audited since the (re)start, overdue (see verification()), or its last audit
-   * could not list the whole interval (a busy pool behind by more pages than the
-   * free budget allows per tick).
-   */
-  private auditBlocked(e: PoolEntry, now: number): boolean {
-    return e.lastAuditOkAt === null || e.lastAuditIncomplete || now - e.lastAuditOkAt > 2 * e.auditMs + 30_000;
-  }
-
-  private async gapTask(gap: Gap) {
-    if (!this.gaps.includes(gap) || !this.pools.has(gap.pool)) return;
-    try {
-      const r = await this.backfillStep(gap, COLLECTOR_LIMITS.heliusGapCalls, 'gap');
-      const i = this.gaps.indexOf(gap);
-      if (r.state === 'busy') {
-        if (i >= 0) this.gaps.splice(i, 1);
-        this.noteUnrecovered(gap, `busy:${gap.todo?.length ?? '>5000 signatures'}`);
-      } else if (r.state === 'done' && i >= 0) this.gaps.splice(i, 1);
-    } catch (err) {
-      if (!(err instanceof HeliusUnavailable) && !isRateLimited(err)) gap.attempts++;
-    }
-  }
-
-  private async repairTask(r: Repair) {
-    if (!this.repairs.includes(r)) return;
-    r.attempts++;
-    let tx: { slot?: number; blockTime: number | null; meta: { err: unknown; logMessages?: string[] | null } | null } | null;
-    try {
-      tx = await this.rpcCall('getTransaction', [r.signature, TX_OPTIONS], 'repair');
-    } catch (err) {
-      this.repairFailed(r, 'helius', errorMessage(err));
-      throw err;
-    }
-    if (!tx) {
-      this.repairFailed(r, 'helius', 'transaction not available yet');
-      return; // not available yet: stays queued
-    }
-    const i = this.repairs.indexOf(r);
-    if (i >= 0) this.repairs.splice(i, 1);
-    this.repaired(r, 'helius', tx);
-    if (!tx.meta || tx.meta.err || !tx.meta.logMessages) return;
-    const bt = (tx.blockTime ?? r.blockTime) * 1000;
-    const t = this.clock.references > 0 && tx.slot ? Math.min(bt + 999, Math.max(bt, this.clock.timeOf(tx.slot, bt + 999))) : bt + 500;
-    if (this.ingestLogs(r.pool, r.signature, tx.meta.logMessages, t, true)) this.stats.auditRepaired++;
-  }
-
-  private repaired(r: Repair, lane: string, tx: { meta: { err: unknown; logMessages?: string[] | null } | null }) {
+  private repaired(r: Repair, tx: { meta: { err: unknown; logMessages?: string[] | null } | null }) {
     this.repairedSigs.set(r.signature, this.deps.now());
     // Nothing to ingest (failed / no logs): still remembered as handled, so a later overlapping audit does not
     // report the same transaction as missing again.
@@ -1051,24 +965,28 @@ export class OnchainCollector {
       seen.set(r.signature, this.deps.now());
       this.seen.set(r.pool, seen);
     }
-    this.logRepair({ kind: 'repaired', pool: r.pool, lane, waitedSec: Math.round((this.deps.now() - r.queuedAt) / 1000), attempts: r.attempts, ...(tx.meta?.err ? { error: 'failed tx' } : !tx.meta?.logMessages ? { error: 'no logs' } : {}) });
+    this.logRepair({ kind: 'repaired', pool: r.pool, waitedSec: Math.round((this.deps.now() - r.queuedAt) / 1000), attempts: r.attempts, ...(tx.meta?.err ? { error: 'failed tx' } : !tx.meta?.logMessages ? { error: 'no logs' } : {}) });
   }
 
-  private repairFailed(r: Repair, lane: string, error: string) {
+  private repairFailed(r: Repair, error: string) {
     this.stats.repairFetchFailures++;
     r.lastError = error.slice(0, 120);
-    this.logRepair({ kind: 'repair_failed', pool: r.pool, lane, attempts: r.attempts, error: r.lastError });
+    this.logRepair({ kind: 'repair_failed', pool: r.pool, attempts: r.attempts, error: r.lastError });
   }
 
-  private async fallbackTask(fb: { pool: string; signature: string; t: number; attempts: number }) {
-    if (!this.fallbacks.includes(fb)) return;
-    await this.vaultFallback(fb.pool, fb.signature, fb.t, 'repair');
-    const i = this.fallbacks.indexOf(fb);
-    if (i >= 0) this.fallbacks.splice(i, 1);
-  }
-
+  /**
+   * The free-provider pass, by importance (stops for the tick as soon as no endpoint can take a request):
+   *   1. visible / expanded pools: truncated-log lookups and missing-swap repairs (≤ half the budget while audits
+   *      are due), then their audits, then their gaps that still affect the 1H window;
+   *   2. baseline / fill pools: the same three, in the same order;
+   *   3. gaps that only affect the 6H window (lowest: historical repair).
+   * Gaps that can no longer affect any served window are dropped instead of repaired.
+   */
   private async workWith(budget: number, deadline: number, now: number): Promise<number> {
-    if (this.clock.latestSlot > 0 && now - this.lastClockRef >= COLLECTOR_LIMITS.clockRefMs) {
+    this.tickStopped = false;
+    this.auditFailedThisTick = false;
+    this.gapFailedThisTick = false;
+    if (budget > 0 && this.clock.latestSlot > 0 && now - this.lastClockRef >= COLLECTOR_LIMITS.clockRefMs) {
       this.lastClockRef = now;
       budget--;
       // A slot a few seconds old (confirmed, block time recorded).
@@ -1076,58 +994,171 @@ export class OnchainCollector {
       try {
         const t = await this.deps.rpc.call<number | null>('getBlockTime', [slot]);
         if (t) this.clock.addReference(slot, t, now);
-      } catch {
-        // next minute
+      } catch (err) {
+        if (isRpcBusy(err)) {
+          budget++;
+          this.stopTick();
+        }
+        // otherwise: next minute
       }
     }
-    while (budget > 0 && this.fallbacks.length > 0 && this.deps.now() < deadline) {
-      const f = this.fallbacks[0]!;
+    const hi = (pool: string) => this.tierOf(pool) <= 1;
+    const lo = (pool: string) => !hi(pool);
+    const recent = (g: Gap) => g.to > now - COLLECTOR_LIMITS.gapRecentMs;
+    budget = await this.runFallbacks(budget, deadline, hi);
+    budget = await this.runRepairs(budget, deadline, hi);
+    budget = await this.runAudits(budget, deadline, hi);
+    budget = await this.runGaps(budget, deadline, (g) => hi(g.pool) && recent(g));
+    budget = await this.runFallbacks(budget, deadline, lo);
+    budget = await this.runRepairs(budget, deadline, lo);
+    budget = await this.runAudits(budget, deadline, lo);
+    budget = await this.runGaps(budget, deadline, (g) => lo(g.pool) && recent(g));
+    budget = await this.runGaps(budget, deadline, (g) => !recent(g));
+    return budget;
+  }
+
+  /** Set when an RPC call could not be sent (every endpoint cooling / paced out) or failed: no more free-provider work this tick. */
+  private tickStopped = false;
+  /** This tick's RPC deadline (paged audits / gap listings and transaction batches stop at it; the work stays queued). */
+  private tickDeadline = Infinity;
+  private pastDeadline(): boolean {
+    return this.deps.now() >= this.tickDeadline;
+  }
+  /** A failed audit / backfill stops further audits / backfills this tick (one failure per tick, not a cascade). */
+  private auditFailedThisTick = false;
+  private gapFailedThisTick = false;
+  private stopTick() {
+    this.tickStopped = true;
+    this.stats.rpcBusy++;
+  }
+
+  private async runFallbacks(budget: number, deadline: number, which: (pool: string) => boolean): Promise<number> {
+    for (const f of [...this.fallbacks]) {
+      if (budget <= 0 || this.tickStopped || this.deps.now() >= deadline) break;
+      if (!which(f.pool)) continue;
       budget--;
       try {
         await this.vaultFallback(f.pool, f.signature, f.t);
-        this.fallbacks.shift();
+        this.fallbacks.splice(this.fallbacks.indexOf(f), 1);
       } catch (err) {
+        if (isRpcBusy(err)) {
+          budget++;
+          this.stopTick();
+          break;
+        }
         // A rate limit defers the lookup; only real failures (or 5 minutes of waiting) give up.
         if (!isRateLimited(err)) f.attempts++;
         if (f.attempts >= 3 || this.deps.now() - f.t > COLLECTOR_LIMITS.pricingWaitMs) {
           // Unknown turnover at that moment: not covered rather than guessed.
-          this.fallbacks.shift();
+          this.fallbacks.splice(this.fallbacks.indexOf(f), 1);
           this.volumes.punchHole(f.pool, f.t - 1_000, f.t + 1_000);
         }
         break;
       }
     }
-    // Repairs first; with a backlog of gaps, audits get only part of the budget.
-    const reserve = this.gaps.length > 0 ? Math.ceil(budget * COLLECTOR_LIMITS.backfillShare) : 0;
-    budget = reserve + (await this.audit(budget - reserve, deadline));
-    // Highest-priority pools' gaps first (stable for equal priority).
-    if (this.gaps.length > 1) this.gaps.sort((a, b) => (this.priority.get(a.pool) ?? 1e9) - (this.priority.get(b.pool) ?? 1e9));
-    while (budget > 0 && this.gaps.length > 0 && this.deps.now() < deadline) {
-      const gap = this.gaps[0]!;
-      // Given up: too long, failing, or waiting more than 30 minutes (RPC unavailable).
+    return budget;
+  }
+
+  /** Missing-swap repairs of these pools; at most half the budget while their audits are due, so repairs cannot make every other pool overdue. */
+  private async runRepairs(budget: number, deadline: number, which: (pool: string) => boolean): Promise<number> {
+    const now = this.deps.now();
+    const anyDue = [...this.pools.values()].some((e) => which(e.address) && e.subId !== null && e.auditFloor !== null && now >= e.nextAuditAt);
+    let repairBudget = anyDue ? Math.ceil(budget / 2) : budget;
+    const tried = new Set<Repair>();
+    while (budget > 0 && repairBudget > 0 && !this.tickStopped && this.deps.now() < deadline) {
+      const r = this.repairs.find((x) => which(x.pool) && !tried.has(x));
+      if (!r) break; // every queued repair of these pools tried once this tick
+      tried.add(r);
+      budget--;
+      repairBudget--;
+      r.attempts++;
+      try {
+        const tx = await this.deps.rpc.call<{
+          slot?: number;
+          blockTime: number | null;
+          meta: { err: unknown; logMessages?: string[] | null } | null;
+        } | null>('getTransaction', [r.signature, TX_OPTIONS]);
+        if (!tx) throw new Error('transaction not available yet');
+        this.repairs.splice(this.repairs.indexOf(r), 1);
+        this.repaired(r, tx);
+        if (!tx.meta || tx.meta.err || !tx.meta.logMessages) continue;
+        const bt = (tx.blockTime ?? r.blockTime) * 1000;
+        const t = this.clock.references > 0 && tx.slot ? Math.min(bt + 999, Math.max(bt, this.clock.timeOf(tx.slot, bt + 999))) : bt + 500;
+        if (this.ingestLogs(r.pool, r.signature, tx.meta.logMessages, t, true)) this.stats.auditRepaired++;
+      } catch (err) {
+        if (isRpcBusy(err)) {
+          budget++;
+          r.attempts--;
+          this.stopTick();
+          break;
+        }
+        this.repairFailed(r, errorMessage(err));
+        // Keep it queued (the pool stays unverified meanwhile), behind the others; retried next tick.
+        this.repairs.push(...this.repairs.splice(this.repairs.indexOf(r), 1));
+        // A failing / rate-limited RPC: no more calls this tick (the client is cooling down).
+        if (!/not available yet/.test(errorMessage(err))) break;
+      }
+    }
+    return budget;
+  }
+
+  /** Due audits of these pools: fastest cadence (expanded) first, then strictly oldest-due first (no tier starves another). */
+  private async runAudits(budget: number, deadline: number, which: (pool: string) => boolean): Promise<number> {
+    const now = this.deps.now();
+    const due = [...this.pools.values()]
+      .filter((e) => which(e.address) && e.subId !== null && e.auditFloor !== null && now >= e.nextAuditAt)
+      .sort((a, b) => Number(b.auditMs <= 30_000) - Number(a.auditMs <= 30_000) || a.nextAuditAt - b.nextAuditAt);
+    for (const entry of due) {
+      if (budget <= 0 || this.tickStopped || this.auditFailedThisTick || this.deps.now() >= deadline) break;
+      const failuresBefore = this.stats.auditFailures;
+      const used = await this.auditPool(entry, Math.min(budget, COLLECTOR_LIMITS.auditPages));
+      budget -= used;
+      // A failing audit: no more audits this tick (the client is cooling that endpoint; other work may still use another).
+      if (this.stats.auditFailures > failuresBefore) this.auditFailedThisTick = true;
+    }
+    return budget;
+  }
+
+  /** Gap backfill for the gaps selected, highest-priority pools first (stable for equal priority). */
+  private async runGaps(budget: number, deadline: number, which: (g: Gap) => boolean): Promise<number> {
+    const now = this.deps.now();
+    // Drop what can no longer matter or cannot be recovered, before spending anything.
+    for (const gap of [...this.gaps]) {
       const reason = !this.pools.has(gap.pool)
         ? 'untracked'
         : gap.to - gap.from > COLLECTOR_LIMITS.maxBackfillGapMs
           ? 'too-long'
           : gap.attempts >= 3
             ? 'failing'
-            : this.deps.now() - gap.to > 30 * 60_000
-              ? 'aged'
+            : now - gap.to > COLLECTOR_LIMITS.gapRelevantMs
+              ? 'irrelevant'
               : null;
-      if (reason) {
-        this.gaps.shift();
-        // A pool no longer observed does not need its gap (nothing is shown for it).
-        if (reason !== 'untracked') this.noteUnrecovered(gap, reason);
-        continue;
-      }
+      if (!reason) continue;
+      this.gaps.splice(this.gaps.indexOf(gap), 1);
+      // A pool no longer observed does not need its gap (nothing is shown for it).
+      if (reason !== 'untracked') this.noteUnrecovered(gap, reason);
+    }
+    const queue = this.gaps
+      .filter(which)
+      .sort((a, b) => (this.priority.get(a.pool) ?? 1e9) - (this.priority.get(b.pool) ?? 1e9) || b.to - a.to);
+    for (const gap of queue) {
+      if (budget <= 0 || this.tickStopped || this.gapFailedThisTick || this.deps.now() >= deadline) break;
+      if (!this.gaps.includes(gap)) continue;
       try {
+        this.stats.backfillSteps++;
         const r = await this.backfillStep(gap, budget);
         budget -= r.calls;
         if (r.state === 'busy') {
-          this.gaps.shift();
+          this.gaps.splice(this.gaps.indexOf(gap), 1);
           this.noteUnrecovered(gap, `busy:${gap.todo?.length ?? '>5000 signatures'}`);
-        } else if (r.state === 'done') this.gaps.shift();
+        } else if (r.state === 'done') this.gaps.splice(this.gaps.indexOf(gap), 1);
+        else break; // partial: the budget is spent; continue next tick
       } catch (err) {
+        if (isRpcBusy(err)) {
+          this.stopTick();
+          break;
+        }
+        this.stats.backfillFailures++;
         // Free endpoints rate-limit bursts: wait for the cooldown without using up the gap's attempts.
         if (!isRateLimited(err)) gap.attempts++;
         gap.lastError = errorMessage(err).slice(0, 120);
@@ -1136,6 +1167,7 @@ export class OnchainCollector {
           error: errorMessage(err),
         });
         budget--;
+        this.gapFailedThisTick = true;
         break;
       }
     }
@@ -1178,6 +1210,15 @@ export class OnchainCollector {
 
   /** Pool → position in the selection (looked-at assets, then by volume): backfill order. */
   private priority = new Map<string, number>();
+  /**
+   * Pool → importance for scheduling under a constrained RPC: 0 expanded asset, 1 visible asset (its top pools),
+   * 2 baseline (busiest pools / top Markets assets), 3 fill. Lower first: current verification of what people are
+   * looking at comes before anything else, and old low-value repair comes last.
+   */
+  private tiers = new Map<string, number>();
+  private tierOf(pool: string): number {
+    return this.tiers.get(pool) ?? 2;
+  }
   private readonly repairs: Repair[] = [];
 
   /**
@@ -1192,57 +1233,8 @@ export class OnchainCollector {
    * closed. Audits never look before this instance's first subscription (+5 s),
    * so a restart (empty dedupe set) cannot double count.
    */
-  private async audit(budget: number, deadline: number): Promise<number> {
-    // Repairs found by earlier audits first, but at most half the budget while
-    // other pools are due, so a backlog of repairs cannot make every other pool overdue.
-    const anyDue = [...this.pools.values()].some((e) => e.subId !== null && e.auditFloor !== null && this.deps.now() >= e.nextAuditAt);
-    let repairBudget = anyDue ? Math.ceil(budget / 2) : budget;
-    const tried = new Set<Repair>();
-    while (budget > 0 && repairBudget > 0 && this.repairs.length > 0 && this.deps.now() < deadline) {
-      const r = this.repairs[0]!;
-      if (tried.has(r)) break; // every queued repair tried once this tick
-      tried.add(r);
-      budget--;
-      repairBudget--;
-      r.attempts++;
-      try {
-        const tx = await this.deps.rpc.call<{
-          slot?: number;
-          blockTime: number | null;
-          meta: { err: unknown; logMessages?: string[] | null } | null;
-        } | null>('getTransaction', [r.signature, TX_OPTIONS]);
-        if (!tx) throw new Error('transaction not available yet');
-        this.repairs.shift();
-        this.repaired(r, 'free', tx);
-        if (!tx.meta || tx.meta.err || !tx.meta.logMessages) continue;
-        const bt = (tx.blockTime ?? r.blockTime) * 1000;
-        const t = this.clock.references > 0 && tx.slot ? Math.min(bt + 999, Math.max(bt, this.clock.timeOf(tx.slot, bt + 999))) : bt + 500;
-        if (this.ingestLogs(r.pool, r.signature, tx.meta.logMessages, t, true)) this.stats.auditRepaired++;
-      } catch (err) {
-        this.repairFailed(r, 'free', errorMessage(err));
-        // Keep it queued (the pool stays unverified meanwhile), behind the others; retried next tick.
-        this.repairs.push(this.repairs.shift()!);
-        // A failing / rate-limited RPC: no more calls this tick (the client is cooling down).
-        if (!/not available yet/.test(errorMessage(err))) return 0;
-      }
-    }
-    const now = this.deps.now();
-    const due = [...this.pools.values()]
-      .filter((e) => e.subId !== null && e.auditFloor !== null && now >= e.nextAuditAt)
-      // Fastest cadence (expanded) first, then strictly oldest-due first: no tier can starve another.
-      .sort((a, b) => Number(b.auditMs <= 30_000) - Number(a.auditMs <= 30_000) || a.nextAuditAt - b.nextAuditAt);
-    for (const entry of due) {
-      if (budget <= 0 || this.deps.now() >= deadline) break;
-      const failuresBefore = this.stats.auditFailures;
-      budget -= await this.auditPool(entry, Math.min(budget, COLLECTOR_LIMITS.auditPages));
-      // A failing / rate-limited RPC: stop auditing this tick (the client is cooling down).
-      if (this.stats.auditFailures > failuresBefore) break;
-    }
-    return budget;
-  }
-
   /** Verify one pool from its last verified point to now − settle; returns RPC calls used. */
-  private async auditPool(entry: PoolEntry, maxPages: number, lane?: HeliusPriority): Promise<number> {
+  private async auditPool(entry: PoolEntry, maxPages: number): Promise<number> {
     const now = this.deps.now();
     let from = Math.max(entry.auditFloor!, entry.auditedTo ?? 0);
     const horizon = now - COLLECTOR_LIMITS.auditHorizonMs;
@@ -1259,10 +1251,14 @@ export class OnchainCollector {
     let reached = false;
     try {
       for (let page = 0; page < maxPages; page++) {
+        if (page > 0 && this.pastDeadline()) {
+          // Out of time this tick: the audit stays due and starts over next tick (no failure; nothing half-applied).
+          this.tickStopped = true;
+          return calls;
+        }
         const res = await this.rpcCall<{ signature: string; err: unknown; blockTime: number | null }[]>(
           'getSignaturesForAddress',
           [entry.address, { limit: 1000, ...(before ? { before } : {}), commitment: 'confirmed' }],
-          lane,
         );
         calls++;
         sigs.push(...res);
@@ -1274,8 +1270,11 @@ export class OnchainCollector {
         before = oldest.signature;
       }
     } catch (err) {
-      // The lane could not serve it: leave the audit due for the free-provider pass (not a failure).
-      if (lane && err instanceof HeliusUnavailable) return Math.max(calls, 1);
+      // Nothing could be sent (every endpoint cooling / paced out): the audit stays due; no failure, no log line.
+      if (isRpcBusy(err)) {
+        this.stopTick();
+        return calls;
+      }
       this.stats.auditFailures++;
       entry.nextAuditAt = now + COLLECTOR_LIMITS.auditRetryMs;
       this.deps.log.warn('onchain.audit_failed', { pool: entry.address, error: errorMessage(err).slice(0, 120) });
@@ -1285,7 +1284,7 @@ export class OnchainCollector {
       // More signatures than one audit may list: this interval stays unverified (the pool fails closed).
       this.stats.auditIncomplete++;
       entry.lastAuditIncomplete = true;
-      this.logRepair({ kind: 'incomplete', pool: entry.address, lane: lane ?? 'free', n: calls, behindSec: Math.round((now - from) / 1000) });
+      this.logRepair({ kind: 'incomplete', pool: entry.address, n: calls, behindSec: Math.round((now - from) / 1000) });
       entry.nextAuditAt = now + COLLECTOR_LIMITS.auditRetryMs;
       return calls;
     }
@@ -1305,14 +1304,19 @@ export class OnchainCollector {
     entry.lastAuditOkAt = now;
     entry.lastAuditIncomplete = false;
     entry.nextAuditAt = now + entry.auditMs;
+    this.stats.auditOk++;
     if (missing.length === 0) return calls;
     this.stats.auditMissing += missing.length;
-    for (const m of missing) this.repairs.push({ pool: entry.address, signature: m.signature, blockTime: m.blockTime!, queuedAt: now, attempts: 0 });
     const bts = missing.map((m) => m.blockTime! * 1000);
+    const repairCap = this.rpcRate() > COLLECTOR_LIMITS.rpcPerSecond ? COLLECTOR_LIMITS.maxRepairsPerAuditKeyed : COLLECTOR_LIMITS.maxRepairsPerAudit;
+    if (missing.length > repairCap) {
+      // Too many to fetch one by one within the RPC budget: not covered rather than starving every other pool.
+      this.stats.repairsAbandoned += missing.length;
+      this.volumes.punchHole(entry.address, Math.min(...bts), Math.max(...bts) + 999);
+    } else for (const m of missing) this.repairs.push({ pool: entry.address, signature: m.signature, blockTime: m.blockTime!, queuedAt: now, attempts: 0 });
     this.logRepair({
       kind: 'missing',
       pool: entry.address,
-      lane: lane ?? 'free',
       n: missing.length,
       // Block times of the missing swaps, relative to this instance's start and to the pool's current subscription.
       fromStartSec: Math.round((Math.min(...bts) - this.startedAt) / 1000),
@@ -1352,7 +1356,7 @@ export class OnchainCollector {
    * processed one (or since the gap start), then fetch them oldest first over
    * as many ticks as needed. The gap counts as covered only once all are in.
    */
-  private async backfillStep(gap: Gap, budget: number, lane?: HeliusPriority): Promise<{ calls: number; state: 'done' | 'busy' | 'partial' }> {
+  private async backfillStep(gap: Gap, budget: number): Promise<{ calls: number; state: 'done' | 'busy' | 'partial' }> {
     let calls = 0;
     if (gap.todo === null) {
       const last = this.lastSig.get(gap.pool)?.signature;
@@ -1362,9 +1366,19 @@ export class OnchainCollector {
         err: unknown;
         blockTime: number | null;
       }[] = [];
-      let before: string | undefined;
+      // Start right after the gap: the first signature seen live after it is a known point on the chain, so a busy
+      // pool's listing does not have to walk back through everything that arrived live since. If that anchored
+      // listing comes back empty (unknown anchor, or a genuinely quiet gap), list from now as before.
+      const anchor = this.anchorAfter(gap.pool, gap.to);
+      let before: string | undefined = anchor ?? undefined;
+      let anchored = anchor !== null;
       let reachedStart = false;
       for (let page = 0; page < COLLECTOR_LIMITS.backfillPages; page++) {
+        if (page > 0 && this.pastDeadline()) {
+          // Out of time this tick: listed again next time (the gap stays queued, not counted as failing).
+          this.tickStopped = true;
+          return { calls, state: 'partial' };
+        }
         const res = await this.rpcCall<{ signature: string; err: unknown; blockTime: number | null }[]>(
           'getSignaturesForAddress',
           [
@@ -1376,9 +1390,14 @@ export class OnchainCollector {
               commitment: 'confirmed',
             },
           ],
-          lane,
         );
         calls++;
+        if (anchored && page === 0 && res.length === 0) {
+          anchored = false;
+          before = undefined;
+          page--;
+          continue;
+        }
         sigs.push(...res);
         const oldest = res[res.length - 1];
         const foundLast = until !== undefined && res.some((x) => x.signature === until);
@@ -1406,13 +1425,13 @@ export class OnchainCollector {
       blockTime: number | null;
       meta: { err: unknown; logMessages?: string[] | null } | null;
     } | null;
-    while (gap.todo.length > 0 && calls < budget) {
+    while (gap.todo.length > 0 && calls < budget && !this.pastDeadline()) {
       const seen = this.seen.get(gap.pool);
       while (gap.todo.length > 0 && seen?.has(gap.todo[0]!.signature)) gap.todo.shift();
       // A few fetches at a time (oldest first); results are applied in order.
       const batch = gap.todo.slice(0, Math.min(COLLECTOR_LIMITS.backfillConcurrency, budget - calls)).filter((x) => !seen?.has(x.signature));
       if (batch.length === 0) break;
-      const txs = await Promise.all(batch.map((x) => this.rpcCall<Tx>('getTransaction', [x.signature, TX_OPTIONS], lane)));
+      const txs = await Promise.all(batch.map((x) => this.rpcCall<Tx>('getTransaction', [x.signature, TX_OPTIONS])));
       calls += batch.length;
       for (let i = 0; i < batch.length; i++) {
         const tx = txs[i];
@@ -1438,7 +1457,7 @@ export class OnchainCollector {
    * opposite directions identifies a swap (deposits/withdrawals move both the
    * same way). The fee is estimated from the pool's realised fee rate (flagged).
    */
-  private async vaultFallback(pool: string, signature: string, tMs: number, lane?: HeliusPriority) {
+  private async vaultFallback(pool: string, signature: string, tMs: number) {
     const entry = this.pools.get(pool);
     if (!entry) return;
     if (entry.kind === 'raydium-cpmm') {
@@ -1457,7 +1476,7 @@ export class OnchainCollector {
         preTokenBalances?: Bal[];
         postTokenBalances?: Bal[];
       } | null;
-    } | null>('getTransaction', [signature, TX_OPTIONS], lane);
+    } | null>('getTransaction', [signature, TX_OPTIONS]);
     if (!tx?.meta) throw new Error('transaction not available yet');
     if (tx.meta.err) return;
     const sum = (arr: Bal[] | undefined, mint: string) =>
@@ -1470,6 +1489,53 @@ export class OnchainCollector {
     const quoteRaw = Math.abs(dq);
     this.record(pool, tMs, quoteRaw, quoteRaw * feeRate, true, signature, 'fallback');
     this.stats.fallbackSwaps++;
+  }
+
+  /** The earliest signature seen live for this pool at or after `t` (a listing anchor), or null. */
+  private anchorAfter(pool: string, t: number): string | null {
+    const seen = this.seen.get(pool);
+    if (!seen) return null;
+    let best: string | null = null;
+    let bestT = Infinity;
+    for (const [sig, at] of seen) {
+      if (at >= t && at < bestT && !ZERO_SIGNATURE.test(sig)) {
+        best = sig;
+        bestT = at;
+      }
+    }
+    return best;
+  }
+
+  /**
+   * Per-minute scheduling snapshot for the stats log: queues and, per DEX kind, how many tracked pools are complete,
+   * warming or being verified for 5M and 1H right now (retained last-verified values count as complete).
+   */
+  scheduleSnapshot(now = this.deps.now()) {
+    const byKind: Record<string, Record<'5m' | '1h', { complete: number; retained: number; warming: number; unverified: number; down: number }>> = {};
+    for (const e of this.pools.values()) {
+      const kind = e.kind.startsWith('raydium') ? 'raydium' : e.kind;
+      const k = (byKind[kind] ??= { '5m': { complete: 0, retained: 0, warming: 0, unverified: 0, down: 0 }, '1h': { complete: 0, retained: 0, warming: 0, unverified: 0, down: 0 } });
+      const w = this.windows(e.address, now);
+      for (const tf of ['5m', '1h'] as const) {
+        const st = w?.status[tf];
+        if (!w || !st) k[tf].down++;
+        else if (st === 'complete') {
+          k[tf].complete++;
+          if (w.retained?.[tf]) k[tf].retained++;
+        } else k[tf][st]++;
+      }
+    }
+    const tiers = [0, 0, 0, 0];
+    for (const e of this.pools.values()) tiers[Math.min(3, this.tierOf(e.address))]!++;
+    return {
+      tracked: this.pools.size,
+      tiers,
+      gaps: this.gaps.length,
+      repairs: this.repairs.length,
+      fallbacks: this.fallbacks.length,
+      auditsDue: [...this.pools.values()].filter((e) => e.subId !== null && e.auditFloor !== null && now >= e.nextAuditAt).length,
+      byKind,
+    };
   }
 
   private pruneSeen(now: number) {
@@ -1689,7 +1755,6 @@ export class OnchainCollector {
         maxAttempts: this.repairs.reduce((m, r) => Math.max(m, r.attempts), 0),
         errors: [...new Set(this.repairs.map((r) => r.lastError).filter(Boolean))].slice(0, 5),
       },
-      lane: this.laneStats,
       // Restart-relative event log (seconds since this instance started); filtered to the requested pools when given.
       repairLog: this.repairLog
         .filter((ev) => addresses.length === 0 || addresses.includes(ev.pool))

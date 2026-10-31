@@ -20,9 +20,9 @@ import type { Env } from '../env';
 import { createHttpClient } from '../lib/http';
 import { createLogger, errorMessage, type Logger } from '../lib/log';
 import { OnchainCollector, type SocketLike } from '../onchain/collector';
-import { loadCandidates, resolvePools, selectPools, type PoolCandidate } from '../onchain/registry';
-import { createHeliusPool, heliusConfig, type HeliusPool, type UsageRecord } from '../onchain/helius';
-import { createRpcClient, rpcEndpoints, withHeliusLane, type RpcClient } from '../onchain/rpc';
+import { loadCandidates, resolvePools, restoreRegistry, savedRegistry, selectPools, type PoolCandidate } from '../onchain/registry';
+import { heliusConfig, heliusEndpoints, heliusUsage } from '../onchain/helius';
+import { createRpcClient, rpcEndpoints, type CreditUsage, type RpcClient } from '../onchain/rpc';
 import type { TrackedPool } from '../onchain/turnover';
 import { createJupiterMarketProvider } from '../providers/market/jupiter-tokens';
 import type { MarketStatusResponse, UnderlyingView } from '../../shared/underlying';
@@ -40,6 +40,10 @@ export const LIVE_OBJECT_NAME = 'global';
 const ONCHAIN_TICK_MS = 10_000;
 const SOL_PRICE_EVERY_MS = 20_000;
 const REGISTRY_EVERY_MS = 10 * 60_000;
+/** Storage key of the resolved pool registry (survives restarts and deploys). */
+const REGISTRY_KEY = 'oc:registry:v1';
+/** Keyed RPC endpoints' credit usage (by endpoint name). */
+const USAGE_KEY = 'rpc:usage:v1';
 const PRIORITY_CHECK_MS = 15_000;
 /** An asset stays in the observed set this long after it was last expanded / visible (no churn while scrolling). */
 const INTEREST_GRACE_MS = 10 * 60_000;
@@ -67,8 +71,6 @@ export class LiveMarket extends DurableObject<Env> {
   private readonly log: Logger;
   private readonly collector: OnchainCollector | null = null;
   private readonly rpc: RpcClient | null = null;
-  /** Optional Helius Free lane (one key, one budget; the key only from a secret). */
-  private readonly helius: HeliusPool | null = null;
   /** Underlying market intelligence (Alpaca Basic): references, sessions, research capture. */
   private readonly underlying: UnderlyingService;
   private researchAssets: { rows: ResearchAsset[]; at: number } | null = null;
@@ -83,13 +85,18 @@ export class LiveMarket extends DurableObject<Env> {
   private readonly sticky = new Map<string, { kind: 'expanded' | 'visible'; until: number }>();
   private lastSelection: { counts: Record<string, number>; tracked: number; auditRate: number } | null = null;
   private readonly resolved = new Map<string, TrackedPool | null>();
+  /** The resolved registry is kept in storage (pool accounts never change): loaded once per object lifetime. */
+  private resolvedLoaded = false;
   private lastRegistry = 0;
   private lastRegistryAttempt = 0;
   private lastPriorityCheck = 0;
   private lastSolPrice = 0;
+  private lastRpcStats = 0;
+  /** Previous cumulative counters, for the per-minute deltas in onchain.rpc_stats. */
+  private prevRpc: { rpc: Record<string, number>; collector: Record<string, number> } | null = null;
   private priorityKey = '';
   /** Object lifetime and alarm-loop health, for diagnostics. */
-  private readonly loop = { startedAt: Date.now(), alarms: 0, lastAlarmAt: 0, lastAlarmMs: 0, maxAlarmMs: 0, coreMs: 0, onchainMs: 0, lastError: null as string | null };
+  private readonly loop = { startedAt: Date.now(), alarms: 0, lastAlarmAt: 0, lastAlarmMs: 0, maxAlarmMs: 0, coreMs: 0, onchainMs: 0, lastError: null as string | null, minuteMaxAlarmMs: 0, minuteMaxOnchainMs: 0, minuteAlarms: 0 };
 
   constructor(ctx: DurableObjectState, env: Env) {
     super(ctx, env);
@@ -98,10 +105,9 @@ export class LiveMarket extends DurableObject<Env> {
     const http = createHttpClient(this.log);
     const now = Date.now;
     if (this.config.onchainWindows !== 'off') {
-      const endpoints = rpcEndpoints(env);
-      const hc = heliusConfig(env as unknown as Record<string, unknown>);
-      this.helius = hc.key !== null && hc.mode !== 'off' ? createHeliusPool(hc, this.log, now) : null;
-      this.rpc = withHeliusLane(createRpcClient(http, endpoints, this.log, now), this.helius);
+      // The Helius key (HELIUS_LANE=on) first, with its own pace and credit budget; the keyless endpoints as fallback.
+      const endpoints = [...heliusEndpoints(heliusConfig(env as unknown as Record<string, unknown>)), ...rpcEndpoints(env)];
+      this.rpc = createRpcClient(http, endpoints, this.log, now);
       this.collector = new OnchainCollector({
         now,
         log: this.log,
@@ -111,11 +117,11 @@ export class LiveMarket extends DurableObject<Env> {
         storage: ctx.storage,
       });
       const collector = this.collector;
-      const helius = this.helius;
+      const rpc = this.rpc;
       void ctx.blockConcurrencyWhile(async () => {
         await collector.restore();
-        // Credit usage survives restarts, so the guard cannot be reset by a deploy.
-        if (helius) helius.restoreUsage(await ctx.storage.get<UsageRecord>('helius:usage'));
+        // Credit usage (and the key's bucket) survives restarts, so a deploy can neither reset a guard nor refill a burst.
+        rpc.restoreUsage?.(heliusUsage(await ctx.storage.get<Record<string, CreditUsage>>(USAGE_KEY)));
       });
     }
     const collector = this.collector;
@@ -249,7 +255,7 @@ export class LiveMarket extends DurableObject<Env> {
   /** Admin restart (validation of restart recovery): flush the checkpoint, then reset the object. */
   async restart(): Promise<void> {
     await this.collector?.flush();
-    if (this.helius) await this.ctx.storage.put('helius:usage', this.helius.usage());
+    await this.saveUsage();
     this.ctx.abort('admin restart');
   }
 
@@ -257,6 +263,63 @@ export class LiveMarket extends DurableObject<Env> {
   async ensureCollector(): Promise<string> {
     await this.ensureLoop();
     return this.config.onchainWindows;
+  }
+
+  /**
+   * One line a minute for measuring the collector from the log stream (`wrangler tail`): RPC requests by endpoint and
+   * outcome, work done and refused, and how many tracked pools are complete / warming / being verified for 5M and 1H.
+   * Counters are deltas over the minute; pool states are a snapshot. Never includes keys or URLs.
+   */
+  private logRpcStats(now: number) {
+    const collector = this.collector;
+    const stats = this.rpc?.stats?.();
+    if (!collector || !stats) return;
+    const rpcNow: Record<string, number> = { busy: stats.busy };
+    for (const e of stats.endpoints) for (const k of ['requests', 'ok', 'throttled', 'authRequired', 'failed', 'timeouts', 'unsupported', 'methodErrors'] as const) rpcNow[`${e.name}.${k}`] = e[k];
+    const cs = collector.stats;
+    const colNow: Record<string, number> = {
+      audits: cs.audits,
+      auditOk: cs.auditOk,
+      auditFailures: cs.auditFailures,
+      auditIncomplete: cs.auditIncomplete,
+      rpcBusy: cs.rpcBusy,
+      backfillSteps: cs.backfillSteps,
+      backfillFailures: cs.backfillFailures,
+      backfilledGaps: cs.backfilledGaps,
+      unrecoveredGaps: cs.unrecoveredGaps,
+      auditRepaired: cs.auditRepaired,
+      auditMissing: cs.auditMissing,
+      repairsAbandoned: cs.repairsAbandoned,
+      swaps: cs.swaps,
+      notifications: cs.notifications,
+      reconnects: cs.reconnects,
+      wsBytes: cs.wsBytes,
+    };
+    const delta = (cur: Record<string, number>, prev: Record<string, number> | undefined) => Object.fromEntries(Object.entries(cur).map(([k, v]) => [k, v - (prev?.[k] ?? 0)]));
+    this.log.info('onchain.rpc_stats', {
+      rpc: delta(rpcNow, this.prevRpc?.rpc),
+      endpoints: stats.endpoints.map((e) => ({
+        name: e.name,
+        state: e.state,
+        intervalMs: e.intervalMs,
+        cooldownSec: e.cooldownSec,
+        ...(e.consecutiveFailures > 0 ? { consecutiveFailures: e.consecutiveFailures } : {}),
+        ...(e.credits ? { credits: e.credits } : {}),
+      })),
+      collector: delta(colNow, this.prevRpc?.collector),
+      // Object lifetime (a restart shows as a small uptime) and the minute's longest alarm / on-chain tick (10 s cadence).
+      loop: {
+        uptimeSec: Math.round((now - this.loop.startedAt) / 1000),
+        alarms: this.loop.minuteAlarms,
+        maxAlarmMs: this.loop.minuteMaxAlarmMs,
+        maxOnchainMs: this.loop.minuteMaxOnchainMs,
+      },
+      ...collector.scheduleSnapshot(now),
+    });
+    this.loop.minuteAlarms = 0;
+    this.loop.minuteMaxAlarmMs = 0;
+    this.loop.minuteMaxOnchainMs = 0;
+    this.prevRpc = { rpc: rpcNow, collector: colNow };
   }
 
   /** Diagnostics for /api/live/onchain: stream health and per-pool windows (also in shadow mode). */
@@ -274,9 +337,8 @@ export class LiveMarket extends DurableObject<Env> {
       interest: Object.fromEntries([...this.sticky].map(([m, v]) => [m, { kind: v.kind, lapsesInSec: Math.round((v.until - now) / 1000) }])),
       ...this.collector.diagnostics(addresses, series),
       day: Object.fromEntries(addresses.map((a) => [a, this.collector!.window24h(a, now)])),
-      // Aggregates only (never key material).
-      helius: this.helius ? this.helius.stats() : { mode: heliusConfig(this.env as unknown as Record<string, unknown>).mode, configured: false },
-      freeProvider: this.rpc?.health().map((h) => ({ name: h.name, ok: h.ok, failed: h.failed })),
+      // Per endpoint by name only (helius, publicnode, …): never a key or a URL.
+      rpcEndpoints: this.rpc?.stats?.() ?? this.rpc?.health().map((h) => ({ name: h.name, ok: h.ok, failed: h.failed })),
       ...(series > 0 ? { swaps: Object.fromEntries(addresses.map((a) => [a, this.collector!.watchLog(a)])) } : {}),
     };
   }
@@ -305,6 +367,9 @@ export class LiveMarket extends DurableObject<Env> {
     } finally {
       this.loop.lastAlarmMs = Date.now() - t0;
       this.loop.maxAlarmMs = Math.max(this.loop.maxAlarmMs, this.loop.lastAlarmMs);
+      this.loop.minuteMaxAlarmMs = Math.max(this.loop.minuteMaxAlarmMs, this.loop.lastAlarmMs);
+      this.loop.minuteMaxOnchainMs = Math.max(this.loop.minuteMaxOnchainMs, this.loop.onchainMs);
+      this.loop.minuteAlarms++;
       if (this.collector) next = Math.min(next ?? ONCHAIN_TICK_MS, ONCHAIN_TICK_MS);
       if (next !== null) await this.ctx.storage.setAlarm(Date.now() + next);
     }
@@ -350,12 +415,23 @@ export class LiveMarket extends DurableObject<Env> {
       if (sol?.stats?.priceUsd) collector.addSolPrice(sol.at, sol.stats.priceUsd);
     }
     await collector.tick();
-    if (this.helius) {
-      await this.helius.probe();
-      if (now - this.lastUsageSave >= 60_000) {
-        this.lastUsageSave = now;
-        await this.ctx.storage.put('helius:usage', this.helius.usage());
-      }
+    if (now - this.lastRpcStats >= 60_000) {
+      this.lastRpcStats = now;
+      this.logRpcStats(now);
+    }
+    if (now - this.lastUsageSave >= 60_000) {
+      this.lastUsageSave = now;
+      await this.saveUsage();
+    }
+  }
+
+  private async saveUsage() {
+    const usage = this.rpc?.usage?.();
+    if (!usage || Object.keys(usage).length === 0) return;
+    try {
+      await this.ctx.storage.put(USAGE_KEY, usage);
+    } catch (err) {
+      this.log.warn('onchain.usage_save_failed', { error: errorMessage(err) });
     }
   }
 
@@ -392,14 +468,38 @@ export class LiveMarket extends DurableObject<Env> {
       this.candidates = await loadCandidates(this.env.DB);
     }
     const selection = selectPools(this.candidates!.onchain, this.candidates!.marketsRank, interest);
-    const pools = await resolvePools(this.rpc!, selection.pools, this.resolved);
+    let resolveError: string | null = null;
+    if (!this.resolvedLoaded) {
+      this.resolvedLoaded = true;
+      try {
+        const loaded = restoreRegistry(this.resolved, await this.ctx.storage.get(REGISTRY_KEY));
+        this.log.info('onchain.registry_restored', { pools: loaded });
+      } catch (err) {
+        this.log.warn('onchain.registry_restore_failed', { error: errorMessage(err) });
+      }
+    }
+    const known = savedRegistry(this.resolved).length;
+    const pools = await resolvePools(this.rpc!, selection.pools, this.resolved, (err) => (resolveError = errorMessage(err)));
+    const resolvedNow = savedRegistry(this.resolved);
+    if (resolvedNow.length !== known) {
+      try {
+        await this.ctx.storage.put(REGISTRY_KEY, resolvedNow);
+      } catch (err) {
+        this.log.warn('onchain.registry_save_failed', { error: errorMessage(err) });
+      }
+    }
+    // Part of the selection could not be resolved (RPC busy / failing): track what is known now, retry the rest within a minute.
+    if (resolveError !== null) {
+      this.log.warn('onchain.registry_partial', { resolved: pools.length, selected: selection.pools.length, error: resolveError });
+    }
     const first = collector.trackedPools().length === 0;
     // Pools added on demand get their recent history backfilled (1h available at once); not the initial set.
     const tracked = new Set(collector.trackedPools());
     const backfill = new Map(first ? [] : pools.filter((p) => !tracked.has(p.address)).map((p) => [p.address, ON_DEMAND_BACKFILL_MS] as const));
-    collector.setPools(pools, backfill, selection.auditMs);
-    this.priorityKey = key;
-    if (due) this.lastRegistry = now;
+    collector.setPools(pools, backfill, selection.auditMs, selection.tiers);
+    // A partial resolution is retried (selection due again within a minute); a complete one waits for the next cycle.
+    this.priorityKey = resolveError === null ? key : '';
+    if (due && resolveError === null) this.lastRegistry = now;
     this.lastSelection = { counts: selection.counts, tracked: pools.length, auditRate: selection.auditRate };
     this.log.info('onchain.registry', {
       ...selection.counts,

@@ -10,11 +10,10 @@ import { silentLogger } from '../src/worker/lib/log';
 import { COLLECTOR_LIMITS, COVERAGE_TRUSTED_FROM, OnchainCollector, type CollectorStorage, type SocketLike } from '../src/worker/onchain/collector';
 import { DISCRIMINATORS, parseLogs, type SwapEventData } from '../src/worker/onchain/events';
 import { QuotePrices } from '../src/worker/onchain/prices';
-import { SELECTION, selectPools, trackedFromAccount, type PoolCandidate } from '../src/worker/onchain/registry';
+import { RESOLVE_BATCH, SELECTION, resolvePools, restoreRegistry, savedRegistry, selectPools, trackedFromAccount, type PoolCandidate } from '../src/worker/onchain/registry';
 import { BUCKET_MS, RollingVolumes } from '../src/worker/onchain/rolling';
 import { SlotClock } from '../src/worker/onchain/slot-clock';
-import { createHeliusPool } from '../src/worker/onchain/helius';
-import { withHeliusLane, type RpcClient } from '../src/worker/onchain/rpc';
+import { RpcBusyError, createRpcClient, type RpcClient, type RpcEndpoint } from '../src/worker/onchain/rpc';
 import { quoteTurnover, type TrackedPool } from '../src/worker/onchain/turnover';
 import accounts from './fixtures/onchain-pool-accounts.json';
 import expected from './fixtures/onchain-expected.json';
@@ -323,6 +322,61 @@ describe('pool selection priority', () => {
   });
 });
 
+describe('pool resolution', () => {
+  it('reads pool accounts 10 at a time (PublicNode refuses more) and keeps what resolved when the RPC fails part-way', async () => {
+    const cands: PoolCandidate[] = Array.from({ length: 25 }, (_, i) => ({ address: `p${i}`, dexId: 'orca', assetMint: `A${i}`, quoteMint: USDC, volume24h: 1_000 - i }));
+    const sizes: number[] = [];
+    let calls = 0;
+    const rpc: RpcClient = {
+      async call<T>(_method: string, params: unknown[]): Promise<T> {
+        if (++calls === 3) throw new RpcBusyError('getMultipleAccounts: no RPC endpoint available now');
+        const keys = params[0] as string[];
+        sizes.push(keys.length);
+        return { value: keys.map(() => null) } as T;
+      },
+      health: () => [],
+    };
+    const cache = new Map();
+    const errors: unknown[] = [];
+    await resolvePools(rpc, cands, cache, (e) => errors.push(e));
+    expect(RESOLVE_BATCH).toBe(10);
+    expect(sizes).toEqual([10, 10]); // the third batch could not be sent: kept for the next update
+    expect(cache.size).toBe(20);
+    expect(errors).toHaveLength(1);
+    // The next update resolves only what is still missing.
+    await resolvePools(rpc, cands, cache, (e) => errors.push(e));
+    expect(sizes).toEqual([10, 10, 5]);
+    expect(cache.size).toBe(25);
+  });
+
+  it('a restart tracks the saved registry at once: no account is re-read, unresolved and malformed entries are not kept', async () => {
+    const good = (i: number) => ({ address: `p${i}`, kind: 'orca' as const, quote: 'USDC' as const, quoteMint: USDC, quoteIndex: 1 as const, quoteDecimals: 6, assetMint: `A${i}` });
+    const before = new Map<string, ReturnType<typeof good> | null>([
+      ['p0', good(0)],
+      ['p1', good(1)],
+      ['dead', null],
+    ]);
+    // Through storage (structured clone ≈ JSON round trip), plus junk an older version might have left.
+    const stored = JSON.parse(JSON.stringify([...savedRegistry(before), { address: 'x', kind: 'uniswap' }, null, 'p9']));
+    expect(stored).toHaveLength(5);
+    const cache = new Map();
+    expect(restoreRegistry(cache, stored)).toBe(2);
+    expect(restoreRegistry(new Map(), undefined)).toBe(0);
+    let calls = 0;
+    const rpc: RpcClient = {
+      async call<T>(_m: string, params: unknown[]): Promise<T> {
+        calls++;
+        return { value: (params[0] as string[]).map(() => null) } as T;
+      },
+      health: () => [],
+    };
+    const cands: PoolCandidate[] = [0, 1, 2].map((i) => ({ address: `p${i}`, dexId: 'orca', assetMint: `A${i}`, quoteMint: USDC, volume24h: 10 - i }));
+    const pools = await resolvePools(rpc, cands, cache);
+    expect(pools.map((p) => p.address)).toEqual(['p0', 'p1']);
+    expect(calls).toBe(1); // only the one pool the saved registry did not know
+  });
+});
+
 describe('audit budget', () => {
   it('a full visible page plus baseline stays within the audit budget; busiest and expanded keep their cadence', () => {
     const cands: PoolCandidate[] = Array.from({ length: 300 }, (_, i) => ({ address: `p${i}`, dexId: 'orca', assetMint: `A${i % 120}`, quoteMint: USDC, volume24h: 1e6 / (i + 1) }));
@@ -464,12 +518,36 @@ class MemStorage implements CollectorStorage {
 
 class FakeRpc implements RpcClient {
   calls: string[] = [];
+  /** Parameters of every call sent (same order as `calls`). */
+  params: unknown[][] = [];
   sigs = new Map<string, { signature: string; err: null; blockTime: number }[]>();
   txs = new Map<string, { blockTime: number; meta: { err: null; logMessages: string[] } }>();
   fail = false;
   rateLimited = 0;
+  /** Every endpoint cooling: the client refuses locally (nothing is sent). */
+  busy = false;
+  /** Requests the endpoints could take in a tick (null = unlimited), as the real client's capacity(). */
+  cap: number | null = null;
+  inFlight = 0;
+  maxInFlight = 0;
+  refused = 0;
+  /** Called as each request is sent (e.g. to let time pass: a slow provider). */
+  onCall: (() => void) | null = null;
+  capacity() {
+    return this.busy ? 0 : (this.cap ?? Infinity);
+  }
   async call<T>(method: string, params: unknown[]): Promise<T> {
+    if (this.busy) {
+      this.refused++;
+      throw new RpcBusyError(`${method}: no RPC endpoint available now`);
+    }
     this.calls.push(method);
+    this.params.push(params);
+    this.onCall?.();
+    this.inFlight++;
+    this.maxInFlight = Math.max(this.maxInFlight, this.inFlight);
+    await Promise.resolve();
+    this.inFlight--;
     if (this.fail) throw new Error('rpc down');
     if (this.rateLimited > 0) {
       this.rateLimited--;
@@ -502,19 +580,29 @@ const notification = (sub: number, signature: string, logs: string[], err: unkno
   params: { subscription: sub, result: { context: { slot: 1 }, value: { signature, err, logs } } },
 });
 
-/** Collector whose RPC has the Helius lane, served by a fake Helius fetch over the same chain data. */
-function laneHarness(opts: { heliusDown?: boolean; storage?: MemStorage } = {}) {
+/**
+ * Collector on the real RPC client: the one keyed endpoint (Helius-like, credit-budgeted) and one keyless fallback,
+ * both answered by a fake fetch over the same chain data. `down`: endpoints answering 503.
+ */
+function poolHarness(opts: { down?: string[]; storage?: MemStorage; daily?: number } = {}) {
   const data = new FakeRpc();
-  const heliusCalls: string[] = [];
+  const sent: { name: string; method: string; pool: string | null }[] = [];
   let clock = 1_800_000_000_000;
-  const pool = createHeliusPool({ key: 'k1', mode: 'on', dailyCredits: 1e6, monthlyCredits: 1e7 }, silentLogger, () => clock, (async (_url: RequestInfo | URL, init?: RequestInit) => {
+  const key: RpcEndpoint = { name: 'helius', http: 'https://k.test/', ws: null, minIntervalMs: 200, startIntervalMs: 500, credits: { daily: opts.daily ?? 1_000_000, monthly: 10_000_000 } };
+  const endpoints: RpcEndpoint[] = [key, { name: 'keyless', http: 'https://free.test/', ws: null, minIntervalMs: 1_000 }];
+  const fetchFn = (async (url: RequestInfo | URL, init?: RequestInit) => {
+    const ep = endpoints.find((e) => e.http === String(url))!;
     const body = JSON.parse(String(init?.body)) as { method: string; params: unknown[] };
-    heliusCalls.push(body.method);
-    if (opts.heliusDown) return new Response('{}', { status: 503 });
+    sent.push({ name: ep.name, method: body.method, pool: body.method === 'getSignaturesForAddress' ? (body.params[0] as string) : null });
+    if (opts.down?.includes(ep.name)) return new Response('{}', { status: 503 });
     return new Response(JSON.stringify({ jsonrpc: '2.0', id: 1, result: data.answer(body.method, body.params) }), { status: 200 });
-  }) as typeof fetch);
-  const h = harness(opts.storage ?? new MemStorage(), data, withHeliusLane(data, pool), (t) => (clock = t));
-  return { ...h, data, heliusCalls, pool };
+  }) as typeof fetch;
+  // A pacing wait lets the fake clock run on (as in production, where calls are sequential).
+  let wait: (ms: number) => void = () => undefined;
+  const client = createRpcClient(null, endpoints, silentLogger, () => clock, { fetchFn, sleep: async (ms) => wait(ms) });
+  const h = harness(opts.storage ?? new MemStorage(), data, client, (t) => (clock = t));
+  wait = (ms) => void h.advance(ms);
+  return { ...h, data, sent, client };
 }
 
 function harness(storage = new MemStorage(), rpc = new FakeRpc(), client: RpcClient = rpc, onTime: (t: number) => void = () => undefined) {
@@ -546,12 +634,12 @@ function harness(storage = new MemStorage(), rpc = new FakeRpc(), client: RpcCli
   };
 }
 
-describe('on-chain collector with the Helius lane', () => {
+describe('on-chain collector with the Helius key', () => {
   const pools = (n: number, base = 1): TrackedPool[] => Array.from({ length: n }, (_, i) => ({ ...tracked(POOLS.ttwoUsdc), address: base58Encode(new Uint8Array(32).fill(i + base)) }));
 
-  it('restart recovery: first audits of every pool run on the lane, far faster than the 1 call/s free budget', async () => {
-    const run = async (withLane: boolean) => {
-      const h = withLane ? laneHarness() : { ...harness(), heliusCalls: [] as string[] };
+  it('restart recovery: first audits of every pool go through the key, faster than the keyless budget alone', async () => {
+    const run = async (withKey: boolean) => {
+      const h = withKey ? poolHarness() : { ...harness(), sent: [] as { name: string }[] };
       const ps = pools(60);
       h.c.setPools(ps, new Map(), new Map(ps.map((p) => [p.address, 300_000])));
       let ticks = 0;
@@ -561,99 +649,77 @@ describe('on-chain collector with the Helius lane', () => {
         await h.c.tick();
         if (ps.every((p) => h.c.verification(p.address) === null)) break;
       }
-      return { ticks, heliusCalls: h.heliusCalls.length };
+      return { ticks, sent: h.sent };
     };
     const free = await run(false);
-    const lane = await run(true);
-    expect(lane.heliusCalls).toBeGreaterThan(0);
-    expect(lane.ticks).toBeLessThan(free.ticks);
-    expect(lane.ticks).toBeLessThanOrEqual(6); // ~1 minute of 10 s ticks for 60 pools
+    const keyed = await run(true);
+    expect(keyed.ticks).toBeLessThan(free.ticks);
+    expect(keyed.ticks).toBeLessThanOrEqual(6); // ~1 minute of 10 s ticks for 60 pools
+    // The key carried the recovery within its own pace (at most 5 requests a second); the keyless fallback was not needed.
+    const per = new Map<string, number>();
+    for (const s of keyed.sent) per.set(s.name, (per.get(s.name) ?? 0) + 1);
+    expect(per.get('helius') ?? 0).toBeGreaterThanOrEqual(60);
+    expect(per.get('helius')!).toBeLessThanOrEqual((keyed.ticks + 1) * 50);
+    expect(per.get('keyless') ?? 0).toBe(0);
   });
 
-  it('expanded-asset audits and repairs use the lane; routine audits stay on the free provider', async () => {
-    const h = laneHarness();
-    const [expanded, routine] = [pools(1, 1)[0]!, pools(1, 50)[0]!];
-    h.c.setPools([expanded, routine], new Map(), new Map([[expanded.address, 30_000], [routine.address, 300_000]]));
-    for (let i = 0; i < 10; i++) {
+  it('audits go to the key while it is healthy; what its pace cannot take within a tick goes keyless', async () => {
+    const h = poolHarness();
+    const ps = pools(20);
+    h.c.setPools(ps, new Map(), new Map(ps.map((p) => [p.address, 60_000])));
+    for (let i = 0; i < 20; i++) {
       h.advance(10_000);
       h.sockets.forEach((x) => (x.confirmAll(), x.pong()));
       await h.c.tick();
     }
-    const freeAuditsBefore = h.data.calls.filter((c) => c === 'getSignaturesForAddress').length;
-    // Several expanded audits (30 s) went through the lane; the routine pool's first audit too (recovery).
-    expect(h.heliusCalls.filter((c) => c === 'getSignaturesForAddress').length).toBeGreaterThanOrEqual(2);
-    // After its first audit, the routine pool's next audit is due in 300 s: on the free provider.
-    for (let i = 0; i < 32; i++) {
-      h.advance(10_000);
-      h.sockets.forEach((x) => x.pong());
-      await h.c.tick();
-    }
-    expect(h.data.calls.filter((c) => c === 'getSignaturesForAddress').length).toBeGreaterThan(freeAuditsBefore);
+    const audits = h.sent.filter((s) => s.method === 'getSignaturesForAddress');
+    expect(audits.length).toBeGreaterThanOrEqual(40);
+    expect(audits.filter((s) => s.name === 'helius').length).toBeGreaterThanOrEqual(audits.length * 0.8);
+    expect(audits.every((s) => s.name === 'helius' || s.name === 'keyless')).toBe(true);
+    expect(h.client.stats!().endpoints.find((e) => e.name === 'helius')).toMatchObject({ state: 'healthy', failed: 0, throttled: 0 });
   });
 
-  it('restart backlog: missing-swap repairs on a busy pool are served first on the lane, not behind gap backfill', async () => {
-    const h = laneHarness();
-    const busy = tracked(POOLS.ttwoUsdc);
-    const others = pools(40, 100);
-    // Every other pool comes back with a 60-minute gap of 40 transactions to backfill (a restart backlog).
-    h.c.setPools([busy, ...others], new Map(others.map((p) => [p.address, 60 * 60_000])), new Map([[busy.address, 60_000], ...others.map((p) => [p.address, 300_000] as const)]));
-    const t0 = Math.floor(h.now() / 1000);
-    for (const [k, p] of others.entries()) {
-      const sigs = Array.from({ length: 40 }, (_, i) => ({ signature: `gap-${k}-${i}`, err: null, blockTime: t0 - 3000 + i * 60 }));
-      h.data.sigs.set(p.address, sigs);
-      for (const s of sigs) h.data.txs.set(s.signature, { blockTime: s.blockTime, meta: { err: null, logMessages: ['Program log: unrelated'] } });
+  it('the key down: the keyless endpoint does the work (still verified, fail-closed meanwhile)', async () => {
+    const h = poolHarness({ down: ['helius'] });
+    const ps = pools(5);
+    h.c.setPools(ps, new Map(), new Map(ps.map((p) => [p.address, 60_000])));
+    for (let i = 0; i < 12; i++) {
+      h.advance(10_000);
+      h.sockets.forEach((x) => (x.confirmAll(), x.pong()));
+      await h.c.tick();
     }
+    expect(h.sent.some((s) => s.name === 'keyless' && s.method === 'getSignaturesForAddress')).toBe(true);
+    expect(ps.every((p) => h.c.verification(p.address) === null)).toBe(true);
+  });
+
+  it('a silently dead subscription on a busy pool: its missing swaps are fetched (not left as a hole) within the key budget', async () => {
+    const h = poolHarness();
+    const busy = tracked(POOLS.ttwoUsdc);
+    h.c.setPools([busy], new Map(), new Map([[busy.address, 60_000]]));
     const tick = async () => {
       h.advance(10_000);
       h.sockets.forEach((x) => (x.confirmAll(), x.pong()));
       await h.c.tick();
     };
-    for (let i = 0; i < 30 && h.c.verification(busy.address) !== null; i++) await tick(); // subscribed and audited once
+    for (let i = 0; i < 30 && h.c.verification(busy.address) !== null; i++) await tick();
     expect(h.c.verification(busy.address)).toBeNull();
-    // 20 swaps the stream never delivered.
     const swap = swapNote(POOLS.ttwoUsdc);
     const bt = Math.floor(h.now() / 1000);
-    const lost = Array.from({ length: 20 }, (_, i) => ({ signature: `lost-${i}`, err: null, blockTime: bt + i }));
+    const lost = Array.from({ length: 120 }, (_, i) => ({ signature: `lost-${i}`, err: null, blockTime: bt + Math.floor(i / 4) }));
     h.data.sigs.set(busy.address, lost);
     for (const s of lost) h.data.txs.set(s.signature, { blockTime: s.blockTime, meta: { err: null, logMessages: swap.value.logs } });
-    let detectedAt = -1;
-    let repairedAt = -1;
-    for (let i = 0; i < 30 && repairedAt < 0; i++) {
-      await tick();
-      if (detectedAt < 0 && h.c.stats.auditMissing >= 20) detectedAt = i;
-      if (detectedAt >= 0 && h.c.verification(busy.address) === null) repairedAt = i;
-    }
-    const d = h.c.diagnostics([busy.address]);
-    expect(h.c.stats.auditMissing).toBe(20);
-    expect(h.c.stats.auditRepaired).toBe(20);
-    expect(d.gapsQueued).toBeGreaterThan(0); // the backlog is still there…
-    // …but the repairs did not wait for it (this fake lane serves ~10 calls per tick; production ~40).
-    expect(repairedAt - detectedAt).toBeLessThanOrEqual(2);
-    const repaired = d.repairLog.filter((e) => e.kind === 'repaired');
-    expect(repaired).toHaveLength(20);
-    expect(repaired.filter((e) => e.lane === 'helius').length).toBeGreaterThanOrEqual(15);
-    expect(d.lane.repair!.run).toBeGreaterThan(0);
-    expect(d.repairQueue.total).toBe(0);
+    for (let i = 0; i < 30 && (h.c.stats.auditRepaired < 120 || h.c.verification(busy.address) !== null); i++) await tick();
+    expect(h.c.stats.auditMissing).toBe(120);
+    expect(h.c.stats.repairsAbandoned).toBe(0);
+    expect(h.c.stats.auditRepaired).toBe(120);
+    expect(h.c.verification(busy.address)).toBeNull();
+    // Repairs went through the key first (the keyless endpoint only when it was paced out).
+    const repairs = h.sent.filter((s) => s.method === 'getTransaction');
+    expect(repairs.filter((s) => s.name === 'helius').length).toBeGreaterThan(repairs.length / 2);
   });
 
-  it('Helius down: the lane takes nothing and the free provider does the work (still fail-closed and verified)', async () => {
-    const h = laneHarness({ heliusDown: true });
-    const ps = pools(5);
-    h.c.setPools(ps, new Map(), new Map(ps.map((p) => [p.address, 60_000])));
-    for (let i = 0; i < 10; i++) {
-      h.advance(10_000);
-      h.sockets.forEach((x) => (x.confirmAll(), x.pong()));
-      await h.c.tick();
-    }
-    expect(h.data.calls.filter((c) => c === 'getSignaturesForAddress').length).toBeGreaterThan(0);
-    expect(ps.every((p) => h.c.verification(p.address) === null)).toBe(true);
-    const st = h.pool.stats() as { failuresLastHour: number; ok: number };
-    expect(st.failuresLastHour).toBeGreaterThan(0); // tried, failed, backed off (exponential); never served
-    expect(st.ok).toBe(0);
-  });
-
-  it('a socket failure closes coverage; windows are not served until reconnect + backfill + audit (lane speeds the repair)', async () => {
-    const h = laneHarness();
+  it('a socket failure closes coverage; windows keep the retained value until reconnect + backfill + audit', async () => {
+    const h = poolHarness();
     const p = tracked(POOLS.ttwoUsdc);
     h.c.setPools([p], new Map(), new Map([[p.address, 60_000]]));
     for (let i = 0; i < 36; i++) {
@@ -669,7 +735,7 @@ describe('on-chain collector with the Helius lane', () => {
     const down = h.c.windows(p.address)!;
     expect(down.status['5m']).toBe('complete');
     expect(down.volume['5m']).toBe(verified.volume['5m']);
-    expect(down.retained?.['5m']).toBe('reconnecting'); // only windows verified before (the 1h / 6h never were in these 6 minutes)
+    expect(down.retained?.['5m']).toBe('reconnecting');
     h.advance(20_000); // a 20 s outage: the hole falls inside the 5m window
     await h.c.tick(); // reconnect
     h.sockets[h.sockets.length - 1]!.confirmAll();
@@ -684,11 +750,308 @@ describe('on-chain collector with the Helius lane', () => {
       await h.c.tick();
     }
     expect(h.c.stats.backfilledGaps).toBe(1);
-    expect(h.heliusCalls.length).toBeGreaterThan(0);
     // The new verified window replaces the retained one atomically.
     const back = h.c.windows(p.address)!;
     expect(back.status['5m']).toBe('complete');
     expect(back.retained).toBeUndefined();
+  });
+
+  it('the per-tick budget follows the key’s credit rate, and stays bounded (no burst beyond the bucket)', async () => {
+    const h = poolHarness({ daily: 2_880 }); // 2 credits a minute
+    const ps = pools(60);
+    const t0 = h.now();
+    h.c.setPools(ps, new Map(), new Map(ps.map((p) => [p.address, 30_000])));
+    for (let i = 0; i < 60; i++) {
+      h.advance(10_000);
+      h.sockets.forEach((x) => (x.confirmAll(), x.pong()));
+      await h.c.tick();
+    }
+    const st = h.client.stats!().endpoints.filter((e) => e.credits);
+    expect(st.map((e) => e.name)).toEqual(['helius']);
+    // The key: its bucket (20 credits at this rate) plus 2 a minute of refill, nowhere near its daily limit.
+    const minutes = (h.now() - t0) / 60_000;
+    expect(minutes).toBeGreaterThanOrEqual(10);
+    for (const e of st) expect(e.credits!.today).toBeLessThanOrEqual(20 + Math.ceil(minutes * 2) + 1);
+    // Work beyond the key's budget went to the keyless endpoint, paced, rather than over-spending the key.
+    expect(h.sent.filter((s) => s.name === 'keyless').length).toBeGreaterThan(0);
+  });
+});
+
+describe('on-chain collector under a constrained free RPC (scheduling)', () => {
+  const pool = tracked(POOLS.ttwoUsdc);
+  const many = (n: number, base: number): TrackedPool[] => Array.from({ length: n }, (_, i) => ({ ...pool, address: base58Encode(new Uint8Array(32).fill(i + base)) }));
+  const tierMap = (groups: [TrackedPool[], number][]) => new Map(groups.flatMap(([ps, t]) => ps.map((p) => [p.address, t] as [string, number])));
+  const settle = async (h: ReturnType<typeof harness>, ticks: number) => {
+    for (let i = 0; i < ticks; i++) {
+      h.advance(10_000);
+      h.sockets.forEach((x) => (x.confirmAll(), x.pong()));
+      await h.c.tick();
+    }
+  };
+
+  it('visible pools are verified first when only a few requests fit in a tick', async () => {
+    const h = harness();
+    const visible = many(3, 1);
+    const fill = many(30, 50);
+    const all = [...fill, ...visible]; // fill listed first: the tier, not the list order, decides
+    h.c.setPools(all, new Map(), new Map(all.map((p) => [p.address, 120_000])), tierMap([[visible, 1], [fill, 3]]));
+    await h.c.tick();
+    h.sockets.forEach((x) => x.confirmAll());
+    h.rpc.cap = 3;
+    // Subscriptions go out 20 at a time, so the visible pools (listed last) subscribe a tick later: their first
+    // audits come due at +35 s, when 12 fill pools are already due too.
+    await settle(h, 4);
+    expect(visible.every((p) => h.c.verification(p.address) === null)).toBe(true);
+    expect(fill.filter((p) => h.c.verification(p.address) === null).length).toBeLessThan(fill.length);
+    // Within the tick budget: never more than the endpoints could take.
+    expect(h.rpc.calls.length).toBeLessThanOrEqual(3 * 5);
+  });
+
+  it('old (6H-only) gap repair and low-tier work do not starve current verification of visible pools', async () => {
+    const storage = new MemStorage();
+    const t0 = 1_800_000_000_000;
+    const visible = many(2, 1);
+    const fill = many(4, 50);
+    // Persisted: a 40-minute gap on each fill pool that ended 2 h ago (it now only affects the 6H window).
+    const gapFrom = t0 - 2 * 3_600_000 - 40 * 60_000;
+    const gapTo = t0 - 2 * 3_600_000;
+    storage.data.set('oc:state', { v: 1, savedAt: t0 - 5_000, pools: {}, sol: [], gaps: fill.map((p) => [p.address, gapFrom, gapTo]) });
+    const h = harness(storage);
+    await h.c.restore();
+    const all = [...visible, ...fill];
+    h.c.setPools(all, new Map(), new Map(all.map((p) => [p.address, 120_000])), tierMap([[visible, 1], [fill, 3]]));
+    await h.c.tick();
+    h.sockets.forEach((x) => x.confirmAll());
+    h.rpc.cap = 2;
+    const sent = h.rpc.calls.length;
+    await settle(h, 3);
+    // The visible pools' audits ran first; the historical gaps waited behind them.
+    expect(visible.every((p) => h.c.verification(p.address) === null)).toBe(true);
+    const listed = h.rpc.params.slice(sent).map((p, i) => [h.rpc.calls[sent + i], p[0]] as const).filter(([m]) => m === 'getSignaturesForAddress').map(([, a]) => a);
+    const firstGap = listed.findIndex((a) => fill.some((f) => f.address === a));
+    const lastVisible = Math.max(...visible.map((v) => listed.indexOf(v.address)));
+    expect(lastVisible).toBeGreaterThanOrEqual(0);
+    expect(firstGap === -1 || firstGap > lastVisible).toBe(true);
+    // With room, the old gaps are still repaired (lowest priority; not dropped while they affect 6H).
+    h.rpc.cap = null;
+    await settle(h, 6);
+    expect(h.c.stats.backfilledGaps).toBe(fill.length);
+  });
+
+  it('a gap that can no longer affect any served window is dropped without spending a request', async () => {
+    const storage = new MemStorage();
+    const t0 = 1_800_000_000_000;
+    const gapTo = t0 - COLLECTOR_LIMITS.gapRelevantMs - 60_000;
+    storage.data.set('oc:state', { v: 1, savedAt: t0 - 5_000, pools: {}, sol: [], gaps: [[POOLS.ttwoUsdc, gapTo - 10 * 60_000, gapTo]] });
+    const h = harness(storage);
+    await h.c.restore();
+    h.c.setPools([pool]);
+    await h.c.tick();
+    expect(h.c.stats.unrecoveredGaps).toBe(1);
+    expect(h.rpc.calls.filter((m) => m === 'getSignaturesForAddress')).toHaveLength(0);
+  });
+
+  it('nothing can be sent (every endpoint cooling): no failure is counted, audits stay due, retained values keep serving', async () => {
+    const h = harness();
+    h.c.setPools([pool], new Map(), new Map([[POOLS.ttwoUsdc, 60_000]]));
+    await h.c.tick();
+    h.sockets[0]!.confirmAll();
+    await settle(h, 32);
+    const before = h.c.windows(POOLS.ttwoUsdc)!;
+    expect(before.status['5m']).toBe('complete');
+    const failures = h.c.stats.auditFailures;
+    const sent = h.rpc.calls.length;
+    h.rpc.busy = true;
+    await settle(h, 18); // 3 minutes: the audit is overdue (2 × 60 s + 30 s)
+    expect(h.c.stats.auditFailures).toBe(failures);
+    expect(h.rpc.calls.length).toBe(sent); // nothing went out
+    expect(h.c.stats.rpcBusy).toBeGreaterThan(0);
+    expect(h.c.verification(POOLS.ttwoUsdc)).toBe('audit overdue');
+    const kept = h.c.windows(POOLS.ttwoUsdc)!;
+    expect(kept.status['5m']).toBe('complete');
+    expect(kept.retained?.['5m']).toBe('being verified');
+    // The provider answers again: verified at the next tick, the retained flag cleared.
+    h.rpc.busy = false;
+    await settle(h, 1);
+    expect(h.c.verification(POOLS.ttwoUsdc)).toBeNull();
+    expect(h.c.windows(POOLS.ttwoUsdc)!.retained).toBeUndefined();
+  });
+
+  it('restart without an RPC storm: requests stay within the per-tick budget, visible pools first, retained values served meanwhile', async () => {
+    const storage = new MemStorage();
+    const first = harness(storage);
+    const visible = many(4, 1);
+    const fill = many(36, 50);
+    const all = [...fill, ...visible];
+    const tiers = tierMap([[visible, 1], [fill, 3]]);
+    first.c.setPools(all, new Map(), new Map(all.map((p) => [p.address, 120_000])), tiers);
+    await first.c.tick();
+    first.sockets.forEach((x) => x.confirmAll());
+    await settle(first, 40); // observed and verified
+    expect(all.every((p) => first.c.windows(p.address)?.status['5m'] === 'complete')).toBe(true);
+    await first.c.flush();
+    // Deploy: a new collector on the same storage, 20 s later.
+    const h = harness(storage);
+    h.advance(first.now() - h.now() + 20_000);
+    await h.c.restore();
+    h.c.setPools(all, new Map(), new Map(all.map((p) => [p.address, 120_000])), tiers);
+    await h.c.tick();
+    h.sockets.forEach((x) => x.confirmAll());
+    // Right away, before any request: the last verified values (stale-while-revalidate), not dashes.
+    expect(all.every((p) => h.c.windows(p.address)?.status['5m'] === 'complete')).toBe(true);
+    const perTick: number[] = [];
+    for (let i = 0; i < 6; i++) {
+      const n = h.rpc.calls.length;
+      await settle(h, 1);
+      perTick.push(h.rpc.calls.length - n);
+    }
+    // Never more than one tick's budget per tick: 40 restart gaps and 40 first audits are paced, not burst.
+    for (const n of perTick) expect(n).toBeLessThanOrEqual(COLLECTOR_LIMITS.rpcBurst);
+    // Visible pools are re-verified first.
+    expect(visible.every((p) => h.c.verification(p.address) === null)).toBe(true);
+    // Retained values still cover the pools not yet re-verified.
+    expect(fill.every((p) => h.c.windows(p.address)?.status['5m'] === 'complete')).toBe(true);
+  });
+
+  it('a slow provider cannot hold the tick past its deadline: a paged audit stops between pages and stays due, no failure', async () => {
+    const rpc = new FakeRpc();
+    const h = harness(undefined, rpc);
+    h.c.setPools([pool], new Map(), new Map([[POOLS.ttwoUsdc, 60_000]]));
+    await h.c.tick();
+    h.sockets[0]!.confirmAll();
+    await settle(h, 4); // first audit done
+    expect(h.c.stats.auditOk).toBeGreaterThan(0);
+    // 2,500 signatures since the last audit (3 pages), and every request now takes 4 s.
+    const bt = Math.floor(h.now() / 1000);
+    h.rpc.sigs.set(POOLS.ttwoUsdc, Array.from({ length: 2_500 }, (_, i) => ({ signature: `busy${i}`, err: null, blockTime: bt + 1 })));
+    const failures = h.c.stats.auditFailures;
+    const incomplete = h.c.stats.auditIncomplete;
+    const ok = h.c.stats.auditOk;
+    rpc.onCall = () => void h.advance(4_000);
+    h.advance(70_000);
+    h.sockets.forEach((x) => x.pong());
+    const t0 = h.now();
+    const sent = h.rpc.calls.length;
+    await h.c.tick();
+    // Two pages (0 s → 4 s → 8 s), then the 6.5 s deadline: no third page, nothing else this tick.
+    expect(h.rpc.calls.length - sent).toBe(2);
+    expect(h.now() - t0).toBeLessThan(10_000);
+    expect(h.c.stats.auditFailures).toBe(failures);
+    expect(h.c.stats.auditIncomplete).toBe(incomplete);
+    expect(h.c.stats.auditOk).toBe(ok);
+    rpc.onCall = null;
+    h.advance(10_000);
+    h.sockets.forEach((x) => x.pong());
+    await h.c.tick();
+    expect(h.c.stats.auditOk).toBe(ok + 1);
+  });
+
+  it('a silently dead subscription on a busy pool: too many missing swaps are left uncovered (fail closed), not repaired one call at a time', async () => {
+    const h = harness();
+    h.c.setPools([pool], new Map(), new Map([[POOLS.ttwoUsdc, 60_000]]));
+    await h.c.tick();
+    h.sockets[0]!.confirmAll();
+    await settle(h, 32);
+    expect(h.c.windows(POOLS.ttwoUsdc)!.status['5m']).toBe('complete');
+    // 50 swaps the stream never delivered.
+    const swap = swapNote(POOLS.ttwoUsdc);
+    const bt = Math.floor(h.now() / 1000);
+    const lost = Array.from({ length: 50 }, (_, i) => ({ signature: `lost-${i}`, err: null, blockTime: bt + 1 + (i % 5) }));
+    h.rpc.sigs.set(POOLS.ttwoUsdc, lost);
+    for (const x of lost) h.rpc.txs.set(x.signature, { blockTime: x.blockTime, meta: { err: null, logMessages: swap.value.logs } });
+    const resubscribes = h.c.stats.auditResubscribes;
+    for (let i = 0; i < 12 && h.c.stats.auditMissing === 0; i++) await settle(h, 1);
+    expect(h.c.stats.auditMissing).toBe(50);
+    expect(h.c.stats.repairsAbandoned).toBe(50);
+    expect(h.c.stats.auditResubscribes).toBe(resubscribes + 1);
+    await settle(h, 3);
+    expect(h.rpc.calls.filter((m) => m === 'getTransaction')).toHaveLength(0); // no per-swap repairs queued
+    // Never an undercount: the span is not covered, so no fresh 5M value while it is in the window (the last verified
+    // value may be served, flagged as retained — stale-while-revalidate)…
+    const during = h.c.windows(POOLS.ttwoUsdc)!;
+    expect(during.status['5m'] !== 'complete' || during.retained?.['5m'] !== undefined).toBe(true);
+    // …and a fresh complete value once the hole has left the window (the pool keeps being audited).
+    await settle(h, 36);
+    expect(h.c.windows(POOLS.ttwoUsdc)!.status['5m']).toBe('complete');
+    expect(h.c.windows(POOLS.ttwoUsdc)!.retained?.['5m']).toBeUndefined();
+    expect(h.c.windows(POOLS.ttwoUsdc)!.status['1h']).not.toBe('complete');
+  });
+
+  it('a few missing swaps are still repaired individually', async () => {
+    const h = harness();
+    h.c.setPools([pool], new Map(), new Map([[POOLS.ttwoUsdc, 60_000]]));
+    await h.c.tick();
+    h.sockets[0]!.confirmAll();
+    await settle(h, 32);
+    const swap = swapNote(POOLS.ttwoUsdc);
+    const bt = Math.floor(h.now() / 1000);
+    const lost = Array.from({ length: COLLECTOR_LIMITS.maxRepairsPerAudit }, (_, i) => ({ signature: `few-${i}`, err: null, blockTime: bt + 1 }));
+    h.rpc.sigs.set(POOLS.ttwoUsdc, lost);
+    for (const x of lost) h.rpc.txs.set(x.signature, { blockTime: x.blockTime, meta: { err: null, logMessages: swap.value.logs } });
+    for (let i = 0; i < 20 && h.c.stats.auditRepaired < lost.length; i++) await settle(h, 1);
+    expect(h.c.stats.repairsAbandoned).toBe(0);
+    expect(h.c.stats.auditRepaired).toBe(lost.length);
+  });
+
+  it('backfill fetches are bounded in concurrency', async () => {
+    const h = harness();
+    h.c.setPools([pool]);
+    await h.c.tick();
+    let sock = h.sockets[0]!;
+    sock.confirmAll();
+    h.advance(COLLECTOR_LIMITS.deadAfterMs + 1_000);
+    const sw = notes.filter((n) => n.pool === POOLS.ttwoUsdc && !n.value.err && turnoverOf(n).length === 1);
+    const bt = Math.floor(h.now() / 1000) - 30;
+    h.rpc.sigs.set(POOLS.ttwoUsdc, sw.map((n, i) => ({ signature: n.value.signature, err: null, blockTime: bt + i })));
+    for (const n of sw) h.rpc.txs.set(n.value.signature, { blockTime: bt, meta: { err: null, logMessages: n.value.logs } });
+    await h.c.tick(); // dead → dropped
+    h.advance(2_000);
+    await h.c.tick(); // reconnect
+    sock = h.sockets[1]!;
+    sock.confirmAll();
+    await settle(h, 3);
+    expect(h.c.stats.backfilledGaps).toBe(1);
+    expect(h.rpc.maxInFlight).toBeLessThanOrEqual(COLLECTOR_LIMITS.backfillConcurrency);
+    expect(h.rpc.maxInFlight).toBeGreaterThan(1);
+  });
+
+  it('a gap listing starts at the first swap seen live after the gap (one page for a busy pool)', async () => {
+    const h = harness();
+    h.c.setPools([pool]);
+    await h.c.tick();
+    let sock = h.sockets[0]!;
+    sock.confirmAll();
+    const t0 = Math.floor(h.now() / 1000);
+    h.advance(COLLECTOR_LIMITS.deadAfterMs + 1_000);
+    await h.c.tick(); // dead → dropped: coverage closes, a gap opens
+    h.advance(2_000);
+    await h.c.tick(); // reconnect
+    sock = h.sockets[1]!;
+    const sub = sock.confirmAll().get(POOLS.ttwoUsdc)!;
+    // Two swaps happened inside the gap; the first swap after the reconnect arrives live (the anchor); then 1,500
+    // more signatures pile up on chain (a busy pool) before the backfill runs.
+    const sw = notes.filter((n) => n.pool === POOLS.ttwoUsdc && !n.value.err && turnoverOf(n).length === 1);
+    const [anchor, inGap1, inGap2] = [sw[0]!, sw[1]!, sw[2]!];
+    h.advance(1_000);
+    sock.emit(notification(sub, anchor.value.signature, anchor.value.logs));
+    const tA = Math.floor(h.now() / 1000);
+    const later = Array.from({ length: 1_500 }, (_, i) => ({ signature: `later${i}`, err: null, blockTime: tA + 60 }));
+    h.rpc.sigs.set(POOLS.ttwoUsdc, [
+      ...later,
+      { signature: anchor.value.signature, err: null, blockTime: tA },
+      { signature: inGap2.value.signature, err: null, blockTime: t0 + 50 },
+      { signature: inGap1.value.signature, err: null, blockTime: t0 + 40 },
+    ]);
+    for (const [n, bt] of [[inGap1, t0 + 40], [inGap2, t0 + 50]] as const) h.rpc.txs.set(n.value.signature, { blockTime: bt, meta: { err: null, logMessages: n.value.logs } });
+    const sent = h.rpc.params.length;
+    await settle(h, 2);
+    const lists = h.rpc.params.slice(sent).filter((_, i) => h.rpc.calls[sent + i] === 'getSignaturesForAddress' && (h.rpc.params[sent + i]![0] as string) === POOLS.ttwoUsdc);
+    // The gap is listed from the anchor: one page holds both gap swaps, instead of walking back through the 1,500
+    // newer signatures first (the audit, which runs before gaps, lists from now as it must).
+    const anchored = lists.filter((p) => (p[1] as { before?: string }).before === anchor.value.signature);
+    expect(anchored).toHaveLength(1);
+    expect(h.c.stats.backfilledGaps).toBe(1);
+    expect(h.c.stats.backfilledSwaps).toBe(2);
   });
 });
 

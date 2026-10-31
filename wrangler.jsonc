@@ -53,10 +53,11 @@
     // On-chain 5m/1h/6h volume for Raydium/Orca (free Solana WebSocket, inside LiveMarket):
     // off | shadow (collected, diagnostics only) | on (shown). Off: the Meteora-focused product shows no Raydium/Orca data.
     "ONCHAIN_WINDOWS": "on",
-    // Helius Free HTTP lane (key: secret HELIUS_API_KEY_1, one budget):
-    // off | probe (validate the key only) | on (expanded-asset audits, gap/missing-swap repair, restart recovery).
-    // Off: only the on-chain collector uses it (the secret stays configured).
-    "HELIUS_LANE": "off",
+    // The Helius key (secret HELIUS_API_KEY_1; exactly one is read) in the on-chain RPC pool: on | off. One keyed
+    // endpoint ("helius"), tried before the keyless ones: ≤ 5 req/s and a credit budget of 27,000/day within
+    // 850,000/month (HELIUS_KEY_DAILY_CREDITS / HELIUS_KEY_MONTHLY_CREDITS / HELIUS_KEY_MAX_RPS).
+    // The keyless endpoints stay as fallback; the live stream stays on its current provider.
+    "HELIUS_LANE": "on",
     // tracked = the venues Solume measures (Meteora DLMM / DAMM v2, Raydium CLMM / CPMM / AMM v4, Orca Whirlpool /
     // Splash) for the verified asset universe: discovered, refreshed and served live; asset-level "has markets" and the
     // quote filters stay Meteora-based. meteora = Meteora only; all = every stored DEX, measured or not.

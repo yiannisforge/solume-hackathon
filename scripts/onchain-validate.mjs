@@ -1,5 +1,5 @@
 // Capped live validation of the on-chain layer (≤ 30 min): restart recovery, expanded-asset recovery,
-// page-1 split availability, RPC usage (free provider vs Helius lane), audit-found missing swaps.
+// page-1 split availability, RPC usage (keyless endpoints vs the Helius key), audit-found missing swaps.
 // usage: ADMIN_TOKEN=... node scripts/onchain-validate.mjs --url=https://<host> [--minutes=20] [--restart] [--expand=<mint>]
 // Never prints a key: it only reads the aggregate /api/live/onchain diagnostics.
 const arg = (name, d) => process.argv.find((a) => a.startsWith(`--${name}=`))?.split('=')[1] ?? (process.argv.includes(`--${name}`) ? true : d);
@@ -29,9 +29,13 @@ const snap = async () => {
   return { d, s5: await page1('5m'), s1: await page1('1h'), s6: await page1('6h') };
 };
 const fmt = (s) => `5m ${s.s5.ok}/${s.s5.of} · 1h ${s.s1.ok}/${s.s1.of} · 6h ${s.s6.ok}/${s.s6.of}`;
+// RPC endpoints as the diagnostics list them, by name only: the keyed one ("helius", absent when it is off) and the keyless ones.
+const endpoints = (d) => (Array.isArray(d.rpcEndpoints) ? d.rpcEndpoints : (d.rpcEndpoints?.endpoints ?? []));
+const keyed = (d) => endpoints(d).find((e) => e.name === 'helius') ?? null;
+const keyless = (d) => endpoints(d).filter((e) => e.name !== 'helius').reduce((t, e) => ({ ok: t.ok + (e.ok ?? 0), failed: t.failed + (e.failed ?? 0) }), { ok: 0, failed: 0 });
 const t0 = Date.now();
 const before = await snap();
-console.log(`start ${new Date().toISOString()} | uptime ${before.d.object?.uptimeSec}s | tracked ${before.d.tracked} | sockets ${before.d.connections.length} (${before.d.connections.map((c) => c.subs).join('/')} subs) | helius ${JSON.stringify({ mode: before.d.helius?.mode, configured: before.d.helius?.configured, healthy: before.d.helius?.healthy })}`);
+console.log(`start ${new Date().toISOString()} | uptime ${before.d.object?.uptimeSec}s | tracked ${before.d.tracked} | sockets ${before.d.connections.length} (${before.d.connections.map((c) => c.subs).join('/')} subs) | helius ${keyed(before.d)?.state ?? 'off'}`);
 console.log(`page-1 authoritative splits before: ${fmt(before)}`);
 let restartAt = null;
 let recovered5 = null;
@@ -65,10 +69,10 @@ while (Date.now() - t0 < MINUTES * 60_000) {
     }
   }
   last = await snap();
-  const h = last.d.helius ?? {};
-  const fp = (last.d.freeProvider ?? [])[0] ?? {};
+  const h = keyed(last.d);
+  const fp = keyless(last.d);
   console.log(
-    `t+${m.toFixed(1)}m up ${last.d.object?.uptimeSec}s | ${fmt(last)} | gaps ${last.d.gapsQueued} | audits ${last.d.stats.audits} missing ${last.d.stats.auditMissing} repaired ${last.d.stats.auditRepaired} | free ok ${fp.ok} failed ${fp.failed} | helius ${h.configured ? `${h.healthy ? 'healthy' : 'backing off'}, ${h.requestsLastHour} req/h, 429 ${h.rateLimitedLastHour}, fail ${h.failuresLastHour}, credits today ${h.credits?.today} (${h.credits?.guard})` : 'off'}`,
+    `t+${m.toFixed(1)}m up ${last.d.object?.uptimeSec}s | ${fmt(last)} | gaps ${last.d.gapsQueued} | audits ${last.d.stats.audits} missing ${last.d.stats.auditMissing} repaired ${last.d.stats.auditRepaired} | keyless ok ${fp.ok} failed ${fp.failed} | helius ${h ? `${h.state}, ${h.requests} req, 429 ${h.throttled}, fail ${h.failed}, credits today ${h.credits?.today}/${h.credits?.dailyLimit}` : 'off'}`,
   );
   if (restartAt) {
     const sec = Math.round((Date.now() - restartAt) / 1000);
@@ -83,4 +87,4 @@ console.log(`page-1 authoritative splits: before ${fmt(before)} → end ${fmt(la
 if (RESTART) console.log(`restart recovery (≥ 90 % of the pre-restart count): 5m ${recovered5 ?? 'not reached'}s, 1h ${recovered1 ?? 'not reached'}s`);
 console.log(`expanded-asset recovery (all active pools authoritative at 5m): ${expandOk ?? 'not reached'}s`);
 console.log(`audit-found missing swaps since start of the object: ${last.d.stats.auditMissing}; unrecovered gaps ${last.d.stats.unrecoveredGaps}`);
-console.log(`helius: ${JSON.stringify(last.d.helius ? { mode: last.d.helius.mode, configured: last.d.helius.configured, healthy: last.d.helius.healthy, reqLastHour: last.d.helius.requestsLastHour, r429: last.d.helius.rateLimitedLastHour, failures: last.d.helius.failuresLastHour, credits: last.d.helius.credits } : null)}`);
+console.log(`helius: ${JSON.stringify(keyed(last.d) ? (({ state, requests, throttled, failed, timeouts, credits }) => ({ state, requests, throttled, failed, timeouts, credits }))(keyed(last.d)) : null)}`);
