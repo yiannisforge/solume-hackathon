@@ -196,7 +196,8 @@ export async function count(table: string, where = '1=1', ...binds: unknown[]): 
 
 // ---- Live service + API ------------------------------------------------------------
 
-export function liveCore(opts: { tokens?: FakeTokenProvider; fetchFn?: FetchFn; now?: () => number; windows?: LiveDeps['windows']; awaitBackground?: boolean } = {}): LiveMarketCore {
+/** Fixtures hold a handful of pools per DEX, so the production minimum percentile population (20) is lowered to 1 unless a test sets `lpMinUniverse`. */
+export function liveCore(opts: { tokens?: FakeTokenProvider; fetchFn?: FetchFn; now?: () => number; windows?: LiveDeps['windows']; awaitBackground?: boolean; lpMinUniverse?: number } = {}): LiveMarketCore {
   return new LiveMarketCore({
     http: createHttpClient(silentLogger, opts.fetchFn ?? fetchFrom({}), async () => undefined),
     log: silentLogger,
@@ -204,6 +205,7 @@ export function liveCore(opts: { tokens?: FakeTokenProvider; fetchFn?: FetchFn; 
     jupiter: opts.tokens ?? new FakeTokenProvider(),
     ...(opts.windows ? { windows: opts.windows } : {}),
     ...(opts.awaitBackground ? { awaitBackground: true } : {}),
+    lpMinUniverse: opts.lpMinUniverse ?? 1,
   });
 }
 

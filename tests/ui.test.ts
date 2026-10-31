@@ -23,7 +23,7 @@ const lp = (score: number, over: Partial<LpScore> = {}): LpScore => ({
   volumeUsd: 10_000,
   lpFeesUsd: 20,
   liquidityUsd: 5_000,
-  percentiles: { feeYield: 90, turnover: 80, volume: 70 },
+  percentiles: { feeYield: 90, turnover: 80, fees: 75, volume: 70 },
   universe: 120,
   thin: false,
   window: null,
@@ -140,8 +140,9 @@ const asset = (overrides: Partial<AssetListItem> = {}): AssetListItem => ({
   ...overrides,
 });
 
+// Meteora selected alone: the single-DEX view with that venue's SOL / USDC tiles (the fixtures are Meteora-only assets).
 const card = (tf: '5m' | '1h' | '6h' | '24h', a: AssetListItem) =>
-  renderToStaticMarkup(createElement(AssetCard, { a, timeframe: tf, lpReady: true, othersOpen: false, onToggleOthers: () => undefined }));
+  renderToStaticMarkup(createElement(AssetCard, { a, timeframe: tf, lpReady: true, othersOpen: false, onToggleOthers: () => undefined, dexes: ['meteora'] }));
 
 describe('Markets UI (cards)', () => {
   it('10. the global timeframe control offers 5M/1H/6H/24H; the card shows that timeframe’s change and TOKEN volume', () => {
@@ -170,8 +171,8 @@ describe('Markets UI (cards)', () => {
   it('separate SOL and USDC LP SCOREs for the selected timeframe, each labelled with it and with its source pool', () => {
     for (const tf of ['5m', '1h', '6h', '24h'] as const) {
       const html = card(tf, asset());
-      expect(html).toContain(`>${tf.toUpperCase()} SOL LP Score<`);
-      expect(html).toContain(`>${tf.toUpperCase()} USDC LP Score<`);
+      expect(html).toContain(`${tf.toUpperCase()} SOL LP Score<span class="lp-head-venue">· Meteora</span>`);
+      expect(html).toContain(`${tf.toUpperCase()} USDC LP Score<span class="lp-head-venue">· Meteora</span>`);
       // Quote identifiers on the headings: self-hosted SOL (black disc) and USDC logos, labelled for assistive tech and tooltips.
       expect(html).toContain('class="lp-head-quote" src="/icons/quote-sol.svg" alt="SOL" title="SOL"');
       expect(html).toContain('class="lp-head-quote" src="/icons/quote-usdc.svg" alt="USDC" title="USDC"');
@@ -194,8 +195,9 @@ describe('Markets UI (cards)', () => {
 
   it('Top USDC / Top SOL rows, BEST SOL / BEST USDC tags on the scoring pools, and a note when such a pool is among the other pools', () => {
     const html = card('1h', asset());
-    expect(html).toContain('>Top USDC<');
-    expect(html).toContain('>Top SOL<');
+    // Both top rows supply a score: the BEST chip stands alone (it implies the role), so no Top chip beside it.
+    expect(html).not.toContain('>Top USDC<');
+    expect(html).not.toContain('>Top SOL<');
     expect((html.match(/>BEST USDC</g) ?? []).length).toBe(1); // the USDC pool supplies the USDC score
     expect((html.match(/>BEST SOL</g) ?? []).length).toBe(1); // the SOL pool supplies the SOL score
     expect(html).not.toContain('in other pools');
@@ -209,8 +211,11 @@ describe('Markets UI (cards)', () => {
     expect(hidden).toContain('TTWO / SOL · Meteora · DLMM · Bin 5 · 0.02% — pool P-OTHER');
     // Only one pool: only that row.
     const one = card('1h', asset({ meteora: { usdc: pool('P-USDC', 'TTWO / USDC'), sol: null, otherCount: 0 } }));
-    expect(one).toContain('>Top USDC<');
+    expect(one).toContain('>BEST USDC<');
     expect(one).not.toContain('>Top SOL<');
+    expect(one).not.toContain('>BEST SOL<');
+    // A top row that is not the scoring pool keeps its role chip.
+    expect(hidden).toContain('>Top SOL<');
     expect(one).not.toContain('View other pools');
   });
 
@@ -419,10 +424,11 @@ describe('About page and site chrome', () => {
     expect((about.match(/<li>/g) ?? []).length).toBe(5); // the five "how to use" steps
   });
 
-  it('LP Score: a relative ranking with the unchanged 65 / 25 / 10 weights, 0–100, no promise of profit, independent SOL / USDC scores, fees shown separately', () => {
+  it('LP Score: a relative ranking with the 45 / 20 / 25 / 10 weights and the 20-pool minimum population, 0–100, no promise of profit, independent SOL / USDC scores, fees shown separately', () => {
     expect(text).toContain('relative opportunity ranking , not a predicted return');
     expect(text).toContain('pools that generate more LP fees and trading activity relative to the liquidity competing for those fees generally rank more highly');
-    expect(text).toContain('fee efficiency (65 %), trading volume relative to liquidity (25 %) and absolute volume (10 %)');
+    expect(text).toContain('fee efficiency (45 %), trading volume relative to liquidity (20 %), absolute LP fees earned (25 %) and absolute volume (10 %)');
+    expect(text).toContain('A score is published only when at least 20 pools of that DEX traded in the selected timeframe');
     expect(text).toContain('0 – 100');
     expect(text).toMatch(/Does not mean guaranteed profit/);
     expect(text).toContain('calculated independently, each from the asset’s pools quoted in that currency');

@@ -182,31 +182,59 @@ describe('Markets API after eligibility rules', () => {
     expect((await multiDex<AssetListResponse>('/api/assets?timeframe=1h')).items.map((a) => a.symbol).sort()).toEqual(['FEE', 'SYRUPUSDC', 'TTWO']);
   });
 
-  it('6. quote-pool filter: SOL / USDC / Both require eligible Meteora pools of that quote, in the query, combined with every other filter', async () => {
+  it('6. DEX × quote selection: the universe is "has an eligible pool on a selected DEX in a selected quote", in the query, combined with every other filter', async () => {
     const { ctx, core } = await seed();
-    // FEE gets a Meteora SOL pool as well as its USDC pool; TTWO has a Meteora USDC pool and a Raydium SOL pool (Raydium never counts).
+    // FEE gets a Meteora SOL pool as well as its USDC pool; TTWO has a Meteora USDC pool and a Raydium SOL pool.
     await ingestPools(ctx, [pool(addr('fee-sol'), { mint: FEE, symbol: 'FEE' }, { mint: WSOL, symbol: 'SOL' }, 'meteora', market({ '1h': 5, '24h': 50 }))], { via: 'reconciliation' });
     await recomputeSummaries(ctx, [FEE]);
-    const api = testApp(core, { LIVE_DEX_SCOPE: 'meteora' });
-    const symbols = async (q: string) => (await api<AssetListResponse>(`/api/assets?timeframe=1h&${q}`)).items.map((a) => a.symbol).sort();
-    expect(await symbols('quote=all')).toEqual(['FEE', 'TTWO']);
+    const tracked = testApp(core, { LIVE_DEX_SCOPE: 'tracked' });
+    const symbols = async (q: string, app = tracked) => (await app<AssetListResponse>(`/api/assets?timeframe=1h&${q}`)).items.map((a) => a.symbol).sort();
+    // Default: every tracked DEX, both quotes.
+    expect(await symbols('')).toEqual(['FEE', 'TTWO']);
+    // Quote only.
     expect(await symbols('quote=usdc')).toEqual(['FEE', 'TTWO']);
-    expect(await symbols('quote=sol')).toEqual(['FEE']); // TTWO's SOL pool is on Raydium: not an eligible Meteora pool
-    expect(await symbols('quote=both')).toEqual(['FEE']);
-    // The explicit quote filter takes precedence over "include assets without Meteora pools".
-    expect(await symbols('quote=sol&markets=all')).toEqual(['FEE']);
-    expect(await symbols('quote=usdc&markets=all')).toEqual(['FEE', 'TTWO']);
-    // Combined with search, issuer, type, fee and verification filters; counts follow the filtered set.
-    expect(await symbols('quote=sol&search=FEE')).toEqual(['FEE']);
-    expect(await symbols('quote=sol&search=TTWO')).toEqual([]);
-    expect(await symbols('quote=both&issuer=prestocks')).toEqual(['FEE']);
-    expect(await symbols('quote=both&issuer=backpack')).toEqual([]);
+    expect(await symbols('quote=sol')).toEqual(['FEE', 'TTWO']); // TTWO's SOL pool is on Raydium, a tracked DEX
+    expect(await symbols('quote=sol,usdc')).toEqual(['FEE', 'TTWO']);
+    // DEX only.
+    expect(await symbols('dex=meteora')).toEqual(['FEE', 'TTWO']);
+    expect(await symbols('dex=raydium')).toEqual(['TTWO']);
+    expect(await symbols('dex=orca')).toEqual([]); // TTWO's Orca pool is USDT-quoted: not eligible
+    expect(await symbols('dex=meteora,raydium')).toEqual(['FEE', 'TTWO']);
+    expect(await symbols('dex=raydium,orca')).toEqual(['TTWO']);
+    // Combined.
+    expect(await symbols('dex=raydium&quote=usdc')).toEqual([]); // TTWO has Raydium SOL but no Raydium USDC
+    expect(await symbols('dex=raydium&quote=sol')).toEqual(['TTWO']);
+    expect(await symbols('dex=meteora&quote=sol')).toEqual(['FEE']);
+    expect(await symbols('dex=meteora,orca&quote=sol')).toEqual(['FEE']);
+    expect(await symbols('dex=orca&quote=sol')).toEqual([]);
+    expect(await symbols('dex=meteora,raydium,orca&quote=usdc')).toEqual(['FEE', 'TTWO']);
+    // Legacy URLs degrade to everything: `all`, `both`, unknown tokens.
+    expect(await symbols('quote=all')).toEqual(['FEE', 'TTWO']);
+    expect(await symbols('quote=both')).toEqual(['FEE', 'TTWO']);
+    expect(await symbols('dex=all')).toEqual(['FEE', 'TTWO']);
+    expect(await symbols('quote=eth')).toEqual(['FEE', 'TTWO']);
+    expect(await symbols('dex=pumpswap')).toEqual(['FEE', 'TTWO']);
+    // "Include assets without matching pools" lifts the pool requirement entirely (no hidden Meteora prerequisite).
+    expect(await symbols('dex=raydium&quote=usdc&markets=all')).toEqual(['FEE', 'QUIET', 'TTWO']);
+    expect(await symbols('quote=sol&markets=all')).toEqual(['FEE', 'QUIET', 'TTWO']);
+    // Combined with search, issuer, type, fee and verification filters; counts and pages follow the filtered set.
+    expect(await symbols('dex=raydium&search=TTWO')).toEqual(['TTWO']);
+    expect(await symbols('dex=raydium&search=FEE')).toEqual([]);
+    expect(await symbols('quote=sol&issuer=prestocks')).toEqual(['FEE']);
+    expect(await symbols('dex=raydium&issuer=prestocks')).toEqual([]);
     expect(await symbols('quote=usdc&type=stock')).toEqual(['TTWO']);
     expect(await symbols('quote=usdc&fee=bearing')).toEqual(['FEE']);
     expect(await symbols('quote=usdc&status=verified')).toEqual(['FEE', 'TTWO']);
-    expect((await api<AssetListResponse>('/api/assets?timeframe=1h&quote=sol')).total).toBe(1);
-    expect((await api<AssetListResponse>('/api/assets?timeframe=1h&quote=usdc&sort=symbol&direction=asc&limit=1&offset=1')).items.map((a) => a.symbol)).toEqual(['TTWO']);
-    await api<unknown>('/api/assets?quote=eth', 400);
+    expect((await tracked<AssetListResponse>('/api/assets?timeframe=1h&dex=raydium')).total).toBe(1);
+    expect((await tracked<AssetListResponse>('/api/assets?timeframe=1h&dex=raydium&quote=usdc')).total).toBe(0);
+    const page = await tracked<AssetListResponse>('/api/assets?timeframe=1h&quote=usdc&sort=symbol&direction=asc&limit=1&offset=1');
+    expect(page.items.map((a) => a.symbol)).toEqual(['TTWO']);
+    expect(page.total).toBe(2);
+    // Under LIVE_DEX_SCOPE=meteora only Meteora pools are markets: a Raydium selection matches nothing rather than everything.
+    const meteoraOnly = testApp(core, { LIVE_DEX_SCOPE: 'meteora' });
+    expect(await symbols('quote=sol', meteoraOnly)).toEqual(['FEE']);
+    expect(await symbols('dex=raydium', meteoraOnly)).toEqual([]);
+    expect(await symbols('', meteoraOnly)).toEqual(['FEE', 'TTWO']);
   });
 });
 

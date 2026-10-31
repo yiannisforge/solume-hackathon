@@ -56,8 +56,8 @@ export interface LpScore {
   volumeUsd: number;
   lpFeesUsd: number;
   liquidityUsd: number;
-  percentiles: { feeYield: number; turnover: number; volume: number };
-  /** Number of scoreable pools ranked for this timeframe (on the same DEX). */
+  percentiles: { feeYield: number; turnover: number; fees: number; volume: number };
+  /** Number of scoreable pools that traded in the timeframe and formed the percentile population (on the same DEX). */
   universe: number;
   /** The DEX family whose scoreable pools formed the percentile universe (a score is relative to that venue only). */
   family: string;
@@ -67,7 +67,20 @@ export interface LpScore {
   window: LpWindowBounds | null;
 }
 
-export const LP_WEIGHTS = { feeYield: 0.65, turnover: 0.25, volume: 0.1 } as const;
+/**
+ * Score weights (2026-10-30 audit of live production scores): fee efficiency 45 %, turnover 20 %, absolute LP fees 25 %,
+ * absolute volume 10 %. The absolute-fee percentile stops a few dollars of fees on a tiny pool outranking pools that
+ * actually pay LPs; the ratios keep efficiency as the largest single factor.
+ */
+export const LP_WEIGHTS = { feeYield: 0.45, turnover: 0.2, fees: 0.25, volume: 0.1 } as const;
+
+/**
+ * Minimum percentile population: at least this many scoreable pools must have traded in the timeframe on a DEX before
+ * any of its pools gets a published score. A percentile among three or fifteen pools is not a ranking (the same audit
+ * found $0.16 of fees scoring 100 among three active Orca pools in a quiet 5-minute window), so below this every pool
+ * of that DEX and timeframe shows — with the reason. Applied independently per DEX family and timeframe.
+ */
+export const LP_MIN_UNIVERSE_POOLS = 20;
 
 /**
  * "Thin liquidity" warning, kept outside the score. Derived from Solume's active eligible
@@ -125,16 +138,19 @@ function percentiles(values: number[]): number[] {
  * in the ranking — otherwise every active pool would gain percentile points
  * just for beating them (in quiet 5m windows most pools are idle).
  */
-export function scoreUniverse(inputs: readonly LpInput[], family = 'meteora'): Map<string, LpScore> {
+export function scoreUniverse(inputs: readonly LpInput[], family = 'meteora', minUniverse = LP_MIN_UNIVERSE_POOLS): Map<string, LpScore> {
   const scoreable = inputs.filter(isScoreable);
   const active = scoreable.filter((p) => p.volumeUsd! > 0);
+  const out = new Map<string, LpScore>();
+  // Too few pools traded on this DEX in the timeframe: no percentile population, so no published score for any of them.
+  if (active.length < minUniverse) return out;
   const feeYield = active.map((p) => p.lpFees!.usd / p.liquidityUsd!);
   const turnover = active.map((p) => p.volumeUsd! / p.liquidityUsd!);
+  const fees = active.map((p) => p.lpFees!.usd);
   const volume = active.map((p) => p.volumeUsd!);
-  const [pf, pt, pv] = [percentiles(feeYield), percentiles(turnover), percentiles(volume)];
-  const out = new Map<string, LpScore>();
-  const entry = (p: LpInput, f: number, t: number, v: number, yieldV: number, turnoverV: number): LpScore => ({
-    score: Math.round(LP_WEIGHTS.feeYield * f + LP_WEIGHTS.turnover * t + LP_WEIGHTS.volume * v),
+  const [pf, pt, pa, pv] = [percentiles(feeYield), percentiles(turnover), percentiles(fees), percentiles(volume)];
+  const entry = (p: LpInput, f: number, t: number, a: number, v: number, yieldV: number, turnoverV: number): LpScore => ({
+    score: Math.round(LP_WEIGHTS.feeYield * f + LP_WEIGHTS.turnover * t + LP_WEIGHTS.fees * a + LP_WEIGHTS.volume * v),
     estimated: p.lpFees!.estimated,
     feeSource: p.lpFees!.source,
     feeYield: yieldV,
@@ -142,30 +158,35 @@ export function scoreUniverse(inputs: readonly LpInput[], family = 'meteora'): M
     volumeUsd: p.volumeUsd!,
     lpFeesUsd: p.lpFees!.usd,
     liquidityUsd: p.liquidityUsd!,
-    percentiles: { feeYield: Math.round(f), turnover: Math.round(t), volume: Math.round(v) },
+    percentiles: { feeYield: Math.round(f), turnover: Math.round(t), fees: Math.round(a), volume: Math.round(v) },
     universe: active.length,
     family,
     thin: p.liquidityUsd! < THIN_LIQUIDITY_USD,
     window: p.window ?? null,
   });
-  active.forEach((p, i) => out.set(p.address, entry(p, pf[i]!, pt[i]!, pv[i]!, feeYield[i]!, turnover[i]!)));
-  for (const p of scoreable) if (p.volumeUsd === 0) out.set(p.address, entry(p, 0, 0, 0, p.lpFees!.usd / p.liquidityUsd!, 0));
+  active.forEach((p, i) => out.set(p.address, entry(p, pf[i]!, pt[i]!, pa[i]!, pv[i]!, feeYield[i]!, turnover[i]!)));
+  for (const p of scoreable) if (p.volumeUsd === 0) out.set(p.address, entry(p, 0, 0, 0, 0, p.lpFees!.usd / p.liquidityUsd!, 0));
   return out;
 }
 
+/** How many scoreable pools traded in the timeframe: the percentile population a score would rank within. */
+export function activeUniverseSize(inputs: readonly LpInput[]): number {
+  return inputs.filter((p) => isScoreable(p) && p.volumeUsd! > 0).length;
+}
+
 /**
- * Score every pool within its own DEX family's universe: the same 65 / 25 / 10 formula, but
- * Meteora, Raydium and Orca pools are ranked only against scoreable pools of the same DEX.
- * A Raydium pool can never move a Meteora percentile and vice versa.
+ * Score every pool within its own DEX family's universe: the same 45 / 20 / 25 / 10 formula, but
+ * Meteora, Raydium and Orca pools are ranked only against scoreable pools of the same DEX, and the
+ * minimum population applies to each DEX separately. A Raydium pool can never move a Meteora percentile.
  */
-export function scoreByVenue(inputs: readonly LpInput[]): Map<string, LpScore> {
+export function scoreByVenue(inputs: readonly LpInput[], minUniverse = LP_MIN_UNIVERSE_POOLS): Map<string, LpScore> {
   const out = new Map<string, LpScore>();
   const byFamily = new Map<string, LpInput[]>();
   for (const p of inputs) {
     const f = dexFamily(p.dexId);
     byFamily.set(f, [...(byFamily.get(f) ?? []), p]);
   }
-  for (const [family, list] of byFamily) for (const [address, s] of scoreUniverse(list, family)) out.set(address, s);
+  for (const [family, list] of byFamily) for (const [address, s] of scoreUniverse(list, family, minUniverse)) out.set(address, s);
   return out;
 }
 

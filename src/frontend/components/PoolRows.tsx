@@ -223,27 +223,33 @@ interface PoolRowProps {
   transferFee?: TransferFeeView | null;
   /** "Top USDC" / "Top SOL". */
   role?: string;
-  /** This pool supplies the asset's SOL or USDC LP Score for the selected timeframe. */
+  /** This pool supplies the asset's SOL or USDC LP Score on its venue for the selected timeframe. */
   bestQuote?: 'SOL' | 'USDC' | null;
 }
 
-/** One tracked pool (Meteora, Raydium or Orca): its venue, selected-timeframe volume, LP fees, ratios and (Meteora) LP Score; only live (≤ 60 s) values. */
+/** Self-hosted venue marks for the row tag (restrained: 12 px, no fills, no brand colours elsewhere). */
+const VENUE_MARK: Record<string, string> = { meteora: '/icons/meteora.svg', raydium: '/icons/raydium.png', orca: '/icons/orca.png' };
+
+/** One tracked pool (Meteora, Raydium or Orca): its venue, selected-timeframe volume, LP fees, ratios and its venue-relative LP Score; only live (≤ 60 s) values. */
 export const PoolRow = memo(function PoolRow({ pool, timeframe, now, lpReady = true, transferFee, role, bestQuote }: PoolRowProps) {
   const tf = TIMEFRAME_LABEL_SHORT[timeframe];
   const p = liveOnly(pool, now);
   const r = poolRatios(p, timeframe);
+  const mark = VENUE_MARK[p.family];
   return (
     <div className={`pool-row ${role ? 'is-primary' : ''}`} role="row">
       <span className="pool-pair" role="cell">
         <span className={`dex-tag dex-${p.family}`} title={`${p.dexName} pool ${p.address}`}>
+          {mark ? <img src={mark} alt="" width={12} height={12} decoding="async" /> : null}
           {venueTag(p.family, p.enrichment?.poolType ?? null)}
         </span>
         <span className="pair-name" title={p.address}>
           {p.pair}
         </span>
-        {role ? <span className="role">{role}</span> : null}
+        {/* The BEST chip implies the role (a venue's best USDC pool is its top USDC row), so the two never stack. */}
+        {role && !bestQuote ? <span className="role">{role}</span> : null}
         {bestQuote ? (
-          <span className="best-tag" title={`This pool supplies the asset's ${tf} ${bestQuote} LP Score (its best ${bestQuote}-quoted Meteora pool)`}>
+          <span className="best-tag" title={`This pool supplies the asset's ${tf} ${bestQuote} LP Score on ${p.familyName} (its best ${bestQuote}-quoted ${p.familyName} pool; scores are relative to ${p.familyName} pools only)`}>
             BEST {bestQuote}
           </span>
         ) : null}

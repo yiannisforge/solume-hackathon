@@ -4,7 +4,9 @@
  * open risk with sample-size tiers — and no effect on the LP Score.
  */
 import { describe, expect, it } from 'vitest';
-import { LP_WEIGHTS, scoreUniverse } from '../src/shared/lp-score';
+import { LP_WEIGHTS, scoreUniverse as scoreUniverseStrict, type LpInput } from '../src/shared/lp-score';
+
+const scoreUniverse = (inputs: readonly LpInput[]) => scoreUniverseStrict(inputs, 'meteora', 1);
 import {
   OPEN_RISK_RULES,
   REGIME_RULES,
@@ -223,7 +225,7 @@ describe('asset-specific open risk', () => {
 
 describe('LP Score is untouched by the research module', () => {
   it('the scorer neither imports nor receives session data; weights and outputs are unchanged', () => {
-    expect(LP_WEIGHTS).toEqual({ feeYield: 0.65, turnover: 0.25, volume: 0.1 });
+    expect(LP_WEIGHTS).toEqual({ feeYield: 0.45, turnover: 0.2, fees: 0.25, volume: 0.1 });
     const inputs = [
       { address: 'a', assetMint: 'A', dexId: 'meteora', volumeUsd: 1_000, lpFees: { usd: 30, source: 'native' as const, estimated: false }, liquidityUsd: 10_000 },
       { address: 'b', assetMint: 'A', dexId: 'meteora', volumeUsd: 2_000, lpFees: { usd: 20, source: 'native' as const, estimated: false }, liquidityUsd: 10_000 },
@@ -232,6 +234,6 @@ describe('LP Score is untouched by the research module', () => {
     // Running the research over any price path changes nothing in the scorer.
     regimeAt(series(Date.UTC(2026, 9, 30, 12, 30), Array.from({ length: 13 }, (_, i) => 100 - i)), Date.UTC(2026, 9, 30, 13, 30));
     expect(scoreUniverse(inputs)).toEqual(before);
-    expect(before.get('a')!.score).toBe(Math.round(0.65 * 100 + 0.25 * 0 + 0.1 * 0));
+    expect(before.get('a')!.score).toBe(Math.round(0.45 * 100 + 0.2 * 0 + 0.25 * 100 + 0.1 * 0));
   });
 });

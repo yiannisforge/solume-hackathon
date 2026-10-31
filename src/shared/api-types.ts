@@ -130,6 +130,8 @@ export interface AssetListResponse {
   lpReady: boolean;
   /** Per DEX family: its scoring universe is ranked (Meteora's entry equals lpReady). */
   lpReadyByVenue: Record<string, boolean>;
+  /** Per DEX family: scoreable pools that traded in the timeframe (the percentile population); below LP_MIN_UNIVERSE_POOLS no score is published. */
+  lpUniverseByVenue: Record<string, number>;
 }
 
 /** An asset's best scoreable SOL and USDC pool on one DEX (scores are relative to that DEX's pools only). */
@@ -138,6 +140,8 @@ export interface LpVenueView {
   name: string;
   /** That venue's scoring universe is live enough to rank (false = warming up: scores withheld). */
   ready: boolean;
+  /** Scoreable pools of that venue that traded in the timeframe (the percentile population); below LP_MIN_UNIVERSE_POOLS no score is published. */
+  universe: number;
   sol: BestLpView | null;
   usdc: BestLpView | null;
 }
@@ -272,6 +276,8 @@ export interface AssetPoolsResponse {
   lpReady: boolean;
   /** Per DEX family: its scoring universe is ranked. */
   lpReadyByVenue: Record<string, boolean>;
+  /** Per DEX family: scoreable pools that traded in the timeframe (the percentile population); below LP_MIN_UNIVERSE_POOLS no score is published. */
+  lpUniverseByVenue: Record<string, number>;
 }
 
 export interface CandidateView {

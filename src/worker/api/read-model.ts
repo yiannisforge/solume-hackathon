@@ -6,6 +6,7 @@
 import type { CandidateListResponse, DexPresence, EvidenceView, FiltersResponse, SourceStatusView, SparkPoint, TransferFeeView } from '../../shared/api-types';
 import { ASSET_TYPES, type AssetType, type Timeframe } from '../../shared/domain';
 import { dexDisplayName, dexFamily, dexFamilySql } from '../../shared/eligibility';
+import { QUOTE_KINDS, TRACKED_FAMILIES, parseDexParam, parseQuoteParam, type QuoteKind, type TrackedFamily } from '../../shared/venues';
 import type { AssetRow, CandidateRow, EvidenceRow } from '../db/assets';
 import type { PoolWithStateRow } from '../db/pools';
 import { listSyncStates, type SyncStateRow } from '../db/sync-state';
@@ -81,23 +82,42 @@ const ASSET_FROM = `FROM assets a LEFT JOIN asset_market_summary s ON s.mint = a
  * volume; a pool never refreshed is given the benefit of the doubt). Pools on
  * Raydium, Orca, ZeroFi, Manifest or any other DEX do not count.
  */
-export function hasMeteoraPoolSql(assetMintExpr: string, quote?: 'USDC' | 'SOL'): string {
+export function hasTrackedPoolSql(assetMintExpr: string, families: readonly string[], quotes: readonly ('USDC' | 'SOL')[] = QUOTE_KINDS): string {
+  const fams = (families.length > 0 ? families : TRACKED_FAMILIES).map((f) => `'${f.replace(/'/g, '')}'`).join(', ');
+  const qs = (quotes.length > 0 ? quotes : QUOTE_KINDS).map((q) => `'${q}'`).join(', ');
   return `EXISTS (SELECT 1 FROM pools mp LEFT JOIN pool_market_state ms ON ms.network = mp.network AND ms.pool_address = mp.address
-            WHERE mp.rwa_mint = ${assetMintExpr} AND mp.eligible = 1 AND ${dexFamilySql('mp.dex_id')} = 'meteora'
-              AND ${quote ? `mp.quote_kind = '${quote}'` : `mp.quote_kind IN ('USDC', 'SOL')`}
+            WHERE mp.rwa_mint = ${assetMintExpr} AND mp.eligible = 1 AND ${dexFamilySql('mp.dex_id')} IN (${fams})
+              AND mp.quote_kind IN (${qs})
               AND (ms.captured_at IS NULL OR COALESCE(ms.liquidity_usd, 0) >= 100 OR COALESCE(ms.volume_24h, 0) > 0 OR COALESCE(ms.volume_1h, 0) > 0))`;
+}
+
+/** Backwards-compatible name: an eligible, displayable Meteora pool (optionally of one quote). */
+export function hasMeteoraPoolSql(assetMintExpr: string, quote?: 'USDC' | 'SOL'): string {
+  return hasTrackedPoolSql(assetMintExpr, ['meteora'], quote ? [quote] : QUOTE_KINDS);
 }
 
 /** Upper bound on rows ranked per request ("include assets without pools" covers ~3,100). */
 const MAX_RANKED_ROWS = 5_000;
 
+/** The DEX families whose pools count as markets under a live scope (Raydium / Orca pools are structure only under `meteora`). */
+export function scopeFamilies(scope: 'meteora' | 'tracked' | 'all'): TrackedFamily[] {
+  return scope === 'meteora' ? ['meteora'] : [...TRACKED_FAMILIES];
+}
+
 /**
- * "Has markets" for the product scope: Meteora pools (the asset-level rule, unchanged by the multi-DEX restoration:
- * `tracked` adds Raydium / Orca pools to the cards without changing which assets are listed by default), or any
- * eligible pool with LIVE_DEX_SCOPE=all.
+ * "Has markets" for the product scope and the reader's selection: an eligible, displayable pool on a selected tracked
+ * DEX quoted in a selected currency. With every DEX and both quotes selected (the default) that is Solume's full
+ * tracked universe; LIVE_DEX_SCOPE=all additionally counts any eligible pool when nothing is narrowed.
  */
-export function hasMarketsSql(scope: 'meteora' | 'tracked' | 'all', assetMintExpr: string, summaryAlias = 's'): string {
-  return scope === 'all' ? `COALESCE(${summaryAlias}.pool_count, 0) > 0` : hasMeteoraPoolSql(assetMintExpr);
+export function hasMarketsSql(scope: 'meteora' | 'tracked' | 'all', assetMintExpr: string, summaryAlias = 's', dexes?: readonly TrackedFamily[], quotes?: readonly QuoteKind[]): string {
+  const allowed = scopeFamilies(scope);
+  const families = dexes ? allowed.filter((f) => dexes.includes(f)) : allowed;
+  const qs = quotes ?? QUOTE_KINDS;
+  const narrowed = (dexes !== undefined && families.length < allowed.length) || qs.length < QUOTE_KINDS.length;
+  if (scope === 'all' && !narrowed) return `COALESCE(${summaryAlias}.pool_count, 0) > 0`;
+  // A selection outside the scope (e.g. Raydium under LIVE_DEX_SCOPE=meteora) can match nothing rather than everything.
+  if (families.length === 0) return '0';
+  return hasTrackedPoolSql(assetMintExpr, families, qs);
 }
 
 /** All assets matching the filters (unsorted; ranking happens with live values). */
@@ -108,18 +128,15 @@ export async function matchingAssets(db: D1Database, q: AssetListQuery, now: num
     binds.push(v);
     return `?${binds.length}`;
   };
-  const esc = (v: string) => v.replace(/[\\%_]/g, (c) => `\\${c}`);
-
   const statuses = q.status.length > 0 ? q.status : ['verified', 'corroborated'];
   where.push(`a.verification_status IN (${statuses.map(bind).join(',')})`);
-  // Default: only assets with at least one eligible Meteora USDC / SOL pool ("Include assets without Meteora pools" off).
-  if (q.markets === 'active') where.push(hasMarketsSql(scope, 'a.mint'));
-  // Quote-pool filter (explicit, takes precedence over "include assets without Meteora pools"): eligible Meteora pools of that quote.
-  if (q.quote === 'sol' || q.quote === 'both') where.push(hasMeteoraPoolSql('a.mint', 'SOL'));
-  if (q.quote === 'usdc' || q.quote === 'both') where.push(hasMeteoraPoolSql('a.mint', 'USDC'));
+  // Default ("Include assets without matching pools" off): only assets with at least one eligible pool on a selected
+  // tracked DEX in a selected quote, so counts and pages describe exactly what the cards can show.
+  const dexes = parseDexParam(q.dex.join(','));
+  const quotes = parseQuoteParam(q.quote.join(','));
+  if (q.markets === 'active') where.push(hasMarketsSql(scope, 'a.mint', 's', dexes, quotes));
   if (q.type.length > 0) where.push(`a.asset_type IN (${q.type.map(bind).join(',')})`);
   if (q.issuer.length > 0) where.push(`a.issuer_id IN (${q.issuer.map(bind).join(',')})`);
-  if (q.dex.length > 0) where.push(`(${q.dex.map((d) => `s.dex_ids LIKE ${bind(`%,${esc(d)},%`)} ESCAPE '\\'`).join(' OR ')})`);
   if (q.fee === 'none') where.push(`COALESCE(a.current_transfer_fee_bps, 0) = 0`);
   if (q.fee === 'bearing') where.push(`COALESCE(a.current_transfer_fee_bps, 0) > 0`);
   if (q.new) {

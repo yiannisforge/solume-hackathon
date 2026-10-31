@@ -10,8 +10,9 @@ import { beforeEach, describe, expect, it } from 'vitest';
 import type { AssetListItem, AssetListResponse, AssetPoolsResponse, PoolView } from '../src/shared/api-types';
 import { isEligiblePool, isExcludedDex } from '../src/shared/eligibility';
 import { computeVolumeSplit } from '../src/shared/markets';
-import { DEX_FILTERS, selectVenuePools, venueTag, volumeAttribution } from '../src/shared/venues';
-import { AssetCard, filterVenues } from '../src/frontend/components/AssetCard';
+import { QUOTE_KINDS, TRACKED_FAMILIES, dexParam, parseDexParam, parseQuoteParam, quoteParam, selectVenuePools, selectionLabel, toggleSelection, venueTag, volumeAttribution } from '../src/shared/venues';
+import { AssetCard, filterVenues, narrowQuotes } from '../src/frontend/components/AssetCard';
+import { MultiSeg } from '../src/frontend/components/FilterSeg';
 import { DexVolume, TOKEN_SOURCE_COMPATIBLE } from '../src/frontend/components/DexVolume';
 import { PoolRow } from '../src/frontend/components/PoolRows';
 import { LP_UNIVERSE_FAMILY, type LiveDeps } from '../src/worker/live/core';
@@ -241,12 +242,47 @@ describe('venue selection, tags and attribution (pure rules)', () => {
     expect(none).toContain('No tracked pool volume in this window');
   });
 
-  it('DEX filter narrows displayed venues only; LP Score universe stays Meteora', () => {
-    expect(DEX_FILTERS).toEqual(['all', 'meteora', 'raydium', 'orca']);
+  it('scanner selection: DEX and quote are multi-select, URL round-trips cleanly, legacy values degrade to everything; LP Score universes are untouched', () => {
+    // Parsing: absent / unknown / legacy tokens mean everything; order is always the tracked order.
+    expect(parseDexParam(null)).toEqual(['meteora', 'raydium', 'orca']);
+    expect(parseDexParam('all')).toEqual(['meteora', 'raydium', 'orca']);
+    expect(parseDexParam('orca,meteora')).toEqual(['meteora', 'orca']);
+    expect(parseDexParam('raydium-clmm,pumpswap')).toEqual(['meteora', 'raydium', 'orca']);
+    expect(parseDexParam(' Raydium ')).toEqual(['raydium']);
+    expect(parseQuoteParam(undefined)).toEqual(['SOL', 'USDC']);
+    expect(parseQuoteParam('both')).toEqual(['SOL', 'USDC']);
+    expect(parseQuoteParam('all')).toEqual(['SOL', 'USDC']);
+    expect(parseQuoteParam('usdc')).toEqual(['USDC']);
+    expect(parseQuoteParam('sol,eth')).toEqual(['SOL']);
+    // Serialising: the default needs no parameter.
+    expect(dexParam(['meteora', 'raydium', 'orca'])).toBeNull();
+    expect(dexParam(['orca', 'raydium'])).toBe('raydium,orca');
+    expect(quoteParam(['SOL', 'USDC'])).toBeNull();
+    expect(quoteParam(['USDC'])).toBe('usdc');
+    for (const v of [null, 'meteora', 'meteora,orca', 'raydium,orca,meteora']) expect(dexParam(parseDexParam(v))).toBe(v === null || v === 'raydium,orca,meteora' ? null : v);
+    // Toggling keeps at least one value and the tracked order; the last one stays.
+    expect(toggleSelection(['meteora', 'raydium', 'orca'], 'raydium', TRACKED_FAMILIES)).toEqual(['meteora', 'orca']);
+    expect(toggleSelection(['orca'], 'meteora', TRACKED_FAMILIES)).toEqual(['meteora', 'orca']);
+    expect(toggleSelection(['orca'], 'orca', TRACKED_FAMILIES)).toEqual(['orca']);
+    expect(toggleSelection(['SOL'], 'SOL', QUOTE_KINDS)).toEqual(['SOL']);
+    // The narrowed-universe label: nothing when everything is selected.
+    expect(selectionLabel(['meteora', 'raydium', 'orca'], ['SOL', 'USDC'])).toBeNull();
+    expect(selectionLabel(['raydium', 'orca'], ['USDC'])).toBe('Raydium + Orca · USDC');
+    expect(selectionLabel(['meteora', 'raydium', 'orca'], ['SOL'])).toBe('SOL');
+    // Card-side narrowing: venues by DEX, a venue's top pools by quote.
     const venues = [{ family: 'raydium' }, { family: 'meteora' }, { family: 'orca' }];
-    expect(filterVenues(venues, 'all').map((v) => v.family)).toEqual(['raydium', 'meteora', 'orca']);
-    expect(filterVenues(venues, 'orca').map((v) => v.family)).toEqual(['orca']);
+    expect(filterVenues(venues, ['meteora', 'raydium', 'orca']).map((v) => v.family)).toEqual(['raydium', 'meteora', 'orca']);
+    expect(filterVenues(venues, ['orca']).map((v) => v.family)).toEqual(['orca']);
+    expect(narrowQuotes({ usdc: 'u', sol: 's', otherCount: 2 }, ['SOL'])).toEqual({ usdc: null, sol: 's', otherCount: 2 });
     expect(LP_UNIVERSE_FAMILY).toBe('meteora');
+    // The control: every option an aria-pressed toggle, lit = selected, the last one marked as pinned (aria-disabled), no "All".
+    const html = renderToStaticMarkup(createElement(MultiSeg, { label: 'DEX', options: TRACKED_FAMILIES.map((f) => ({ value: f, label: f.toUpperCase() })), selected: ['orca'], onChange: () => undefined }));
+    expect(html).toContain('aria-label="DEX"');
+    expect((html.match(/aria-pressed="true"/g) ?? []).length).toBe(1);
+    expect((html.match(/aria-pressed="false"/g) ?? []).length).toBe(2);
+    expect(html).toContain('aria-disabled="true"');
+    expect(html).toContain('at least one dex stays selected');
+    expect(html).not.toContain('>ALL<');
   });
 });
 
@@ -407,11 +443,13 @@ describe('live pools under LIVE_DEX_SCOPE=tracked', () => {
     expect(pools.pools.filter((p) => p.lp !== null && p.family === 'meteora').length).toBe(2);
     expect(pools.lpReadyByVenue).toEqual({ meteora: true, raydium: true, orca: true });
     expect(pools.pools.find((p) => p.address === M_USDC)!.lp!.universe).toBe(2);
-    // Meteora-based asset semantics are untouched: the same-symbol asset has no Meteora pool, so it is hidden by default.
-    expect(list.items.map((x) => x.mint)).toEqual([NVDAX]);
+    // The default universe is every tracked DEX: the same-symbol asset's own Raydium USDC pool lists it (no hidden Meteora prerequisite).
+    expect(list.items.map((x) => x.mint).sort()).toEqual([NVDAX, OTHER].sort());
     expect((await api<AssetListResponse>('/api/assets?timeframe=1h&markets=all')).items.map((x) => x.mint).sort()).toEqual([NVDAX, OTHER].sort());
-    // The quote filter is still Meteora-based: OTHER's Raydium USDC pool does not qualify it.
-    expect((await api<AssetListResponse>('/api/assets?timeframe=1h&quote=usdc&markets=all')).items.map((x) => x.mint)).toEqual([NVDAX]);
+    expect((await api<AssetListResponse>('/api/assets?timeframe=1h&quote=usdc')).items.map((x) => x.mint).sort()).toEqual([NVDAX, OTHER].sort());
+    // Narrowed to Meteora, or to SOL, OTHER (Raydium USDC only) leaves the universe.
+    expect((await api<AssetListResponse>('/api/assets?timeframe=1h&dex=meteora')).items.map((x) => x.mint)).toEqual([NVDAX]);
+    expect((await api<AssetListResponse>('/api/assets?timeframe=1h&quote=sol')).items.map((x) => x.mint)).toEqual([NVDAX]);
   });
 
   it('Raydium / Orca short timeframes are — until the on-chain window is complete; 24H is the labelled API value', async () => {
@@ -560,8 +598,8 @@ describe('card: venue rows, DEX tags, DEX filter', () => {
       underlying: { symbol: 'NVDA', name: 'NVIDIA', type: 'equity', market: 'US', marketLabel: 'US', currency: 'USD', session: 'closed', sessionLabel: 'US · CLOSED', sessionDate: '2026-10-29', reference: null, divergence: null, unavailable: null, provenance: null },
       ...over,
     }) as unknown as AssetListItem;
-  const card = (a: AssetListItem, dex: 'all' | 'meteora' | 'raydium' | 'orca' = 'all') =>
-    renderToStaticMarkup(createElement(AssetCard, { a, timeframe: '1h', lpReady: true, othersOpen: false, onToggleOthers: () => undefined, dex }));
+  const card = (a: AssetListItem, dexes: readonly ('meteora' | 'raydium' | 'orca')[] = TRACKED_FAMILIES, quotes: readonly ('SOL' | 'USDC')[] = QUOTE_KINDS, includeAll = false) =>
+    renderToStaticMarkup(createElement(AssetCard, { a, timeframe: '1h', lpReady: true, othersOpen: false, onToggleOthers: () => undefined, dexes, quotes, includeAll }));
 
   it('ALL: one row per venue and quote with its DEX tag, Top USDC / Top SOL roles, the DEX volume line and the other-pools count summed over venues', () => {
     const html = card(item());
@@ -585,18 +623,74 @@ describe('card: venue rows, DEX tags, DEX filter', () => {
     expect(html).toContain('1H token volume: TOKEN VOLUME is asset-level trading activity');
   });
 
-  it('DEX filter shows only that venue&#39;s pools (assets untouched) and the other-pools count of that venue', () => {
-    const orca = card(item(), 'orca');
+  it('DEX × quote selection shows only matching venues and quotes, counts other pools of those venues, and keeps the DEX volume line per asset', () => {
+    const orca = card(item(), ['orca']);
     expect(orca).toContain('>ORCA · WHIRLPOOL<');
     expect(orca).not.toContain('>RAYDIUM · CLMM<');
     expect(orca).not.toContain('>METEORA · DLMM<');
     expect(orca).toContain('View other pools (1)');
     expect(orca).toContain('DEX volume · 1H'); // attribution is per asset, not per filter
-    const ray = card(item(), 'raydium');
+    const ray = card(item(), ['raydium']);
     expect((ray.match(/>RAYDIUM · CLMM</g) ?? []).length).toBe(2);
     expect(ray).toContain('View other pools (2)');
-    const none = card(item({ venues: [{ family: 'raydium', name: 'Raydium', usdc: pv('r-u', 'raydium', 'USDC'), sol: null, otherCount: 0, volume: 1 }] }), 'meteora');
-    expect(none).toContain('No eligible Meteora USDC or SOL pool for this asset.');
+    // Quote narrowing: Raydium + SOL leaves the single Raydium SOL row; Meteora + Orca + USDC leaves their USDC rows.
+    const raySol = card(item(), ['raydium'], ['SOL']);
+    expect((raySol.match(/>RAYDIUM · CLMM</g) ?? []).length).toBe(1);
+    expect(raySol).toContain('>Top SOL<');
+    expect(raySol).not.toContain('>Top USDC<');
+    const mo = card(item(), ['meteora', 'orca'], ['USDC']);
+    expect(mo).toContain('>METEORA · DLMM<');
+    expect(mo).toContain('>ORCA · WHIRLPOOL<');
+    expect(mo).not.toContain('>RAYDIUM · CLMM<');
+    expect(mo).not.toContain('>Top SOL<');
+    const none = card(item({ venues: [{ family: 'raydium', name: 'Raydium', usdc: pv('r-u', 'raydium', 'USDC'), sol: null, otherCount: 0, volume: 1 }] }), ['meteora']);
+    expect(none).toContain('No eligible Meteora SOL or USDC pool for this asset.');
+    // "Include assets without matching pools": the card says plainly that nothing matches the current filters.
+    const incl = card(item({ venues: [{ family: 'raydium', name: 'Raydium', usdc: pv('r-u', 'raydium', 'USDC'), sol: null, otherCount: 0, volume: 1 }] }), ['orca'], ['SOL'], true);
+    expect(incl).toContain('No pool matches the current filters (Orca · SOL).');
+  });
+
+  it('score block: one DEX selected shows that DEX&#39;s SOL / USDC tiles; several show one venue-relative line per selected DEX and no headline tile', () => {
+    const lp = (score: number, address: string, dexName: string) => ({
+      address,
+      pair: 'NVDAx / USDC',
+      dexName,
+      info: null,
+      lp: { score, timeframe: '1h', feeYield: 0.001, turnover: 0.5, volumeUsd: 1_000, lpFeesUsd: 2, liquidityUsd: 2_000, feeSource: 'native', estimated: false, thin: false, family: dexName.toLowerCase(), universe: 10, percentiles: { feeYield: 50, turnover: 50, fees: 50, volume: 50 }, window: null },
+    });
+    const lpVenues = [
+      { family: 'meteora', name: 'Meteora', ready: true, universe: 30, sol: null, usdc: lp(82, 'm-u', 'Meteora') },
+      { family: 'raydium', name: 'Raydium', ready: true, universe: 30, sol: lp(67, 'r-s', 'Raydium'), usdc: lp(91, 'r-u', 'Raydium') },
+      { family: 'orca', name: 'Orca', ready: true, universe: 30, sol: null, usdc: lp(84, 'o-u', 'Orca') },
+    ] as unknown as AssetListItem['lpVenues'];
+    const a = item({ lpVenues, bestLpUsdc: lpVenues[0]!.usdc, bestLpSol: null });
+    // Several DEXes: the per-venue block is the score block; no large tile, every venue named, no cross-DEX pick.
+    const multi = card(a);
+    expect(multi).toContain('card-lp is-venues');
+    expect(multi).toContain('lp-venues is-primary');
+    expect(multi).not.toContain('class="lp-head"');
+    for (const name of ['METEORA', 'RAYDIUM', 'ORCA']) expect(multi).toContain(`>${name}<`);
+    for (const s of ['82', '67', '91', '84']) expect(multi).toContain(`>${s}<`);
+    expect(multi).not.toMatch(/best overall|best across/i);
+    // Only the selected quotes appear in the block.
+    const multiSol = card(a, TRACKED_FAMILIES, ['SOL']);
+    expect(multiSol).toContain('>67<');
+    expect(multiSol).not.toContain('>91<');
+    expect(multiSol).not.toContain('>82<');
+    // One DEX: that DEX's tiles, labelled with the venue, scores from its own universe; the BEST chip names the venue.
+    const ray = card(a, ['raydium']);
+    expect((ray.match(/class="lp-head"/g) ?? []).length).toBe(2);
+    expect(ray).toContain('1H SOL LP Score<span class="lp-head-venue">· Raydium</span>');
+    expect(ray).toContain('>91<');
+    expect(ray).toContain('>67<');
+    expect(ray).not.toContain('lp-venues');
+    expect(ray).toContain('BEST USDC');
+    expect(ray).toContain('on Raydium');
+    // One DEX, one quote: a single tile.
+    const orcaUsdc = card(a, ['orca'], ['USDC']);
+    expect((orcaUsdc.match(/class="lp-head"/g) ?? []).length).toBe(1);
+    expect(orcaUsdc).toContain('· Orca</span>');
+    expect(orcaUsdc).toContain('>84<');
   });
 
   it('a response without venues (older worker) still renders the Meteora pair', () => {

@@ -1,7 +1,7 @@
 import { useEffect, useState } from 'react';
 import type { AssetListResponse } from '../../shared/api-types';
 import type { Timeframe } from '../../shared/domain';
-import type { DexFilter } from '../../shared/venues';
+import type { QuoteKind, TrackedFamily } from '../../shared/venues';
 import { useApi } from '../hooks/useApi';
 import type { QueryParams } from '../lib/api';
 import { reportLive } from '../lib/live';
@@ -39,8 +39,13 @@ interface Props {
   /** Mints already rendered by earlier batches. */
   exclude: ReadonlySet<string>;
   onSummary: (key: string, offset: number, summary: BatchSummary | null) => void;
-  /** Which tracked DEX's pools the cards show (display only). */
-  dex: DexFilter;
+  /** The scanner selection the server filtered the universe by; the cards show the same venues and quotes. */
+  dexes: readonly TrackedFamily[];
+  quotes: readonly QuoteKind[];
+  /** "Include assets without matching pools" is on: a card may legitimately have no pool to show. */
+  includeAll: boolean;
+  /** Minimum selected-timeframe LP fees a pool row must show to count as a match (0 = any). */
+  minFees: number;
 }
 
 /**
@@ -49,7 +54,7 @@ interface Props {
  * turns every card above into a high-priority live target: the live service keeps focusing on
  * what is on screen. Scrolled back into view, a batch refetches at once if its values are ageing.
  */
-export function AssetBatch({ filterKey, offset, params, timeframe, openMint, onToggleOthers, exclude, onSummary, dex }: Props) {
+export function AssetBatch({ filterKey, offset, params, timeframe, openMint, onToggleOthers, exclude, onSummary, dexes, quotes, includeAll, minFees }: Props) {
   const [el, setEl] = useState<HTMLDivElement | null>(null);
   const near = useNearViewport(el);
   const [holdsOpen, setHoldsOpen] = useState(false);
@@ -117,7 +122,7 @@ export function AssetBatch({ filterKey, offset, params, timeframe, openMint, onT
     <div className="card-batch" ref={setEl} data-offset={offset}>
       {!shown && !error ? <SkeletonCards count={offset === 0 ? 6 : 3} /> : null}
       {items.map((a) => (
-        <AssetCard key={a.mint} a={a} timeframe={shownTf} lpReady={shown?.lpReady ?? true} othersOpen={openMint === a.mint} onToggleOthers={onToggleOthers} dex={dex} />
+        <AssetCard key={a.mint} a={a} timeframe={shownTf} lpReady={shown?.lpReady ?? true} othersOpen={openMint === a.mint} onToggleOthers={onToggleOthers} dexes={dexes} quotes={quotes} includeAll={includeAll} minFees={minFees} />
       ))}
     </div>
   );

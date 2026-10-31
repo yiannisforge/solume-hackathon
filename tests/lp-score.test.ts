@@ -9,7 +9,10 @@ import { renderToStaticMarkup } from 'react-dom/server';
 import { beforeEach, describe, expect, it } from 'vitest';
 import type { AssetListResponse, AssetPoolsResponse, PoolView } from '../src/shared/api-types';
 import type { Timeframe } from '../src/shared/domain';
-import { LP_WEIGHTS, MIN_SCORE_LIQUIDITY_USD, THIN_LIQUIDITY_USD, scoreUniverse, type LpInput, type LpScore } from '../src/shared/lp-score';
+import { LP_WEIGHTS, MIN_SCORE_LIQUIDITY_USD, THIN_LIQUIDITY_USD, scoreUniverse as scoreUniverseStrict, type LpInput, type LpScore } from '../src/shared/lp-score';
+
+/** Small fixtures: the production minimum percentile population (LP_MIN_UNIVERSE_POOLS) is tested separately. */
+const scoreUniverse = (inputs: readonly LpInput[], family = 'meteora') => scoreUniverseStrict(inputs, family, 1);
 import { BestLpCell, LpScoreCell, TransferFeeWarning, lpTier, lpTitle } from '../src/frontend/components/LpScore';
 import { PoolHead, PoolRow } from '../src/frontend/components/PoolRows';
 import { pubkeyBytes } from '../src/worker/lib/base58';
@@ -74,9 +77,9 @@ describe('LP Opportunity Score (percentiles)', () => {
     expect(b.feeYield).toBeCloseTo(0.01, 10);
     expect(b.turnover).toBeCloseTo(20, 10);
     expect(b.percentiles.feeYield - a.percentiles.feeYield).toBeGreaterThanOrEqual(40);
-    expect(b.score - a.score).toBeGreaterThanOrEqual(30);
+    expect(b.score - a.score).toBeGreaterThanOrEqual(20); // B pays fewer absolute dollars ($10 vs $20), so the fee-size component narrows the gap
     // Exactly the documented formula on the percentiles.
-    const raw = LP_WEIGHTS.feeYield * b.percentiles.feeYield + LP_WEIGHTS.turnover * b.percentiles.turnover + LP_WEIGHTS.volume * b.percentiles.volume;
+    const raw = LP_WEIGHTS.feeYield * b.percentiles.feeYield + LP_WEIGHTS.turnover * b.percentiles.turnover + LP_WEIGHTS.fees * b.percentiles.fees + LP_WEIGHTS.volume * b.percentiles.volume;
     expect(Math.abs(b.score - raw)).toBeLessThanOrEqual(1.5); // percentiles are shown rounded
     expect(b.universe).toBe(32);
   });
@@ -120,7 +123,7 @@ describe('LP Opportunity Score (percentiles)', () => {
     const idle = Array.from({ length: 30 }, (_, i) => input(`idle${i}`, 0, 0, 5_000));
     const withIdle = scoreUniverse([...background, ...idle]);
     const without = scoreUniverse(background);
-    expect(withIdle.get('idle0')).toMatchObject({ score: 0, percentiles: { feeYield: 0, turnover: 0, volume: 0 } });
+    expect(withIdle.get('idle0')).toMatchObject({ score: 0, percentiles: { feeYield: 0, turnover: 0, fees: 0, volume: 0 } });
     for (const b of background) expect(withIdle.get(b.address)!.score).toBe(without.get(b.address)!.score);
     expect(withIdle.get('bg0')!.universe).toBe(30); // active pools ranked
   });
@@ -374,7 +377,7 @@ describe('LP score universe (API)', () => {
       ['SPCX', 1.6, null],
       ['TTWO', 0.1, 0.0417],
     ]);
-    expect((await api<AssetListResponse>('/api/assets?timeframe=24h&quote=both&sort=usdc_vol_tvl')).items.map((a) => a.mint)).toEqual([TTWO]);
+    expect((await api<AssetListResponse>('/api/assets?timeframe=24h&quote=both&sort=usdc_vol_tvl')).items.map((a) => a.mint)).toEqual([SPCX, TTWO]); // legacy both = either quote
     expect((await api<AssetListResponse>('/api/assets?timeframe=24h&quote=sol&sort=sol_vol_tvl')).items.map((a) => a.mint)).toEqual([TTWO]);
     // SOL / USDC pool volume: the highest selected-timeframe volume among the asset's live eligible Meteora pools of that quote (never a sum);
     // an asset without such a pool has no value and sorts last in both directions. TTWO: USDC 150k / SOL 80k at 24H; SPCX: USDC 30k, no SOL pool.
@@ -398,7 +401,7 @@ describe('LP score universe (API)', () => {
     expect(m5.items[0]).toMatchObject({ symbol: 'TTWO', usdcPoolVolume: 1_000, solPoolVolume: 50 });
     // Composition with the quote filter: the filter decides membership, the sort only the order.
     expect((await api<AssetListResponse>('/api/assets?timeframe=24h&quote=sol&sort=sol_pool_volume')).items.map((a) => a.mint)).toEqual([TTWO]);
-    expect((await api<AssetListResponse>('/api/assets?timeframe=24h&quote=both&sort=sol_pool_volume')).items.map((a) => a.mint)).toEqual([TTWO]);
+    expect((await api<AssetListResponse>('/api/assets?timeframe=24h&quote=both&sort=sol_pool_volume')).items.map((a) => a.mint)).toEqual([TTWO, SPCX]); // legacy both = either quote; SPCX has no SOL pool → last
     expect((await api<AssetListResponse>('/api/assets?timeframe=24h&quote=usdc&sort=usdc_pool_volume&direction=asc')).items.map((a) => a.mint)).toEqual([SPCX, TTWO]);
     expect((await api<AssetListResponse>('/api/assets?timeframe=24h&quote=all&sort=usdc_pool_volume&search=SPCX')).items.map((a) => a.mint)).toEqual([SPCX]);
     // Liquidity: the current (≤ 60 s) TVL summed over the asset's live Meteora pools, not the stored summary.
@@ -540,7 +543,7 @@ const score = (o: Partial<LpScore> = {}): LpScore => ({
   volumeUsd: 20_000,
   lpFeesUsd: 10,
   liquidityUsd: 1_000,
-  percentiles: { feeYield: 95, turnover: 90, volume: 40 },
+  percentiles: { feeYield: 95, turnover: 90, fees: 60, volume: 40 },
   universe: 312,
   thin: true,
   window: null,
@@ -604,7 +607,7 @@ describe('LP score UI', () => {
     const line = renderToStaticMarkup(
       createElement('div', null, createElement(PoolHead, { timeframe: '1h' }), createElement(PoolRow, { pool, timeframe: '1h', now: Date.now(), role: 'Top USDC', bestQuote: 'USDC' })),
     );
-    expect(line).toContain('>Top USDC<');
+    expect(line).not.toContain('>Top USDC<'); // the BEST chip implies the role: the two never stack
     expect(line).toContain('>BEST USDC<');
     expect(line).toMatch(/class="lp-score lp-t1 ">91</);
     // LP yield and Vol/TVL follow the selected timeframe: 1H fees $68 / $10k, 1H volume $20k / $10k.

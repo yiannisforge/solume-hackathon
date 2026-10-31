@@ -1,6 +1,6 @@
 /** Validation for public API inputs. Everything user-supplied passes through here. */
 import { z } from 'zod';
-import { ASSET_TYPES, CANDIDATE_STATUSES, QUOTE_FILTERS, SORT_FIELDS, TIMEFRAMES } from '../../shared/domain';
+import { ASSET_TYPES, CANDIDATE_STATUSES, SORT_FIELDS, TIMEFRAMES } from '../../shared/domain';
 
 const csv = <T extends z.ZodType<unknown, string>>(item: T, max: number) =>
   z
@@ -22,12 +22,22 @@ export const assetListQuery = z.object({
   direction: z.enum(['asc', 'desc']).optional().default('desc'),
   type: csv(z.enum(ASSET_TYPES), ASSET_TYPES.length),
   issuer: csv(slug, 20),
+  /**
+   * Scanner selection, both multi-select (comma-separated): the asset must have an eligible pool on one of the
+   * selected tracked DEXes quoted in one of the selected currencies. Absent / unknown / legacy `all`, `both` = every
+   * DEX, both quotes (see shared/venues.ts parseDexParam / parseQuoteParam).
+   */
   dex: csv(slug, 20),
+  quote: csv(slug, 8),
   status: csv(z.enum(['verified', 'corroborated']), 2),
   search: z.string().trim().max(64).optional(),
+  /** active = only assets with a pool matching the DEX × quote selection; all = include assets without a matching pool. */
   markets: z.enum(['active', 'all']).optional().default('active'),
-  /** Quote-pool filter: the asset must have an eligible Meteora pool quoted in SOL, in USDC, or both (all = either). */
-  quote: z.enum(QUOTE_FILTERS).optional().default('all'),
+  /**
+   * Minimum LP-attributable fees (USD) for the selected timeframe: the asset needs a matching pool whose live
+   * selected-timeframe LP fees are at least this (a pool without a fee figure never qualifies). 0 = any.
+   */
+  minFees: z.coerce.number().min(0).max(10_000_000).optional().default(0),
   fee: z.enum(['all', 'none', 'bearing']).optional().default('all'),
   new: z
     .enum(['0', '1', 'true', 'false'])

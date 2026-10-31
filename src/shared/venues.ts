@@ -18,9 +18,55 @@ export const NOT_MONITORED_REASON = "short-window data not currently monitored. 
 export type TrackedFamily = (typeof TRACKED_FAMILIES)[number];
 export const isTrackedFamily = (family: string): family is TrackedFamily => (TRACKED_FAMILIES as readonly string[]).includes(family);
 
-/** DEX filter values (query string `dex`): filters displayed pools, never assets. */
-export const DEX_FILTERS = ['all', 'meteora', 'raydium', 'orca'] as const;
-export type DexFilter = (typeof DEX_FILTERS)[number];
+/** Pool quote currencies Solume tracks (quote-side of an eligible pool). */
+export const QUOTE_KINDS = ['SOL', 'USDC'] as const;
+export type QuoteKind = (typeof QUOTE_KINDS)[number];
+
+/**
+ * Scanner selection (query string `dex=meteora,raydium` / `quote=sol`): which tracked DEXes and pool quotes the
+ * reader is looking at. Both are multi-select; the asset universe is "has an eligible pool on a selected DEX in a
+ * selected quote". Absent, empty, unknown values and the legacy `all` / `both` tokens mean everything, so older
+ * Solume URLs keep working. Never narrows an LP Score universe: scores stay relative to their own DEX.
+ */
+export function parseDexParam(value: string | null | undefined, families: readonly TrackedFamily[] = TRACKED_FAMILIES): TrackedFamily[] {
+  const tokens = (value ?? '').split(',').map((s) => s.trim().toLowerCase()).filter(Boolean);
+  if (tokens.includes('all')) return [...families];
+  const picked = families.filter((f) => tokens.includes(f));
+  return picked.length > 0 ? picked : [...families];
+}
+
+export function parseQuoteParam(value: string | null | undefined): QuoteKind[] {
+  const tokens = (value ?? '').split(',').map((s) => s.trim().toUpperCase()).filter(Boolean);
+  if (tokens.includes('ALL') || tokens.includes('BOTH')) return [...QUOTE_KINDS];
+  const picked = QUOTE_KINDS.filter((q) => tokens.includes(q));
+  return picked.length > 0 ? picked : [...QUOTE_KINDS];
+}
+
+/** Query-string value for a selection: null when everything is selected (the default needs no parameter). */
+export function dexParam(dexes: readonly TrackedFamily[]): string | null {
+  const sel = TRACKED_FAMILIES.filter((f) => dexes.includes(f));
+  return sel.length === 0 || sel.length === TRACKED_FAMILIES.length ? null : sel.join(',');
+}
+export function quoteParam(quotes: readonly QuoteKind[]): string | null {
+  const sel = QUOTE_KINDS.filter((q) => quotes.includes(q));
+  return sel.length === 0 || sel.length === QUOTE_KINDS.length ? null : sel.map((q) => q.toLowerCase()).join(',');
+}
+
+/** Toggle one value in a multi-select that must keep at least one value (the last one stays selected). */
+export function toggleSelection<T>(selected: readonly T[], value: T, order: readonly T[]): T[] {
+  const has = selected.includes(value);
+  if (has && selected.length === 1) return [...selected];
+  const next = has ? selected.filter((v) => v !== value) : [...selected, value];
+  return order.filter((v) => next.includes(v));
+}
+
+/** "Raydium + Orca · USDC": how the universe is narrowed; null when nothing is (every DEX, both quotes). */
+export function selectionLabel(dexes: readonly TrackedFamily[], quotes: readonly QuoteKind[]): string | null {
+  const parts: string[] = [];
+  if (dexes.length > 0 && dexes.length < TRACKED_FAMILIES.length) parts.push(TRACKED_FAMILIES.filter((f) => dexes.includes(f)).map(dexFamilyName).join(' + '));
+  if (quotes.length > 0 && quotes.length < QUOTE_KINDS.length) parts.push(quotes.join(' + '));
+  return parts.length > 0 ? parts.join(' · ') : null;
+}
 
 /** Short venue label for a pool row: "RAYDIUM · CLMM", "ORCA · WHIRLPOOL", "METEORA · DLMM". */
 export function venueTag(family: string, poolType: string | null): string {

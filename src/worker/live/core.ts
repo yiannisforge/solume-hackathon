@@ -21,7 +21,7 @@
  */
 import { LIVE_MAX_AGE_MS, type Timeframe } from '../../shared/domain';
 import { USDC_MINT, WSOL_MINT, dexFamily, eligibleQuote, type QuoteKind } from '../../shared/eligibility';
-import { LP_VENUES, MIN_SCORE_LIQUIDITY_USD, bestByAssetQuote, bestByAssetVenueQuote, maxTurnoverByAsset, scoreUniverse, type BestPool, type LpInput, type LpScore } from '../../shared/lp-score';
+import { LP_MIN_UNIVERSE_POOLS, LP_VENUES, MIN_SCORE_LIQUIDITY_USD, activeUniverseSize, isScoreable, bestByAssetQuote, bestByAssetVenueQuote, maxTurnoverByAsset, scoreUniverse, type BestPool, type LpInput, type LpScore } from '../../shared/lp-score';
 import type { FeeValue } from '../../shared/pools';
 import type { UnderlyingView } from '../../shared/underlying';
 import type { UnderlyingMapping } from '../underlying/mapping';
@@ -136,12 +136,20 @@ export interface LiveResponse {
   discovered: NormalizedPool[];
   /** LP Opportunity Score of the requested pools for request.tf, each ranked within its own DEX family's scoreable live pools. */
   lp: Record<string, LpScore>;
+  /**
+   * Selected-timeframe LP-attributable fees (USD) of EVERY scoreable pool in the live universe, not just this request's
+   * pools: the server-side "minimum LP fees" filter needs the whole universe. Absent = fees unavailable (never estimated
+   * here beyond what the score itself uses).
+   */
+  feesByPool?: Record<string, number>;
   /** Best Meteora LP score per asset and quote (SOL, USDC) for request.tf — unchanged headline / sort semantics. */
   bestLp: Record<string, Partial<Record<QuoteKind, BestPool>>>;
   /** Best LP score per asset, DEX family and quote (each family its own universe; Meteora's entry equals bestLp). */
   bestLpByVenue: Record<string, Record<string, Partial<Record<QuoteKind, BestPool>>>>;
   /** Per DEX family: its universe is live enough to rank request.tf (Meteora's entry equals lpReady). */
   lpReadyByVenue: Record<string, boolean>;
+  /** Per DEX family: scoreable pools that traded in the timeframe (percentile population); below the minimum no score is published. */
+  lpUniverseByVenue?: Record<string, number>;
   /** Sort key: per asset, the highest request.tf Vol/TVL among its eligible Meteora pools (live volume, liquidity ≥ $100). */
   volTvl: Record<string, number>;
   /** Sort key: per asset, the sum of the current TVL of its live, displayable Meteora pools (same freshness as the pool rows). */
@@ -175,6 +183,8 @@ export interface LiveDeps {
   historyGate?: RequestGate;
   /** Tests: tick() waits for the background universe pass. */
   awaitBackground?: boolean;
+  /** Minimum percentile population per DEX and timeframe before scores are published (default LP_MIN_UNIVERSE_POOLS; tests lower it). */
+  lpMinUniverse?: number;
 }
 
 interface Source {
@@ -706,15 +716,19 @@ export class LiveMarketCore {
       const sc = universe.scores.get(a);
       if (sc) lp[a] = sc;
     }
+    // Every scoreable pool's LP fee for the timeframe (independent of whether its DEX's score is published).
+    const feesByPool = universe.feesByPool;
     return {
       now,
       tokens,
       pools,
       discovered,
       lp,
+      feesByPool,
       bestLp: universe.best,
       bestLpByVenue: universe.bestByVenue,
       lpReadyByVenue: universe.readyByVenue,
+      lpUniverseByVenue: universe.universeByVenue,
       volTvl: universe.turnover,
       liquidity: universe.liquidity,
       poolVolume: universe.poolVolume,
@@ -825,14 +839,18 @@ export class LiveMarketCore {
     // One percentile universe per DEX family: Meteora exactly as before; Raydium and Orca each among their own pools.
     const scores = new Map<string, LpScore>();
     const allInputs: LpInput[] = [];
+    const universeByVenue: Record<string, number> = {};
+    for (const family of LP_VENUES) universeByVenue[family] = activeUniverseSize(inputsByFamily.get(family) ?? []);
+    const feesByPool: Record<string, number> = {};
+    for (const list of inputsByFamily.values()) for (const p of list) if (isScoreable(p)) feesByPool[p.address] = p.lpFees!.usd;
     for (const [family, list] of inputsByFamily) {
-      for (const [address, s] of scoreUniverse(list, family)) scores.set(address, s);
+      for (const [address, s] of scoreUniverse(list, family, this.deps.lpMinUniverse ?? LP_MIN_UNIVERSE_POOLS)) scores.set(address, s);
       allInputs.push(...list);
     }
     const best = Object.fromEntries(bestByAssetQuote(inputs, scores));
     const bestByVenue = Object.fromEntries(bestByAssetVenueQuote(allInputs, scores));
     const turnover = Object.fromEntries(maxTurnoverByAsset(inputs));
-    const entry: LpUniverse = { at: now, ready, readyByVenue, coverage, scores, best, bestByVenue, turnover, liquidity, poolVolume, volTvlByQuote };
+    const entry: LpUniverse = { at: now, ready, readyByVenue, universeByVenue, feesByPool, coverage, scores, best, bestByVenue, turnover, liquidity, poolVolume, volTvlByQuote };
     this.lpCache.set(tf, entry);
     return entry;
   }
@@ -887,6 +905,8 @@ interface LpUniverse {
   at: number;
   ready: boolean;
   readyByVenue: Record<string, boolean>;
+  universeByVenue: Record<string, number>;
+  feesByPool: Record<string, number>;
   coverage: number;
   scores: Map<string, LpScore>;
   best: Record<string, Partial<Record<QuoteKind, BestPool>>>;

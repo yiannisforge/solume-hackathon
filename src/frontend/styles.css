@@ -732,6 +732,152 @@ main {
   border-color: var(--accent-line);
 }
 
+/* Primary scanner filters: a labelled group per purpose (TIMEFRAME · DEX · POOL QUOTE), same chrome as the timeframe buttons. */
+.filter-group {
+  display: inline-flex;
+  align-items: center;
+  gap: var(--sp-2);
+}
+.filter-group .ctl-label {
+  margin-right: 0;
+}
+/* Multi-select segments: a lit button is selected, its check glyph says "toggle" (the timeframe group has none: single choice). */
+.seg-multi {
+  display: inline-flex;
+}
+.seg-multi button {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  height: var(--h-ctl);
+  padding: 0 10px 0 8px;
+  background: var(--surface);
+  border: 1px solid var(--line-2);
+  color: var(--muted);
+  font-family: var(--mono);
+  font-size: var(--fs-sm);
+  font-weight: 600;
+  letter-spacing: 0.02em;
+  cursor: pointer;
+  transition:
+    border-color var(--dur-fast) var(--ease),
+    background var(--dur-fast) var(--ease),
+    color var(--dur-fast) var(--ease);
+}
+.seg-multi button + button {
+  margin-left: -1px;
+}
+.seg-multi button:first-child {
+  border-radius: var(--r-sm) 0 0 var(--r-sm);
+}
+.seg-multi button:last-child {
+  border-radius: 0 var(--r-sm) var(--r-sm) 0;
+}
+.seg-multi button:hover {
+  color: var(--text);
+  background: var(--hover);
+}
+.seg-multi button.active {
+  position: relative;
+  z-index: 1;
+  color: var(--accent-text);
+  background: var(--accent-wash);
+  border-color: var(--accent-line);
+}
+.seg-multi button:focus-visible {
+  position: relative;
+  z-index: 2;
+}
+.seg-multi button[aria-disabled='true'] {
+  cursor: default;
+}
+.seg-multi .seg-check {
+  width: 10px;
+  height: 10px;
+  opacity: 0;
+  margin-right: -3px;
+  transition: opacity var(--dur-fast) var(--ease);
+}
+.seg-multi button.active .seg-check {
+  opacity: 1;
+}
+.seg-multi .seg-mark {
+  width: 12px;
+  height: 12px;
+  border-radius: 50%;
+  opacity: 0.55;
+  filter: saturate(0);
+  transition:
+    opacity var(--dur-fast) var(--ease),
+    filter var(--dur-fast) var(--ease);
+}
+.seg-multi button.active .seg-mark {
+  opacity: 1;
+  filter: none;
+}
+/* The asset count names the narrowed universe ("assets · Raydium + Orca · USDC"); nothing when every DEX and quote is selected. */
+.stat-sel {
+  color: var(--accent-text);
+}
+.lp-head-venue {
+  color: var(--text-2);
+  font-weight: 500;
+}
+/* Several DEXes selected: the per-venue lines are the card's score block (no headline tile), in a slightly larger register. */
+.card-lp.is-venues .lp-venues.is-primary {
+  min-width: 232px;
+  padding: 8px 12px 9px;
+  gap: 4px;
+  background: var(--raised);
+  border-color: var(--line-2);
+  box-shadow: inset 0 1px 0 rgba(255, 255, 255, 0.04);
+}
+.lp-venues.is-primary .lp-venues-head,
+.lp-venues.is-primary .lp-venue {
+  display: grid;
+  grid-template-columns: 76px repeat(auto-fit, minmax(44px, 1fr));
+  align-items: baseline;
+  gap: 0 10px;
+}
+.lp-venues.is-primary .lp-venues-head {
+  padding-bottom: 3px;
+  border-bottom: 1px solid var(--line);
+  margin-bottom: 1px;
+}
+.lp-venues.is-primary .lp-venues-head .lp-venue-name {
+  text-transform: none;
+  letter-spacing: 0.02em;
+  font-size: 10.5px;
+}
+.lp-venues.is-primary .lp-venues-head .lp-venue-name::before {
+  display: none;
+}
+.lp-venues.is-primary .lp-venues-head .lp-venue-k,
+.lp-venues.is-primary .lp-venue-q {
+  justify-self: end;
+  text-align: right;
+}
+.lp-venues.is-primary .lp-venue {
+  line-height: 22px;
+}
+.lp-venues.is-primary .lp-venue-q .lp-score {
+  font-size: var(--fs-xl);
+  letter-spacing: -0.01em;
+}
+.lp-venues.is-primary .lp-venue-none {
+  font-size: var(--fs-xl);
+  color: var(--faint);
+}
+/* Venue mark inside the pool-row tag: the logo at 12 px beside the text, no fills. */
+.dex-tag img {
+  width: 12px;
+  height: 12px;
+  border-radius: 50%;
+}
+.dex-tag:has(img)::before {
+  display: none;
+}
+
 .link-button {
   padding: 0 12px;
   cursor: pointer;
@@ -2321,6 +2467,9 @@ main {
     grid-column: 1 / -1;
     min-width: 0;
   }
+  .card-lp.is-venues {
+    grid-template-columns: minmax(0, 1fr);
+  }
   .card-head {
     grid-template-columns: minmax(0, 1fr) 150px auto;
     grid-template-areas:
@@ -2519,6 +2668,40 @@ main {
     min-height: var(--h-ctl);
     white-space: normal;
     line-height: 1.2;
+  }
+  /* Phones: the three primary groups each take a full row (label above a full-width segment), 40 px targets, no horizontal scroll. */
+  .filter-group {
+    flex: 1 1 100%;
+    flex-direction: column;
+    align-items: stretch;
+    gap: 4px;
+  }
+  .filter-group .ctl-label {
+    font-size: 10px;
+  }
+  .filter-group .tf-select,
+  .filter-group .seg-multi {
+    display: flex;
+    width: 100%;
+  }
+  .filter-group .tf-select button,
+  .filter-group .seg-multi button {
+    flex: 1 1 0;
+    min-width: 0;
+    height: 40px;
+    justify-content: center;
+  }
+  .filter-dex .seg-multi button {
+    padding: 0 6px;
+    font-size: 11.5px;
+    letter-spacing: 0.01em;
+  }
+  .market-stats .stat-sel {
+    display: none;
+  }
+  .card-lp.is-venues .lp-venues.is-primary {
+    min-width: 0;
+    flex: 1 1 100%;
   }
   .card {
     contain-intrinsic-size: auto 520px;

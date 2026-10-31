@@ -147,9 +147,13 @@ export function AboutPage() {
           90 on another.
         </p>
         <p>
-          It weighs fee efficiency (65 %), trading volume relative to liquidity
-          (25 %) and absolute volume (10 %), so a tiny pool with one trade
-          cannot top the list on ratios alone.
+          It weighs fee efficiency (45 %), trading volume relative to liquidity
+          (20 %), absolute LP fees earned (25 %) and absolute volume (10 %), so
+          a tiny pool with one trade
+          cannot top the list on ratios alone. A score is published only when
+          at least 20 pools of that DEX traded in the selected timeframe; with
+          fewer, every pool of that DEX shows — for the timeframe, because a
+          percentile among a handful of pools is not a ranking.
         </p>
         <dl className="about-rows">
           <Row term="0 – 100">

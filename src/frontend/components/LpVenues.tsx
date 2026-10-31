@@ -1,17 +1,33 @@
 import type { BestLpView, LpVenueView, TransferFeeView } from '../../shared/api-types';
 import { TIMEFRAME_LABEL_SHORT, type Timeframe } from '../../shared/domain';
+import { QUOTE_KINDS, type QuoteKind } from '../../shared/venues';
+import { LP_MIN_UNIVERSE_POOLS } from '../../shared/lp-score';
 import { lpTier, lpTitle, scoreText } from './LpScore';
 
 /**
- * Compact per-venue scores under the headline tiles: one line per DEX with the asset's best
- * scoreable SOL and USDC pool on that DEX. Every score is a percentile within its own venue's
- * pools, so the block never names a cross-DEX winner and never substitutes a quote.
+ * Per-venue scores: one line per DEX with the asset's best scoreable SOL and USDC pool on that DEX, each a
+ * percentile within its own venue's pools, so the block never names a cross-DEX winner and never substitutes a
+ * quote. With several DEXes selected this IS the card's score block (`primary`): no single headline tile, because
+ * a Meteora 82 and a Raydium 67 are not claimed to be comparable. Only the selected quotes are shown.
  */
-export function LpVenues({ venues, timeframe, transferFee }: { venues: LpVenueView[]; timeframe: Timeframe; transferFee?: TransferFeeView | null }) {
+export function LpVenues({ venues, timeframe, transferFee, quotes = QUOTE_KINDS, primary = false }: { venues: LpVenueView[]; timeframe: Timeframe; transferFee?: TransferFeeView | null; quotes?: readonly QuoteKind[]; primary?: boolean }) {
   if (venues.length === 0) return null;
   const tf = TIMEFRAME_LABEL_SHORT[timeframe];
+  const shownQuotes = QUOTE_KINDS.filter((q) => quotes.includes(q));
   return (
-    <div className="lp-venues" role="table" aria-label={`${tf} LP Score by DEX`}>
+    <div className={`lp-venues ${primary ? 'is-primary' : ''}`.trim()} role="table" aria-label={`${tf} LP Score by DEX`}>
+      {primary ? (
+        <div className="lp-venues-head" role="row">
+          <span className="lp-venue-name" role="columnheader">
+            {tf} LP Score
+          </span>
+          {shownQuotes.map((q) => (
+            <span key={q} className="lp-venue-k" role="columnheader">
+              {q}
+            </span>
+          ))}
+        </div>
+      ) : null}
       {venues.map((v) => (
         <div
           key={v.family}
@@ -22,29 +38,36 @@ export function LpVenues({ venues, timeframe, transferFee }: { venues: LpVenueVi
           <span className="lp-venue-name" role="cell">
             {v.name.toUpperCase()}
           </span>
-          <span className="lp-venue-q" role="cell">
-            <span className="lp-venue-k">SOL</span>
-            <VenueScore best={v.sol} venue={v} quote="SOL" timeframe={timeframe} transferFee={transferFee} />
-          </span>
-          <span className="lp-venue-sep" aria-hidden="true">
-            ·
-          </span>
-          <span className="lp-venue-q" role="cell">
-            <span className="lp-venue-k">USDC</span>
-            <VenueScore best={v.usdc} venue={v} quote="USDC" timeframe={timeframe} transferFee={transferFee} />
-          </span>
+          {shownQuotes.map((q, i) => (
+            <span key={q} className="lp-venue-q" role="cell">
+              {i > 0 && !primary ? (
+                <span className="lp-venue-sep" aria-hidden="true">
+                  ·
+                </span>
+              ) : null}
+              {!primary ? <span className="lp-venue-k">{q}</span> : null}
+              <VenueScore best={q === 'SOL' ? v.sol : v.usdc} venue={v} quote={q} timeframe={timeframe} transferFee={transferFee} />
+            </span>
+          ))}
         </div>
       ))}
     </div>
   );
 }
 
-function VenueScore({ best, venue, quote, timeframe, transferFee }: { best: BestLpView | null; venue: LpVenueView; quote: 'SOL' | 'USDC'; timeframe: Timeframe; transferFee?: TransferFeeView | null }) {
+/** Mirrors the server's wording: no published score for a DEX / timeframe whose percentile population is too small. */
+export function insufficientUniverseText(venueName: string, tf: string, universe: number): string {
+  return `Insufficient active pool universe: only ${universe} ${venueName} ${universe === 1 ? 'pool' : 'pools'} traded in the last ${tf} (${LP_MIN_UNIVERSE_POOLS} needed), so no ${venueName} ${tf} LP Score is published`;
+}
+
+function VenueScore({ best, venue, quote, timeframe, transferFee }: { best: BestLpView | null; venue: LpVenueView; quote: QuoteKind; timeframe: Timeframe; transferFee?: TransferFeeView | null }) {
   const tf = TIMEFRAME_LABEL_SHORT[timeframe];
   if (!best) {
     const why = !venue.ready
       ? `${venue.name} LP Scores are warming up: every eligible ${venue.name} pool is being refreshed so scores rank against all of them`
-      : `No ${quote}-quoted ${venue.name} pool of this asset can be scored for ${tf} right now`;
+      : venue.universe < LP_MIN_UNIVERSE_POOLS
+        ? insufficientUniverseText(venue.name, tf, venue.universe)
+        : `No ${quote}-quoted ${venue.name} pool of this asset can be scored for ${tf} right now`;
     return (
       <span className="muted lp-venue-none" title={why}>
         —

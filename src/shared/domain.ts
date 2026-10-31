@@ -63,10 +63,6 @@ export const SORT_FIELDS = ['volume', 'price', 'change', 'liquidity', 'pools', '
 export type AssetSortField = (typeof SORT_FIELDS)[number];
 export const LP_SORT_ALIASES: ReadonlySet<AssetSortField> = new Set<AssetSortField>(['lp', 'lp_1h', 'lp_24h', 'best_lp']);
 
-/** Quote-pool filter: which quote currency an asset's eligible Meteora pools must include. */
-export const QUOTE_FILTERS = ['all', 'sol', 'usdc', 'both'] as const;
-export type QuoteFilter = (typeof QUOTE_FILTERS)[number];
-
 export type SortDirection = 'asc' | 'desc';
 
 export type SourceHealth = 'healthy' | 'degraded' | 'failing' | 'disabled' | 'unknown';

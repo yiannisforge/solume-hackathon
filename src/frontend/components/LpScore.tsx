@@ -1,6 +1,6 @@
 import type { BestLpView, TransferFeeView } from '../../shared/api-types';
 import { TIMEFRAME_LABEL_SHORT, type Timeframe } from '../../shared/domain';
-import { LP_WEIGHTS, MIN_SCORE_LIQUIDITY_USD, THIN_LIQUIDITY_USD, type LpScore } from '../../shared/lp-score';
+import { LP_MIN_UNIVERSE_POOLS, LP_WEIGHTS, MIN_SCORE_LIQUIDITY_USD, THIN_LIQUIDITY_USD, type LpScore } from '../../shared/lp-score';
 import { formatUsdCompact } from '../lib/format';
 import { Icon } from './Icon';
 import { feePercent } from './TransferFee';
@@ -54,9 +54,9 @@ export function lpTitle(lp: LpScore, timeframe: Timeframe, transferFee?: Transfe
     `${tf} LP fees: ${formatUsdCompact(lp.lpFeesUsd)}`,
     `Current liquidity (TVL): ${formatUsdCompact(lp.liquidityUsd)} — the pool's state at its last refresh, the denominator for every timeframe`,
     `Fee source: ${SOURCE_LABEL[lp.feeSource]}${lp.feeSource === 'estimate' ? ' (live volume × fixed fee rate × LP share)' : ''}`,
-    `Percentiles among ${lp.universe} eligible ${venueName(lp.family)} pools that traded in the last ${tf}: fee yield ${lp.percentiles.feeYield} · turnover ${lp.percentiles.turnover} · volume ${lp.percentiles.volume}`,
+    `Percentiles among ${lp.universe} eligible ${venueName(lp.family)} pools that traded in the last ${tf}: fee yield ${lp.percentiles.feeYield} · turnover ${lp.percentiles.turnover} · LP fees ${lp.percentiles.fees ?? '—'} · volume ${lp.percentiles.volume}`,
     '',
-    `LP Score ranks this pool against other scoreable ${venueName(lp.family)} pools for the selected timeframe (${w(LP_WEIGHTS.feeYield)} fee yield, ${w(LP_WEIGHTS.turnover)} turnover, ${w(LP_WEIGHTS.volume)} volume percentiles). A high score means the pool ranks highly right now — not that it is profitable, nor a probability of profit. The same formula is used on every DEX, but each DEX is its own percentile universe: a ${venueName(lp.family)} score is not claimed to be equivalent to the same score on another DEX.`,
+    `LP Score ranks this pool against other scoreable ${venueName(lp.family)} pools for the selected timeframe (${w(LP_WEIGHTS.feeYield)} fee yield, ${w(LP_WEIGHTS.turnover)} turnover, ${w(LP_WEIGHTS.fees)} absolute LP fees, ${w(LP_WEIGHTS.volume)} volume percentiles). The absolute-fee component means a few dollars of fees on a tiny pool cannot outrank pools that actually pay LPs. A score is published only when at least ${LP_MIN_UNIVERSE_POOLS} ${venueName(lp.family)} pools traded in the timeframe. A high score means the pool ranks highly right now — not that it is profitable, nor a probability of profit. The same formula is used on every DEX, but each DEX is its own percentile universe: a ${venueName(lp.family)} score is not claimed to be equivalent to the same score on another DEX.`,
     lp.volumeUsd === 0 ? `No ${tf} volume: an idle pool ranks below every active pool (score 0).` : null,
     lp.estimated ? '≈ indicates the selected-timeframe fee value is estimated rather than directly measured.' : null,
     lp.thin ? `Thin liquidity: under ${formatUsdCompact(THIN_LIQUIDITY_USD)} in the pool — little capital can be deployed before the opportunity changes.` : null,
@@ -165,10 +165,10 @@ export function LpScoreCell({
 }
 
 /** Markets LP SCORE cell: the asset's best Meteora pool score; tooltip names the pool ("TTWO / USDC · Meteora"). */
-export function BestLpCell({ best, timeframe, ready, transferFee }: { best: BestLpView | null; timeframe: Timeframe; ready: boolean; transferFee?: TransferFeeView | null }) {
+export function BestLpCell({ best, timeframe, ready, transferFee, reason }: { best: BestLpView | null; timeframe: Timeframe; ready: boolean; transferFee?: TransferFeeView | null; reason?: string | null }) {
   if (!best) {
     return (
-      <span className="muted" title={ready ? `No eligible pool of this asset can be scored for ${TIMEFRAME_LABEL_SHORT[timeframe]} right now` : noScoreReason(timeframe, ready)}>
+      <span className="muted" title={reason ?? (ready ? `No eligible pool of this asset can be scored for ${TIMEFRAME_LABEL_SHORT[timeframe]} right now` : noScoreReason(timeframe, ready))}>
         —
       </span>
     );
