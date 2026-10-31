@@ -661,13 +661,23 @@ describe('on-chain collector with the Helius lane', () => {
       h.sockets.forEach((x) => (x.confirmAll(), x.pong()));
       await h.c.tick();
     }
-    expect(h.c.windows(p.address)!.status['5m']).toBe('complete');
+    const verified = h.c.windows(p.address)!;
+    expect(verified.status['5m']).toBe('complete');
+    expect(verified.retained).toBeUndefined();
     h.sockets[0]!.fire('close');
-    expect(h.c.windows(p.address)).toBeNull(); // nothing served while not observing
+    // Stale-while-revalidate: the last verified values stay on screen (flagged) while the stream is down…
+    const down = h.c.windows(p.address)!;
+    expect(down.status['5m']).toBe('complete');
+    expect(down.volume['5m']).toBe(verified.volume['5m']);
+    expect(down.retained?.['5m']).toBe('reconnecting'); // only windows verified before (the 1h / 6h never were in these 6 minutes)
     h.advance(20_000); // a 20 s outage: the hole falls inside the 5m window
     await h.c.tick(); // reconnect
     h.sockets[h.sockets.length - 1]!.confirmAll();
-    expect(h.c.windows(p.address)?.status['5m'] ?? 'none').not.toBe('complete'); // hole until backfilled
+    // …and while the hole is backfilled: still the retained figure, never a partial window.
+    const hole = h.c.windows(p.address)!;
+    expect(hole.status['5m']).toBe('complete');
+    expect(hole.retained?.['5m']).toBe('window being observed');
+    expect(hole.volume['5m']).toBe(verified.volume['5m']);
     for (let i = 0; i < 3; i++) {
       h.advance(10_000);
       h.sockets.forEach((x) => x.pong());
@@ -675,7 +685,10 @@ describe('on-chain collector with the Helius lane', () => {
     }
     expect(h.c.stats.backfilledGaps).toBe(1);
     expect(h.heliusCalls.length).toBeGreaterThan(0);
-    expect(h.c.windows(p.address)!.status['5m']).toBe('complete');
+    // The new verified window replaces the retained one atomically.
+    const back = h.c.windows(p.address)!;
+    expect(back.status['5m']).toBe('complete');
+    expect(back.retained).toBeUndefined();
   });
 });
 
@@ -1152,17 +1165,62 @@ describe('on-chain collector', () => {
       await h.c.tick();
     }
     expect(h.c.verification(POOLS.ttwoUsdc)).toBe('audit overdue');
+    // Stale-while-revalidate: the last verified figure stays, flagged as being verified, never a possibly wrong new one.
     const w = h.c.windows(POOLS.ttwoUsdc)!;
-    expect(w.status['5m']).toBe('unverified');
-    expect(w.volume['5m']).toBeNull(); // — rather than a possibly wrong figure
-    // RPC back: the next audit verifies again.
+    expect(w.status['5m']).toBe('complete');
+    expect(w.retained?.['5m']).toBe('being verified');
+    expect(w.volume['5m']).toBe(h.c.retainedWindows(POOLS.ttwoUsdc)!['5m']!.volumeUsd);
+    // Past the retention limit the figure is withheld (—): a value that old is not shown as current.
+    for (let i = 0; i < Math.ceil(COLLECTOR_LIMITS.retainVerifiedMs / 10_000); i++) {
+      h.advance(10_000);
+      h.sockets[0]!.pong();
+      await h.c.tick();
+    }
+    const expired = h.c.windows(POOLS.ttwoUsdc)!;
+    expect(expired.status['5m']).toBe('unverified');
+    expect(expired.volume['5m']).toBeNull();
+    expect(expired.retained).toBeUndefined();
+    // RPC back: the next audit verifies again and the retained snapshot is refreshed.
     h.rpc.fail = false;
     for (let i = 0; i < 3; i++) {
       h.advance(10_000);
       h.sockets[0]!.pong();
       await h.c.tick();
     }
-    expect(h.c.windows(POOLS.ttwoUsdc)!.status['5m']).toBe('complete');
+    const again = h.c.windows(POOLS.ttwoUsdc)!;
+    expect(again.status['5m']).toBe('complete');
+    expect(again.retained).toBeUndefined();
+    expect(h.c.retainedWindows(POOLS.ttwoUsdc)!['5m']!.at).toBe(h.now());
+  });
+
+  it('stale-while-revalidate survives a restart (persisted with the checkpoint) and ends when the pool leaves observation', async () => {
+    const h = harness();
+    h.c.setPools([usdcPool], new Map(), new Map([[POOLS.ttwoUsdc, 60_000]]));
+    await h.c.tick();
+    h.sockets[0]!.confirmAll();
+    for (let i = 0; i < 32; i++) {
+      h.advance(10_000);
+      h.sockets[0]!.pong();
+      await h.c.tick();
+    }
+    const before = h.c.windows(POOLS.ttwoUsdc)!;
+    expect(before.status['5m']).toBe('complete');
+    await h.c.flush();
+    // A new collector on the same storage (a deploy): before any backfill or audit, the last verified values show.
+    const h2 = harness(h.storage);
+    h2.advance(h.now() - h2.now() + 5_000); // the restart took 5 s
+    await h2.c.restore();
+    h2.c.setPools([usdcPool], new Map(), new Map([[POOLS.ttwoUsdc, 60_000]]));
+    await h2.c.tick();
+    h2.sockets[0]!.confirmAll();
+    const restored = h2.c.windows(POOLS.ttwoUsdc)!;
+    expect(restored.status['5m']).toBe('complete');
+    expect(restored.volume['5m']).toBe(before.volume['5m']);
+    expect(restored.retained?.['5m']).toMatch(/^(window being observed|being verified)$/); // the restart gap is backfilled, then the first audit runs
+    // Leaving the observation set drops the retained values: nothing is served for a pool no longer observed.
+    h2.c.setPools([], new Map(), new Map());
+    expect(h2.c.windows(POOLS.ttwoUsdc)).toBeNull();
+    expect(h2.c.retainedWindows(POOLS.ttwoUsdc)).toBeUndefined();
   });
 
   it('RPC stays within its rate budget; a failing RPC costs one audit per tick, not a cascade', async () => {

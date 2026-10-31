@@ -1,13 +1,14 @@
 import { memo } from 'react';
 import type { ExternalLink, PoolView, TransferFeeView } from '../../shared/api-types';
 import { TIMEFRAME_LABEL_SHORT, type Timeframe } from '../../shared/domain';
-import type { FeeValue } from '../../shared/pools';
-import { venueTag } from '../../shared/venues';
+import { formatFeePct, type FeeValue } from '../../shared/pools';
 import { useSecond } from '../hooks/useNow';
 import { formatDate, formatUsdCompact } from '../lib/format';
 import { liveOnly } from '../lib/live';
 import { Badge, ServiceLink } from './common';
+import { Icon } from './Icon';
 import { LpScoreCell, formatTurnover, formatYield } from './LpScore';
+import type { VenueState } from './LpMatrix';
 
 const hhmm = (unixS: number) => new Date(unixS * 1000).toISOString().slice(11, 16);
 const agoText = (endS: number, nowMs: number) => {
@@ -17,7 +18,7 @@ const agoText = (endS: number, nowMs: number) => {
 const pct = (share: number | null) => (share === null ? null : `${Math.round(share * 1000) / 10}%`);
 
 /** "38m", "2h 12m", "45s" for warming progress. */
-const durText = (ms: number) => {
+export const durText = (ms: number) => {
   const s = Math.max(0, Math.round(ms / 1000));
   if (s < 60) return `${s}s`;
   const m = Math.floor(s / 60);
@@ -31,6 +32,12 @@ export function warmingText(pool: PoolView, tf: Timeframe): string {
   return observed === undefined ? 'warming up' : `warming up · ${durText(observed)} / ${WINDOW_LABEL[tf]}`;
 }
 
+/** Stale-while-revalidate note for a row whose selected-timeframe values are the last verified window. */
+export function retainedText(pool: PoolView, tf: Timeframe): string | null {
+  const why = pool.retained?.[tf];
+  return why ? `${why} · showing last verified values` : null;
+}
+
 /**
  * What interval a window really covers, so a figure is never mistaken for another construction:
  *   Meteora 5M = "in the last complete 5-minute interval 14:30–14:35 UTC (ended 2m 10s ago; …)",
@@ -41,7 +48,8 @@ export function windowNote(pool: PoolView, tf: Timeframe, nowMs = Date.now()): s
   const w = pool.windows?.[tf];
   if (!w) return null;
   if (pool.windowSource?.[tf] === 'onchain') {
-    return `in the rolling window ${hhmm(w.start)}–${hhmm(w.end)} UTC measured from the pool's on-chain swap events (10-second buckets; ends on a bucket boundary a few seconds behind the fetch — a true rolling ${TIMEFRAME_LABEL_SHORT[tf]}, unlike Meteora's fixed 5-minute buckets)`;
+    const kept = retainedText(pool, tf);
+    return `in the rolling window ${hhmm(w.start)}–${hhmm(w.end)} UTC measured from the pool's on-chain swap events (10-second buckets; ends on a bucket boundary a few seconds behind the fetch — a true rolling ${TIMEFRAME_LABEL_SHORT[tf]}, unlike Meteora's fixed 5-minute buckets)${kept ? `. ${kept[0]!.toUpperCase()}${kept.slice(1)}: the current window is still being observed or audited, so the last window that passed verification is shown until the new one does` : ''}`;
   }
   if (!w.partial) {
     return `in the last complete 5-minute interval ${hhmm(w.start)}–${hhmm(w.end)} UTC (ended ${agoText(w.end, nowMs)} ago; Meteora reports whole 5-minute buckets, so this is not a rolling window ending now)`;
@@ -149,6 +157,19 @@ export function UpdatedCell({ pool }: { pool: PoolView }) {
   );
 }
 
+/** One freshness stamp for a pools block ("live · 9s"): the oldest fetch among the rows, ticking on the shared clock. */
+export function FreshnessStamp({ pools }: { pools: readonly PoolView[] }) {
+  const now = useSecond();
+  const ats = pools.map((p) => p.liveAt).filter((t): t is number => t !== null);
+  if (ats.length === 0) return null;
+  const oldest = Math.min(...ats);
+  return (
+    <span className="pools-fresh" title="Age of the oldest value in these rows (always ≤ 60 s; the live rule). Each figure's measurement interval is in its tooltip.">
+      live · {Math.max(0, Math.floor((now - oldest) / 1000))}s
+    </span>
+  );
+}
+
 export function NewPoolBadge({ pool }: { pool: PoolView }) {
   return pool.isNew ? <Badge title={`First eligible pool for this asset on ${pool.familyName} (last 24 h)`}>NEW POOL</Badge> : null;
 }
@@ -165,8 +186,59 @@ function poolRatios(p: PoolView, tf: Timeframe) {
 /** A Raydium / Orca pool outside the live observation set: 5M / 1H / 6H stay —, never extrapolated. */
 export const NOT_MONITORED_TEXT = "Short-window data not currently monitored. This pool is outside Solume's current live observation set. Protocol-level 24H data may still be available.";
 
+/** Self-hosted venue marks for the row tag (restrained: 12 px, no fills, no brand colours elsewhere). */
+export const VENUE_MARK: Record<string, string> = { meteora: '/icons/meteora.svg', raydium: '/icons/raydium.png', orca: '/icons/orca.png' };
+
+/** Does this row have a selected-timeframe figure to show (volume or fees)? */
+export function hasFigure(p: PoolView, tf: Timeframe): boolean {
+  return p.volumes[tf] !== null || !!p.fees[tf];
+}
+
+/**
+ * One state for a whole venue when none of its shown pools has a figure for the timeframe: the reader gets one
+ * line ("Raydium · 1H windows warming · 38m of 1h observed") instead of a grid of dashes. Null when at least one
+ * pool has a figure (the rows are shown; a single lagging row states its own progress in its volume cell).
+ */
+export function venueState(pools: readonly PoolView[], tf: Timeframe, now: number): VenueState | null {
+  if (pools.length === 0) return null;
+  const live = pools.map((p) => liveOnly(p, now));
+  if (live.some((p) => hasFigure(p, tf))) return null;
+  const label = TIMEFRAME_LABEL_SHORT[tf];
+  const n = live.length;
+  const rows = n === 1 ? 'pool' : `${n} pools`;
+  if (live.every((p) => p.liveAt === null)) return { kind: 'reconnecting', text: 'not refreshed within 60 s · values withheld' };
+  if (live.every((p) => p.warming.includes(tf))) {
+    const observed = Math.max(...live.map((p) => p.warmingObservedMs?.[tf] ?? 0));
+    return { kind: 'warming', text: `${label} windows warming · ${durText(observed)} of ${WINDOW_LABEL[tf]} observed` };
+  }
+  if (live.every((p) => p.unverified.includes(tf))) return { kind: 'verifying', text: `${label} windows being verified against the chain · values withheld until the audit passes` };
+  if (live.every((p) => p.family !== 'meteora' && tf !== '24h' && !p.onchain.includes(tf))) return { kind: 'not_monitored', text: `${label} short-window data not currently monitored · outside the live observation set` };
+  const warming = live.filter((p) => p.warming.includes(tf)).length;
+  if (warming > 0) return { kind: 'warming', text: `${label} windows warming for ${warming} of ${rows} · others have no ${label} figure yet` };
+  return { kind: 'no_pool', text: `no ${label} figure for these ${rows} right now` };
+}
+
+/** One venue-level state line in place of that venue's rows. */
+export function VenueStateRow({ family, name, state, count }: { family: string; name: string; state: VenueState; count: number }) {
+  const mark = VENUE_MARK[family];
+  return (
+    <div className={`pool-row pool-state dex-${family} state-${state.kind}`} role="row">
+      <span className="pool-pair" role="cell">
+        <span className={`dex-tag dex-${family}`}>
+          {mark ? <img src={mark} alt="" width={12} height={12} decoding="async" /> : null}
+          {name.toUpperCase()}
+        </span>
+        <span className="pool-state-text">
+          {state.text}
+          {count > 1 ? <span className="muted"> · {count} pools</span> : null}
+        </span>
+      </span>
+    </div>
+  );
+}
+
 /** Column labels, once per pool block (the grid is shared, so every card's pools line up). */
-export function PoolHead({ timeframe }: { timeframe: Timeframe }) {
+export function PoolHead({ timeframe, pools = [] }: { timeframe: Timeframe; pools?: readonly PoolView[] }) {
   const tf = TIMEFRAME_LABEL_SHORT[timeframe];
   const meteoraWindow =
     timeframe === '5m'
@@ -174,10 +246,12 @@ export function PoolHead({ timeframe }: { timeframe: Timeframe }) {
       : timeframe === '6h'
         ? 'the last 6 hours to the fetch (72 complete five-minute buckets plus the in-progress one)'
         : `the last ${tf} (rolling, to the fetch)`;
-  const others = timeframe === '24h' ? `Raydium / Orca: the DEX API's own rolling 24 h figure at the last refresh` : `Raydium / Orca: a true rolling ${tf} from the pool's on-chain swap events (shown once the whole window has been observed)`;
+  const others = timeframe === '24h' ? `Raydium / Orca: the DEX API's own rolling 24 h figure at the last refresh` : `Raydium / Orca: a true rolling ${tf} from the pool's on-chain swap events (shown once the whole window has been observed and verified; the last verified window is kept while the next one is checked)`;
   return (
     <div className="pool-row pool-head" role="row">
-      <span role="columnheader">Pool</span>
+      <span role="columnheader" title="Venue · quote · pool type and base fee. Hover a row for bin step / tick spacing and the pool address.">
+        Pool
+      </span>
       <span role="columnheader" className="num" title={`Pool volume for the selected timeframe. Meteora: ${meteoraWindow}. ${others}.`}>
         Volume
       </span>
@@ -188,29 +262,21 @@ export function PoolHead({ timeframe }: { timeframe: Timeframe }) {
       >
         Fees
       </span>
-      <span
-        role="columnheader"
-        className="num"
-        title="Current total liquidity in the pool (TVL): the DEX's current pool state at this row's last refresh (Updated), the same for every timeframe — never a 5M / 1H / 6H / 24H figure"
-      >
-        Liquidity
+      <span role="columnheader" className="num" title="Current total liquidity in the pool (TVL): the DEX's current pool state at this row's last refresh, the same for every timeframe — never a 5M / 1H / 6H / 24H figure">
+        TVL
       </span>
       <span role="columnheader" className="num" title={`LP Opportunity Score over the last ${tf}, relative to every scoreable pool on the same DEX for that timeframe (Meteora, Raydium and Orca are ranked separately; a score is not comparable across DEXes)`}>
         LP Score
       </span>
       <span role="columnheader" className="num" title={`${tf} LP fees / current liquidity (TVL), not annualised`}>
-        LP Yield
+        Yield
       </span>
       <span role="columnheader" className="num" title={`${tf} volume / current liquidity (TVL)`}>
         Vol/TVL
       </span>
-      <span role="columnheader" className="pool-info-head" title="Pool type, bin step / tick spacing and base fee">
-        Pool info
+      <span role="columnheader" className="pool-links-head">
+        <FreshnessStamp pools={pools} />
       </span>
-      <span role="columnheader" className="num" title="Age of this pool's current values (always ≤ 60 s)">
-        Updated
-      </span>
-      <span role="columnheader">Links</span>
     </div>
   );
 }
@@ -221,39 +287,44 @@ interface PoolRowProps {
   now: number;
   lpReady?: boolean;
   transferFee?: TransferFeeView | null;
-  /** "Top USDC" / "Top SOL". */
-  role?: string;
-  /** This pool supplies the asset's SOL or USDC LP Score on its venue for the selected timeframe. */
-  bestQuote?: 'SOL' | 'USDC' | null;
+  /** The venue's top row of its quote (a violet edge, no chip). */
+  primary?: boolean;
 }
 
-/** Self-hosted venue marks for the row tag (restrained: 12 px, no fills, no brand colours elsewhere). */
-const VENUE_MARK: Record<string, string> = { meteora: '/icons/meteora.svg', raydium: '/icons/raydium.png', orca: '/icons/orca.png' };
+/** The pair cell's label: venue mark + quote + pool type and base fee; bin step, tick spacing and the address live in the tooltip. */
+export function poolLabel(p: PoolView): { quote: string; detail: string | null; tooltip: string } {
+  const e = p.enrichment;
+  const quote = p.quoteKind ?? (p.pair.split(' / ')[1] ?? '').trim();
+  const fee = e?.feeRatePct !== null && e?.feeRatePct !== undefined ? `${formatFeePct(e.feeRatePct)}${e.variableFee && e.poolType !== 'DLMM' ? ` + ${e.variableFee}` : ''}` : null;
+  const detail = [e?.poolType ?? null, fee].filter(Boolean).join(' ') || null;
+  const spacing = e?.binStep !== null && e?.binStep !== undefined ? `bin step ${e.binStep}` : e?.tickSpacing !== null && e?.tickSpacing !== undefined ? `tick spacing ${e.tickSpacing}` : null;
+  const tooltip = [`${p.pair} · ${p.dexName}`, e?.summary ?? null, spacing, `pool ${p.address}`].filter(Boolean).join('\n');
+  return { quote, detail, tooltip };
+}
 
-/** One tracked pool (Meteora, Raydium or Orca): its venue, selected-timeframe volume, LP fees, ratios and its venue-relative LP Score; only live (≤ 60 s) values. */
-export const PoolRow = memo(function PoolRow({ pool, timeframe, now, lpReady = true, transferFee, role, bestQuote }: PoolRowProps) {
+/** One tracked pool (Meteora, Raydium or Orca): venue and quote, selected-timeframe volume, LP fees, TVL, its venue-relative LP Score and ratios; only live (≤ 60 s) values. */
+export const PoolRow = memo(function PoolRow({ pool, timeframe, now, lpReady = true, transferFee, primary = false }: PoolRowProps) {
   const tf = TIMEFRAME_LABEL_SHORT[timeframe];
   const p = liveOnly(pool, now);
   const r = poolRatios(p, timeframe);
   const mark = VENUE_MARK[p.family];
+  const label = poolLabel(p);
+  const kept = retainedText(p, timeframe);
   return (
-    <div className={`pool-row ${role ? 'is-primary' : ''}`} role="row">
-      <span className="pool-pair" role="cell">
-        <span className={`dex-tag dex-${p.family}`} title={`${p.dexName} pool ${p.address}`}>
+    <div className={`pool-row ${primary ? 'is-primary' : ''} ${kept ? 'is-retained' : ''}`.trim()} role="row">
+      <span className="pool-pair" role="cell" title={label.tooltip}>
+        <span className={`dex-tag dex-${p.family}`}>
           {mark ? <img src={mark} alt="" width={12} height={12} decoding="async" /> : null}
-          {venueTag(p.family, p.enrichment?.poolType ?? null)}
+          {p.familyName.toUpperCase()}
         </span>
-        <span className="pair-name" title={p.address}>
-          {p.pair}
-        </span>
-        {/* The BEST chip implies the role (a venue's best USDC pool is its top USDC row), so the two never stack. */}
-        {role && !bestQuote ? <span className="role">{role}</span> : null}
-        {bestQuote ? (
-          <span className="best-tag" title={`This pool supplies the asset's ${tf} ${bestQuote} LP Score on ${p.familyName} (its best ${bestQuote}-quoted ${p.familyName} pool; scores are relative to ${p.familyName} pools only)`}>
-            BEST {bestQuote}
+        <span className="pool-quote">{label.quote}</span>
+        {label.detail ? <span className="pool-detail">{label.detail}</span> : null}
+        <NewPoolBadge pool={p} />
+        {kept ? (
+          <span className="retained-tag" title={`${kept[0]!.toUpperCase()}${kept.slice(1)}: the current ${tf} window is still being observed or audited, so the last window that passed verification is shown; it is replaced the moment the new one verifies.`}>
+            {p.retained?.[timeframe] === 'reconnecting' ? 'reconnecting' : 'verifying'} · last verified
           </span>
         ) : null}
-        <NewPoolBadge pool={p} />
       </span>
       <span className="num strong" role="cell" data-label="Vol">
         {p.volumes[timeframe] !== null ? (
@@ -263,8 +334,8 @@ export const PoolRow = memo(function PoolRow({ pool, timeframe, now, lpReady = t
             {warmingText(p, timeframe)}
           </span>
         ) : p.unverified.includes(timeframe) ? (
-          <span className="muted" title="Measured on-chain, but not verified against the chain right now (audit pending); not shown until it is">
-            —
+          <span className="muted small" title="Measured on-chain, but not verified against the chain right now (audit pending); not shown until it is">
+            verifying
           </span>
         ) : (
           <span className="muted" title={p.liveAt === null ? 'Not refreshed within 60 s' : p.family !== 'meteora' && timeframe !== '24h' ? NOT_MONITORED_TEXT : 'Not available'}>
@@ -275,11 +346,10 @@ export const PoolRow = memo(function PoolRow({ pool, timeframe, now, lpReady = t
       <span className="num" role="cell" data-label="Fees">
         <FeeCell fee={p.fees[timeframe]} tf={tf} timeframe={timeframe} pool={p} now={now} />
       </span>
-      <span className="num" role="cell" data-label="Liq">
+      <span className="num" role="cell" data-label="TVL">
         {formatUsdCompact(p.liquidityUsd)}
       </span>
       <span className="num" role="cell" data-label="LP Score">
-        {/* Each DEX is its own percentile universe: the cell shows the pool's score within its venue; the tooltip says so. */}
         <LpScoreCell lp={p.lp} timeframe={timeframe} ready={p.family === 'meteora' ? lpReady : true} transferFee={transferFee} liquidityUsd={p.liquidityUsd} reason={p.lpReason} />
       </span>
       <span className="num" role="cell" data-label="Yield">
@@ -288,14 +358,11 @@ export const PoolRow = memo(function PoolRow({ pool, timeframe, now, lpReady = t
       <span className="num" role="cell" data-label="Vol/TVL">
         {r.turnover === null ? <span className="muted">—</span> : <span title={`${tf} volume / current liquidity (TVL)`}>{formatTurnover(r.turnover)}</span>}
       </span>
-      <span className="pool-info" role="cell" data-label="Pool">
-        {p.enrichment?.summary ? <span title={p.enrichment.summary}>{p.enrichment.summary}</span> : <span className="muted">—</span>}
-      </span>
-      <span className="num" role="cell" data-label="Upd">
-        <UpdatedCell pool={p} />
-      </span>
       <span className="pool-links" role="cell">
         <PoolLinks links={p.links} />
+        <span className="pool-open" aria-hidden="true">
+          <Icon name="external" size={12} />
+        </span>
       </span>
     </div>
   );

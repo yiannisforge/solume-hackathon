@@ -295,6 +295,7 @@ const basePool: PoolView = {
   lp: null,
   lpReason: null,
   warmingObservedMs: {},
+  retained: {},
   windows: null,
   priceUsd: 530,
   liquidityUsd: 40_000,
@@ -306,7 +307,7 @@ const basePool: PoolView = {
 
 /** A pool block as the cards render it: column labels, then one row per pool. */
 const PoolTable = ({ pools, timeframe, now }: { pools: PoolView[]; timeframe: Timeframe; now: number }) =>
-  createElement('div', null, createElement(PoolHead, { timeframe }), ...pools.map((pool) => createElement(PoolRow, { key: pool.address, pool, timeframe, now })));
+  createElement('div', null, createElement(PoolHead, { timeframe, pools }), ...pools.map((pool) => createElement(PoolRow, { key: pool.address, pool, timeframe, now })));
 
 describe('pool table and labels', () => {
   it('shows FEES beside VOLUME for the timeframe, Updated age, no First seen column, native link first', () => {
@@ -314,13 +315,19 @@ describe('pool table and labels', () => {
     const html = (tf: '5m' | '1h' | '24h', p: PoolView = { ...basePool, liveAt: now - 43_000 }) => renderToStaticMarkup(createElement(PoolTable, { pools: [p], timeframe: tf, now }));
     const h24 = html('24h');
     const headers = [...h24.matchAll(/role="columnheader"[^>]*>([^<]+)</g)].map((m) => m[1]);
-    expect(headers).toEqual(['Pool', 'Volume', 'Fees', 'Liquidity', 'LP Score', 'LP Yield', 'Vol/TVL', 'Pool info', 'Updated', 'Links']);
+    expect(headers).toEqual(['Pool', 'Volume', 'Fees', 'TVL', 'LP Score', 'Yield', 'Vol/TVL']); // seven columns; links and freshness carry no header text
     expect(h24).not.toContain('First seen');
     expect(h24).toContain('$50'); // reported
     expect(html('5m')).toContain('≈&lt;$1'); // fixed-fee estimate, labelled
     expect(html('1h')).toMatch(/Short-window data not currently monitored/); // — when the pool is outside the live observation set
-    expect(h24).toMatch(/>43s</);
+    expect(h24).toContain('live · 43s'); // one freshness stamp per block, not a column
+    // Venue + quote + type / fee on the row; tick spacing and the address in the tooltip.
+    expect(h24).toContain('class="dex-tag dex-raydium"');
+    expect(h24).toContain('class="pool-quote">USDC<');
+    expect(h24).toContain('class="pool-detail">CLMM 0.25%<');
     expect(h24).toContain('CLMM · Tick 60 · 0.25%');
+    expect(h24).toContain('tick spacing 60');
+    expect(h24).not.toContain('>CLMM · Tick 60 · 0.25%<');
     // The native link is the Raydium logo (self-hosted), first among the links, same destination.
     expect(h24).toContain('href="https://raydium.io/clmm/create-position/?pool_id=CLu4kFM4nb67xrdN7vJnMxXXir8Z5hA4HJUzPFccXjsL"');
     expect(h24).toContain('src="/icons/raydium.png"');

@@ -14,7 +14,7 @@ import { LP_MIN_UNIVERSE_POOLS, LP_VENUES, MIN_SCORE_LIQUIDITY_USD, type BestPoo
 import { NOT_MONITORED_REASON } from '../../shared/venues';
 import type { UnderlyingUnavailable, UnderlyingView } from '../../shared/underlying';
 import { mapUnderlying, type UnderlyingMapping } from '../underlying/mapping';
-import { LIVE_MAX_AGE_MS, LP_SORT_ALIASES, TIMEFRAMES, TIMEFRAME_LABEL_SHORT, type Timeframe } from '../../shared/domain';
+import { LIVE_MAX_AGE_MS, LP_SORT_ALIASES, TIMEFRAMES, TIMEFRAME_LABEL_SHORT, type Timeframe, parseVenueSort, type AssetSortField } from '../../shared/domain';
 import { dexDisplayName, dexFamily, dexFamilyName, displayPair, isEligiblePool } from '../../shared/eligibility';
 import { computeVolumeSplit, selectMeteoraPools, type SplitPoolInput } from '../../shared/markets';
 import { isTrackedFamily, selectVenuePools, parseDexParam, parseQuoteParam } from '../../shared/venues';
@@ -215,6 +215,7 @@ function poolView(r: PoolWithStateRow, mint: string, symbol: string, liveRaw: Li
     lp: live ? (lp[r.address] ?? null) : null,
     lpReason: live && lp[r.address] ? null : lpUnscoreableReason(live, tfOf(volumes, live), family, lpFeeShare, model, readyByVenue[family] ?? false, dexFamilyName(family), universeByVenue[family] ?? Number.POSITIVE_INFINITY),
     warmingObservedMs: live?.windowObserved ?? {},
+    retained: live?.windowRetained ?? {},
     windows: live?.windows ?? null,
     priceUsd: live ? (assetIsLiveBase ? live.basePriceUsd : live.quotePriceUsd) : null,
     liquidityUsd: live?.liquidityUsd ?? null,
@@ -311,35 +312,22 @@ function rankValue(r: AssetWithRanking, live: LiveResponse, q: AssetListQuery): 
       return r.name.toLowerCase();
     case 'first_seen':
       return r.first_seen;
-    case 'lp_sol':
-      return live.lpReady ? (live.bestLp[r.mint]?.SOL?.score.score ?? null) : null;
-    case 'lp_usdc':
-      return live.lpReady ? (live.bestLp[r.mint]?.USDC?.score.score ?? null) : null;
-    // Per-venue scores: each ranked within its own DEX (never comparable across venues); null until that venue is ranked.
-    case 'lp_sol_raydium':
-      return live.lpReadyByVenue?.raydium ? (live.bestLpByVenue?.[r.mint]?.raydium?.SOL?.score.score ?? null) : null;
-    case 'lp_usdc_raydium':
-      return live.lpReadyByVenue?.raydium ? (live.bestLpByVenue?.[r.mint]?.raydium?.USDC?.score.score ?? null) : null;
-    case 'lp_sol_orca':
-      return live.lpReadyByVenue?.orca ? (live.bestLpByVenue?.[r.mint]?.orca?.SOL?.score.score ?? null) : null;
-    case 'lp_usdc_orca':
-      return live.lpReadyByVenue?.orca ? (live.bestLpByVenue?.[r.mint]?.orca?.USDC?.score.score ?? null) : null;
     case 'vol_tvl':
       return live.lpReady ? (live.volTvl[r.mint] ?? null) : null;
-    // Highest per-pool selected-timeframe Vol/TVL among the asset's live eligible Meteora pools of that quote (each pool's
-    // own volume / its current TVL; never summed); a valid 0x is a value, null = no such pool.
-    case 'sol_vol_tvl':
-      return live.volTvlByQuote?.[r.mint]?.SOL ?? null;
-    case 'usdc_vol_tvl':
-      return live.volTvlByQuote?.[r.mint]?.USDC ?? null;
-    // Highest selected-timeframe volume among the asset's live eligible Meteora pools of that quote (never a sum); null = none.
-    case 'sol_pool_volume':
-      return live.poolVolume?.[r.mint]?.SOL ?? null;
-    case 'usdc_pool_volume':
-      return live.poolVolume?.[r.mint]?.USDC ?? null;
     default: {
+      // Venue sorts (`lp:usdc:raydium`, `pool_volume:sol:meteora`, `lp_fees:…`, `vol_tvl:…` and the legacy Meteora
+      // names): one DEX's own figure for one quote, never compared across DEXes; null until that DEX's universe is ranked
+      // (scores) or when the asset has no such pool. The Meteora slices equal the previous Meteora-only sort keys.
+      const vs = parseVenueSort(q.sort);
+      if (vs) {
+        const { kind, quote, family } = vs;
+        if (kind === 'lp') return live.lpReadyByVenue?.[family] ? (live.bestLpByVenue?.[r.mint]?.[family]?.[quote]?.score.score ?? null) : null;
+        if (kind === 'pool_volume') return family === 'meteora' && !live.poolVolumeByVenue ? (live.poolVolume?.[r.mint]?.[quote] ?? null) : (live.poolVolumeByVenue?.[r.mint]?.[family]?.[quote] ?? null);
+        if (kind === 'vol_tvl') return family === 'meteora' && !live.volTvlByVenue ? (live.volTvlByQuote?.[r.mint]?.[quote] ?? null) : (live.volTvlByVenue?.[r.mint]?.[family]?.[quote] ?? null);
+        return live.lpReadyByVenue?.[family] ? (live.lpFeesByVenue?.[r.mint]?.[family]?.[quote] ?? null) : null;
+      }
       // lp (and its older aliases lp_1h / lp_24h / best_lp): the better of the two quote scores (saved URLs only).
-      if (!LP_SORT_ALIASES.has(q.sort) || !live.lpReady) return null;
+      if (!LP_SORT_ALIASES.has(q.sort as AssetSortField) || !live.lpReady) return null;
       const b = live.bestLp[r.mint];
       const scores = [b?.SOL?.score.score, b?.USDC?.score.score].filter((s): s is number => s !== undefined);
       return scores.length > 0 ? Math.max(...scores) : null;
@@ -511,6 +499,9 @@ export async function listAssetsLive(
     liquidity: headline.liquidity,
     poolVolume: headline.poolVolume,
     volTvlByQuote: headline.volTvlByQuote,
+    poolVolumeByVenue: headline.poolVolumeByVenue,
+    volTvlByVenue: headline.volTvlByVenue,
+    lpFeesByVenue: headline.lpFeesByVenue,
     lpReady: headline.lpReady,
   };
   const t = merged.now;

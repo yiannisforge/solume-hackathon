@@ -9,8 +9,8 @@ import { Icon } from './Icon';
 /** Short wording for a withheld reference (the full explanation is in the tooltip). */
 const SHORT_REASON: Record<NonNullable<UnderlyingView['unavailable']>, string> = {
   private: 'No listed underlying',
-  unsupported: 'Not priced in v1',
-  not_configured: 'Not configured',
+  unsupported: 'Underlying pricing not available',
+  not_configured: 'Underlying reference unavailable',
   provider_unavailable: 'Provider unavailable',
   no_data: 'No underlying data',
   stale_quote: 'No current IEX quote',

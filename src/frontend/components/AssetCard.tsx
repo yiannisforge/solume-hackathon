@@ -1,8 +1,7 @@
 import { memo, useEffect, useState } from 'react';
-import type { AssetDetailResponse, AssetListItem, AssetPoolsResponse, BestLpView, LpVenueView, PoolView } from '../../shared/api-types';
+import type { AssetDetailResponse, AssetListItem, AssetPoolsResponse, LpVenueView, PoolView } from '../../shared/api-types';
 import { ASSET_TYPE_LABELS, TIMEFRAME_LABEL_SHORT, type Timeframe } from '../../shared/domain';
 import { QUOTE_KINDS, TRACKED_FAMILIES, type QuoteKind, type TrackedFamily } from '../../shared/venues';
-import { LP_MIN_UNIVERSE_POOLS } from '../../shared/lp-score';
 import { dexFamilyName } from '../../shared/eligibility';
 import { useApi } from '../hooks/useApi';
 import { useLiveExpiry } from '../hooks/useNow';
@@ -10,9 +9,8 @@ import { changeClass, formatDate, formatPct, formatPrice, formatUsdCompact, time
 import { isLiveAt } from '../lib/live';
 import { Address, Badge, ErrorBanner, Links, TokenIcon } from './common';
 import { Icon } from './Icon';
-import { BestLpCell, ScoreMeter, lpWindowText } from './LpScore';
-import { LpVenues, insufficientUniverseText } from './LpVenues';
-import { PoolHead, PoolRow } from './PoolRows';
+import { LpMatrix, type VenueState } from './LpMatrix';
+import { PoolHead, PoolRow, VenueStateRow, venueState } from './PoolRows';
 import { TrendBox } from './Sparkline';
 import { TransferFeeText } from './TransferFee';
 import { DexVolume, TOKEN_VOLUME_TEXT } from './DexVolume';
@@ -46,8 +44,6 @@ export function narrowQuotes<V extends { usdc: unknown; sol: unknown }>(v: V, qu
   return { ...v, usdc: quotes.includes('USDC') ? v.usdc : null, sol: quotes.includes('SOL') ? v.sol : null };
 }
 
-const hhmm = (unixS: number) => new Date(unixS * 1000).toISOString().slice(11, 16);
-
 /** Which venue's SOL or USDC LP Score a pool supplies (a pool has one quote and one venue, so at most one). */
 export function bestQuoteOf(venues: readonly LpVenueView[], address: string): QuoteKind | null {
   for (const v of venues) {
@@ -57,51 +53,29 @@ export function bestQuoteOf(venues: readonly LpVenueView[], address: string): Qu
   return null;
 }
 
+/** The minimum-LP-fees rule as the rows apply it: the displayed selected-timeframe fee figure (never estimated to meet it). */
+export function passesMinFees(p: Pick<PoolView, 'fees'>, timeframe: Timeframe, minFees: number): boolean {
+  if (minFees <= 0) return true;
+  const fee = p.fees[timeframe];
+  return fee !== null && fee !== undefined && fee.usd >= minFees;
+}
+
 /**
- * "1H SOL LP SCORE · RAYDIUM 97" with the pool it comes from, so the headline score is never ambiguous: the
- * asset's best pool of that quote on that one DEX, ranked against that DEX's pools only. Shown when exactly one
- * DEX is selected. At 5M the box also names the complete 5-minute interval the score measures.
+ * The asset's per-venue LP Scores for the selected DEXes: the response's `lpVenues`, or (older responses) Meteora's
+ * headline pair. Every entry is ranked within its own DEX only.
  */
-function LpHead({ best, quote, venue, timeframe, ready, universe, transferFee }: { best: BestLpView | null; quote: QuoteKind; venue: string; timeframe: Timeframe; ready: boolean; universe?: number; transferFee: AssetListItem['transferFee'] }) {
-  const tf = TIMEFRAME_LABEL_SHORT[timeframe];
-  const reason = !best && ready && universe !== undefined && universe < LP_MIN_UNIVERSE_POOLS ? insufficientUniverseText(venue, tf, universe) : null;
-  const w = best?.lp.window ?? null;
-  const others = TRACKED_FAMILIES.filter((f) => dexFamilyName(f) !== venue).map(dexFamilyName);
-  return (
-    <div
-      className="lp-head"
-      title={`${tf} ${quote} LP Score (${venue}): the asset's best ${quote}-quoted ${venue} pool for the selected timeframe, ranked against every scoreable ${venue} pool (independent of the other quote; ${others.join(' and ')} have their own, separately ranked scores). ${best ? lpWindowText(best.lp, timeframe) : ''}`.trim()}
-    >
-      <span className="lp-head-label">
-        {/* Quote identifier only (self-hosted): the Solana mark in a black circle, or the USDC logo. */}
-        <img className="lp-head-quote" src={quote === 'SOL' ? '/icons/quote-sol.svg' : '/icons/quote-usdc.svg'} alt={quote} title={quote} width={13} height={13} decoding="async" />
-        {tf} {quote} LP Score
-        <span className="lp-head-venue">· {venue}</span>
-      </span>
-      <span className="lp-head-score">
-        <BestLpCell best={best} timeframe={timeframe} ready={ready} transferFee={transferFee} reason={reason} />
-      </span>
-      {best ? <ScoreMeter score={best.lp.score} size="lg" /> : <span className="lp-meter-empty" aria-hidden="true" />}
-      <span
-        className="lp-head-src"
-        title={best ? `${[best.pair, best.dexName, best.info].filter(Boolean).join(' · ')} — pool ${best.address} (an asset can have several pools of the same pair; this is the one the score comes from)` : undefined}
-      >
-        {best?.pair ?? ''}
-      </span>
-      {w && !w.partial ? (
-        <span className="lp-head-win" title="The score measures this complete 5-minute interval (Meteora reports whole 5-minute buckets), not a rolling 5 minutes ending now">
-          {hhmm(w.start)}–{hhmm(w.end)} UTC
-        </span>
-      ) : null}
-    </div>
-  );
+export function venueScores(a: Pick<AssetListItem, 'lpVenues' | 'bestLpSol' | 'bestLpUsdc'>, dexes: readonly TrackedFamily[], lpReady: boolean): LpVenueView[] {
+  const all = a.lpVenues?.length ? a.lpVenues : [{ family: 'meteora', name: 'Meteora', ready: lpReady, universe: Number.POSITIVE_INFINITY, sol: a.bestLpSol, usdc: a.bestLpUsdc }];
+  return TRACKED_FAMILIES.filter((f) => dexes.includes(f))
+    .map((f) => all.find((v) => v.family === f))
+    .filter((v): v is LpVenueView => v !== undefined);
 }
 
 /**
  * The rest of the asset's pools on the selected DEXes and quotes, loaded on demand (expanded refresh). Opening
  * them also discovers pools newer than the last scheduled discovery, so the loaded count is reported back.
  */
-function OtherPools({ a, timeframe, lpReady, onCount, dexes, quotes, lpVenues, minFees }: { a: AssetListItem; timeframe: Timeframe; lpReady: boolean; onCount: (n: number | null) => void; dexes: readonly TrackedFamily[]; quotes: readonly QuoteKind[]; lpVenues: readonly LpVenueView[]; minFees: number }) {
+function OtherPools({ a, timeframe, lpReady, onCount, dexes, quotes, minFees }: { a: AssetListItem; timeframe: Timeframe; lpReady: boolean; onCount: (n: number | null) => void; dexes: readonly TrackedFamily[]; quotes: readonly QuoteKind[]; minFees: number }) {
   const res = useApi<AssetPoolsResponse>(`/api/assets/${a.mint}/pools`, { timeframe }, POLL_MS);
   const [sort, setSort] = useState<PoolSort>('volume');
   const data = res.data && res.data.timeframe === timeframe ? res.data : null;
@@ -138,7 +112,7 @@ function OtherPools({ a, timeframe, lpReady, onCount, dexes, quotes, lpVenues, m
         ))}
       </div>
       {others.map((p) => (
-        <PoolRow key={p.address} pool={p} timeframe={timeframe} now={now} lpReady={lpReady && data.lpReady} transferFee={a.transferFee} bestQuote={bestQuoteOf(lpVenues, p.address)} />
+        <PoolRow key={p.address} pool={p} timeframe={timeframe} now={now} lpReady={lpReady && data.lpReady} transferFee={a.transferFee} />
       ))}
     </div>
   );
@@ -195,35 +169,17 @@ interface CardProps {
   /** The scanner selection: which tracked DEXes and pool quotes the card shows (the server filtered the universe by the same). */
   dexes?: readonly TrackedFamily[];
   quotes?: readonly QuoteKind[];
-  /** "Include assets without matching pools" is on, so a card without a matching pool is expected. */
+  /** "Show assets with no matching pool" is on, so a card without a matching pool is expected. */
   includeAll?: boolean;
   /** Minimum selected-timeframe LP-attributable fees (USD) a pool must show to be a match; 0 = any. Unavailable fees never pass. */
   minFees?: number;
 }
 
-/** The minimum-LP-fees rule as the rows apply it: the displayed selected-timeframe fee figure (never estimated to meet it). */
-export function passesMinFees(p: Pick<PoolView, 'fees'>, timeframe: Timeframe, minFees: number): boolean {
-  if (minFees <= 0) return true;
-  const fee = p.fees[timeframe];
-  return fee !== null && fee !== undefined && fee.usd >= minFees;
-}
-
 /**
- * The asset's per-venue LP Scores for the selected DEXes: the response's `lpVenues`, or (older responses) Meteora's
- * headline pair. Every entry is ranked within its own DEX only.
- */
-export function venueScores(a: Pick<AssetListItem, 'lpVenues' | 'bestLpSol' | 'bestLpUsdc'>, dexes: readonly TrackedFamily[], lpReady: boolean): LpVenueView[] {
-  const all = a.lpVenues?.length ? a.lpVenues : [{ family: 'meteora', name: 'Meteora', ready: lpReady, universe: Number.POSITIVE_INFINITY, sol: a.bestLpSol, usdc: a.bestLpUsdc }];
-  return TRACKED_FAMILIES.filter((f) => dexes.includes(f))
-    .map((f) => all.find((v) => v.family === f))
-    .filter((v): v is LpVenueView => v !== undefined);
-}
-
-/**
- * One token: identity, selected-timeframe market figures and price trend, its LP Scores for the selected DEXes
- * (one DEX: that DEX's SOL / USDC tiles; several: one line per DEX, no cross-DEX headline), compact token details,
- * then its top pools on the selected DEXes and quotes. Memoised: re-renders only when its data changes or one of
- * its values reaches the 60 s live limit — a refresh in flight never blanks a still-valid value.
+ * One token: identity and market figures, the venue × quote LP Score matrix (every score ranked within its own DEX,
+ * with the pool's fees and TVL under it), the token's details, then its top pools on the selected DEXes and quotes.
+ * A venue whose pools have nothing to show for the timeframe gets one state line, never a grid of dashes.
+ * Memoised: re-renders only when its data changes or one of its values reaches the 60 s live limit.
  */
 export const AssetCard = memo(function AssetCard({ a, timeframe, lpReady, othersOpen, onToggleOthers, dexes = TRACKED_FAMILIES, quotes = QUOTE_KINDS, includeAll = false, minFees = 0 }: CardProps) {
   const [verOpen, setVerOpen] = useState(false);
@@ -236,23 +192,20 @@ export const AssetCard = memo(function AssetCard({ a, timeframe, lpReady, others
   const venues = filterVenues(allVenues, dexes)
     .map((v) => narrowQuotes(v, quotes))
     .map((v) => ({ ...v, usdc: feeOk(v.usdc), sol: feeOk(v.sol) }));
-  const topRows = venues.flatMap((v) => [v.usdc ? { pool: v.usdc, role: 'Top USDC' } : null, v.sol ? { pool: v.sol, role: 'Top SOL' } : null]);
-  const top = topRows.filter((x): x is { pool: PoolView; role: string } => x !== null);
-  const now = useLiveExpiry([a.headlineAt, ...top.map((t) => t.pool.liveAt)]);
+  const topPools = venues.flatMap((v) => [v.usdc, v.sol].filter((p): p is PoolView => p !== null));
+  const now = useLiveExpiry([a.headlineAt, ...topPools.map((p) => p.liveAt)]);
   const tf = TIMEFRAME_LABEL_SHORT[timeframe];
   const live = isLiveAt(a.headlineAt, now);
   const change = live ? changeClass(a.priceChange) : 'flat';
-  const shown = new Set(top.map((t) => t.pool.address));
   const scores = venueScores(a, dexes, lpReady);
-  const single = dexes.length === 1 ? scores[0] ?? { family: dexes[0]!, name: dexFamilyName(dexes[0]!), ready: lpReady, universe: Number.POSITIVE_INFINITY, sol: null, usdc: null } : null;
-  // Where a headline score comes from when its pool is not one of the visible pools (single-DEX tiles only).
-  const hiddenNote = single
-    ? QUOTE_KINDS.filter((q) => quotes.includes(q))
-        .map((q) => [q, q === 'SOL' ? single.sol : single.usdc] as const)
-        .filter(([, b]) => b && !shown.has(b.address))
-        .map(([q, b]) => `Best ${tf} ${q} LP Score: ${[b!.pair ?? 'another pool', b!.info].filter(Boolean).join(' · ')}, in other pools`)
-        .join(' · ') || null
-    : null;
+  // One state per venue whose rows have nothing for the timeframe (warming, verifying, not monitored): shown in the
+  // matrix in place of its scores and in the pools block in place of its rows.
+  const states: Record<string, VenueState | undefined> = {};
+  for (const v of venues) {
+    const pools = [v.usdc, v.sol].filter((p): p is PoolView => p !== null);
+    const st = venueState(pools, timeframe, now);
+    if (st) states[v.family] = st;
+  }
   // Other pools: per selected venue; a deselected quote's pools are not counted (the quote-narrowed count is only known once loaded).
   const otherCount = venues.reduce((s, v) => s + v.otherCount, 0);
   const dexLabel = TRACKED_FAMILIES.filter((f) => dexes.includes(f)).map(dexFamilyName).join(' / ');
@@ -304,16 +257,8 @@ export const AssetCard = memo(function AssetCard({ a, timeframe, lpReady, others
         <div className="card-spark">
           <TrendBox points={a.sparkline} timeframeLabel={tf} {...(live ? { trend: change } : {})} />
         </div>
-        <div className={`card-lp ${single ? '' : 'is-venues'}`.trim()}>
-          {single ? (
-            // One DEX selected: that DEX's SOL / USDC tiles (each ranked within that DEX), for the selected quotes.
-            QUOTE_KINDS.filter((q) => quotes.includes(q)).map((q) => (
-              <LpHead key={q} best={q === 'SOL' ? single.sol : single.usdc} quote={q} venue={single.name} timeframe={timeframe} ready={single.ready} universe={single.universe} transferFee={a.transferFee} />
-            ))
-          ) : (
-            // Several DEXes: one line per selected DEX; no headline tile, since venue-relative scores are not comparable across DEXes.
-            <LpVenues venues={scores} quotes={quotes} timeframe={timeframe} transferFee={a.transferFee} primary />
-          )}
+        <div className="card-lp">
+          <LpMatrix venues={scores} quotes={quotes} timeframe={timeframe} transferFee={a.transferFee} states={states} />
         </div>
         <div className="card-meta">
           <dl className="card-details">
@@ -361,21 +306,16 @@ export const AssetCard = memo(function AssetCard({ a, timeframe, lpReady, others
       {a.meteora || (a.venues?.length ?? 0) > 0 || includeAll ? (
         <div className="card-pools" role="table" aria-label={`${a.symbol} tracked pools`}>
           <DexVolume split={a.split} tokenVolume={a.volume} timeframe={timeframe} tokenLive={live} />
-          {top.length > 0 ? (
+          {topPools.length > 0 ? (
             <>
-              <PoolHead timeframe={timeframe} />
-              {top.map((t) => (
-                <PoolRow
-                  key={t.pool.address}
-                  pool={t.pool}
-                  role={t.role}
-                  timeframe={timeframe}
-                  now={now}
-                  lpReady={lpReady}
-                  transferFee={a.transferFee}
-                  bestQuote={bestQuoteOf(scores, t.pool.address)}
-                />
-              ))}
+              <PoolHead timeframe={timeframe} pools={topPools} />
+              {venues.map((v) => {
+                const st = states[v.family];
+                const pools = [v.usdc, v.sol].filter((p): p is PoolView => p !== null);
+                if (pools.length === 0) return null;
+                if (st) return <VenueStateRow key={v.family} family={v.family} name={v.name} state={st} count={pools.length} />;
+                return pools.map((p) => <PoolRow key={p.address} pool={p} timeframe={timeframe} now={now} lpReady={lpReady} transferFee={a.transferFee} primary />);
+              })}
             </>
           ) : (
             <p className="muted card-empty">
@@ -384,18 +324,15 @@ export const AssetCard = memo(function AssetCard({ a, timeframe, lpReady, others
                 : `No eligible ${dexLabel} ${quoteLabel} pool for this asset.`}
             </p>
           )}
-          {otherCount > 0 || hiddenNote ? (
+          {otherCount > 0 ? (
             <div className="card-others">
-              {otherCount > 0 ? (
-                <button type="button" className="row-toggle" aria-expanded={othersOpen} onClick={() => onToggleOthers(a.mint, !othersOpen)}>
-                  <Icon name={othersOpen ? 'chevron-down' : 'chevron-right'} size={12} className="chevron" />
-                  {othersOpen ? `Hide other pools (${loadedOthers ?? otherCount})` : `View other pools (${otherCount})`}
-                </button>
-              ) : null}
-              {hiddenNote ? <span className="best-note">{hiddenNote}</span> : null}
+              <button type="button" className="row-toggle" aria-expanded={othersOpen} onClick={() => onToggleOthers(a.mint, !othersOpen)}>
+                <Icon name={othersOpen ? 'chevron-down' : 'chevron-right'} size={12} className="chevron" />
+                {othersOpen ? `Hide other pools (${loadedOthers ?? otherCount})` : `View other pools (${otherCount})`}
+              </button>
             </div>
           ) : null}
-          {othersOpen && otherCount > 0 ? <OtherPools a={a} timeframe={timeframe} lpReady={lpReady} onCount={setLoadedOthers} dexes={dexes} quotes={quotes} lpVenues={scores} minFees={minFees} /> : null}
+          {othersOpen && otherCount > 0 ? <OtherPools a={a} timeframe={timeframe} lpReady={lpReady} onCount={setLoadedOthers} dexes={dexes} quotes={quotes} minFees={minFees} /> : null}
         </div>
       ) : null}
     </article>

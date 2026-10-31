@@ -601,16 +601,16 @@ describe('card: venue rows, DEX tags, DEX filter', () => {
   const card = (a: AssetListItem, dexes: readonly ('meteora' | 'raydium' | 'orca')[] = TRACKED_FAMILIES, quotes: readonly ('SOL' | 'USDC')[] = QUOTE_KINDS, includeAll = false) =>
     renderToStaticMarkup(createElement(AssetCard, { a, timeframe: '1h', lpReady: true, othersOpen: false, onToggleOthers: () => undefined, dexes, quotes, includeAll }));
 
-  it('ALL: one row per venue and quote with its DEX tag, Top USDC / Top SOL roles, the DEX volume line and the other-pools count summed over venues', () => {
+  it('ALL: one row per venue and quote with its venue tag and quote, the DEX volume line and the other-pools count summed over venues', () => {
     const html = card(item());
     expect(html).toContain('class="dex-tag dex-raydium"');
-    expect(html).toContain('>RAYDIUM · CLMM<');
-    expect(html).toContain('>ORCA · WHIRLPOOL<');
-    expect(html).toContain('>METEORA · DLMM<');
-    expect((html.match(/class="pool-row "/g) ?? []).length + (html.match(/class="pool-row is-primary"/g) ?? []).length).toBe(4); // r-u, r-s, m-u, o-u
-    expect((html.match(/>Top USDC</g) ?? []).length).toBe(3);
-    expect((html.match(/>Top SOL</g) ?? []).length).toBe(1);
-    expect(html.indexOf('>RAYDIUM · CLMM<')).toBeLessThan(html.indexOf('>METEORA · DLMM<')); // venue order = live volume
+    expect(html).toContain('class="dex-tag dex-orca"');
+    expect(html).toContain('class="dex-tag dex-meteora"');
+    expect((html.match(/class="pool-row is-primary"/g) ?? []).length).toBe(4); // r-u, r-s, m-u, o-u
+    expect((html.match(/class="pool-quote">USDC</g) ?? []).length).toBe(3);
+    expect((html.match(/class="pool-quote">SOL</g) ?? []).length).toBe(1);
+    expect(html).not.toMatch(/>Top USDC<|>Top SOL<|>BEST (USDC|SOL)</); // position (the violet edge) marks a venue's top row, not chips
+    expect(html.indexOf('class="dex-tag dex-raydium"')).toBeLessThan(html.indexOf('class="dex-tag dex-meteora"')); // venue order = live volume
     expect(html).toContain('DEX volume · 1H');
     expect(html).toContain('>Raydium<');
     expect(html).toContain('>50%<');
@@ -625,24 +625,24 @@ describe('card: venue rows, DEX tags, DEX filter', () => {
 
   it('DEX × quote selection shows only matching venues and quotes, counts other pools of those venues, and keeps the DEX volume line per asset', () => {
     const orca = card(item(), ['orca']);
-    expect(orca).toContain('>ORCA · WHIRLPOOL<');
-    expect(orca).not.toContain('>RAYDIUM · CLMM<');
-    expect(orca).not.toContain('>METEORA · DLMM<');
+    expect(orca).toContain('class="dex-tag dex-orca"');
+    expect(orca).not.toContain('class="dex-tag dex-raydium"');
+    expect(orca).not.toContain('class="dex-tag dex-meteora"');
     expect(orca).toContain('View other pools (1)');
     expect(orca).toContain('DEX volume · 1H'); // attribution is per asset, not per filter
     const ray = card(item(), ['raydium']);
-    expect((ray.match(/>RAYDIUM · CLMM</g) ?? []).length).toBe(2);
+    expect((ray.match(/class="dex-tag dex-raydium"/g) ?? []).length).toBe(2);
     expect(ray).toContain('View other pools (2)');
     // Quote narrowing: Raydium + SOL leaves the single Raydium SOL row; Meteora + Orca + USDC leaves their USDC rows.
     const raySol = card(item(), ['raydium'], ['SOL']);
-    expect((raySol.match(/>RAYDIUM · CLMM</g) ?? []).length).toBe(1);
-    expect(raySol).toContain('>Top SOL<');
-    expect(raySol).not.toContain('>Top USDC<');
+    expect((raySol.match(/class="dex-tag dex-raydium"/g) ?? []).length).toBe(1);
+    expect(raySol).toContain('class="pool-quote">SOL<');
+    expect(raySol).not.toContain('class="pool-quote">USDC<');
     const mo = card(item(), ['meteora', 'orca'], ['USDC']);
-    expect(mo).toContain('>METEORA · DLMM<');
-    expect(mo).toContain('>ORCA · WHIRLPOOL<');
-    expect(mo).not.toContain('>RAYDIUM · CLMM<');
-    expect(mo).not.toContain('>Top SOL<');
+    expect(mo).toContain('class="dex-tag dex-meteora"');
+    expect(mo).toContain('class="dex-tag dex-orca"');
+    expect(mo).not.toContain('class="dex-tag dex-raydium"');
+    expect(mo).not.toContain('class="pool-quote">SOL<');
     const none = card(item({ venues: [{ family: 'raydium', name: 'Raydium', usdc: pv('r-u', 'raydium', 'USDC'), sol: null, otherCount: 0, volume: 1 }] }), ['meteora']);
     expect(none).toContain('No eligible Meteora SOL or USDC pool for this asset.');
     // "Include assets without matching pools": the card says plainly that nothing matches the current filters.
@@ -650,7 +650,7 @@ describe('card: venue rows, DEX tags, DEX filter', () => {
     expect(incl).toContain('No pool matches the current filters (Orca · SOL).');
   });
 
-  it('score block: one DEX selected shows that DEX&#39;s SOL / USDC tiles; several show one venue-relative line per selected DEX and no headline tile', () => {
+  it('score block: one venue × quote matrix for the selected DEXes and quotes, each cell with its pool&#39;s fees and TVL; no headline tile, no cross-DEX pick', () => {
     const lp = (score: number, address: string, dexName: string) => ({
       address,
       pair: 'NVDAx / USDC',
@@ -664,39 +664,43 @@ describe('card: venue rows, DEX tags, DEX filter', () => {
       { family: 'orca', name: 'Orca', ready: true, universe: 30, sol: null, usdc: lp(84, 'o-u', 'Orca') },
     ] as unknown as AssetListItem['lpVenues'];
     const a = item({ lpVenues, bestLpUsdc: lpVenues[0]!.usdc, bestLpSol: null });
-    // Several DEXes: the per-venue block is the score block; no large tile, every venue named, no cross-DEX pick.
+    // Several DEXes: three venue rows × two quote columns; every score with the pool's fees and TVL under it.
     const multi = card(a);
-    expect(multi).toContain('card-lp is-venues');
-    expect(multi).toContain('lp-venues is-primary');
+    expect(multi).toContain('class="lp-matrix cols-2"');
+    expect(multi).toContain('>1H LP Score<');
     expect(multi).not.toContain('class="lp-head"');
+    expect(multi).not.toContain('lp-venues');
     for (const name of ['METEORA', 'RAYDIUM', 'ORCA']) expect(multi).toContain(`>${name}<`);
     for (const s of ['82', '67', '91', '84']) expect(multi).toContain(`>${s}<`);
+    expect((multi.match(/class="lpm-fees"/g) ?? []).length).toBe(4);
+    expect(multi).toMatch(/class="lpm-fees"[^>]*>\$2</);
+    expect(multi).toMatch(/class="lpm-tvl"[^>]*>\$2,000</);
+    expect((multi.match(/class="lpm-cell is-none"/g) ?? []).length).toBe(2); // Meteora SOL and Orca SOL: no scoreable pool
     expect(multi).not.toMatch(/best overall|best across/i);
-    // Only the selected quotes appear in the block.
+    // Only the selected quotes appear in the matrix.
     const multiSol = card(a, TRACKED_FAMILIES, ['SOL']);
+    expect(multiSol).toContain('class="lp-matrix cols-1"');
     expect(multiSol).toContain('>67<');
     expect(multiSol).not.toContain('>91<');
     expect(multiSol).not.toContain('>82<');
-    // One DEX: that DEX's tiles, labelled with the venue, scores from its own universe; the BEST chip names the venue.
+    // One DEX: the matrix has that one row; scores from its own universe; no chip names a best pool.
     const ray = card(a, ['raydium']);
-    expect((ray.match(/class="lp-head"/g) ?? []).length).toBe(2);
-    expect(ray).toContain('1H SOL LP Score<span class="lp-head-venue">· Raydium</span>');
+    expect(ray).toContain('>RAYDIUM<');
+    expect(ray).not.toContain('>METEORA<');
     expect(ray).toContain('>91<');
     expect(ray).toContain('>67<');
-    expect(ray).not.toContain('lp-venues');
-    expect(ray).toContain('BEST USDC');
-    expect(ray).toContain('on Raydium');
-    // One DEX, one quote: a single tile.
+    expect(ray).not.toMatch(/BEST (USDC|SOL)/);
+    // One DEX, one quote: a single cell.
     const orcaUsdc = card(a, ['orca'], ['USDC']);
-    expect((orcaUsdc.match(/class="lp-head"/g) ?? []).length).toBe(1);
-    expect(orcaUsdc).toContain('· Orca</span>');
+    expect(orcaUsdc).toContain('class="lp-matrix cols-1"');
+    expect(orcaUsdc).toContain('>ORCA<');
     expect(orcaUsdc).toContain('>84<');
   });
 
   it('a response without venues (older worker) still renders the Meteora pair', () => {
     const html = card(item({ venues: [] }));
-    expect(html).toContain('>METEORA · DLMM<');
-    expect(html).not.toContain('>RAYDIUM · CLMM<');
+    expect(html).toContain('class="dex-tag dex-meteora"');
+    expect(html).not.toContain('class="dex-tag dex-raydium"');
   });
 });
 

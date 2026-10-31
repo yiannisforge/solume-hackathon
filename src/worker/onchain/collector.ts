@@ -69,6 +69,13 @@ export const COLLECTOR_LIMITS = {
   heartbeatTimeoutMs: 30_000,
   /** Gap backfill / fallbacks stop after this long per tick so heartbeats keep their cadence. */
   workDeadlineMs: 8_000,
+  /**
+   * Stale-while-revalidate: a pool's last VERIFIED short-window values keep being served for this long while the
+   * replacement window is still being observed (restart gap, reconnect, resubscribe) or audited (overdue, repair,
+   * lookup or pricing pending). Longer than the slowest audit tier plus its overdue margin (2 × 300 s + 30 s), so a
+   * routine audit never blanks a row; a pool that leaves observation drops its retained values at once.
+   */
+  retainVerifiedMs: 11 * 60_000,
   /** Default audit interval for a tracked pool (the registry sets shorter ones for busy / looked-at pools). */
   auditIntervalMs: 180_000,
   /** A failed or incomplete audit is retried after this long (rate limits are honoured by the RPC client). */
@@ -189,7 +196,7 @@ interface PendingTrade {
 export type WindowStatus = 'complete' | 'warming' | 'unverified';
 
 export interface OnchainWindowView {
-  /** Last sign of life of the observing connection (≤ 30 s while healthy). */
+  /** Last sign of life of the observing connection (≤ 30 s while healthy), or the retained values' verification time. */
   at: number;
   volume: Partial<Record<Timeframe, number | null>>;
   fees: Partial<Record<Timeframe, FeeValue | null>>;
@@ -198,6 +205,23 @@ export interface OnchainWindowView {
   observed?: Partial<Record<Timeframe, number>>;
   /** fees are already LP-attributable (Orca: the Traded event's exact lp_fee); otherwise the pool's LP share still applies. */
   lpAttributed?: boolean;
+  /**
+   * Timeframes whose values are the LAST VERIFIED window (stale-while-revalidate) rather than the current one, with
+   * why the current one is not ready: 'being verified' (audit overdue / repair / lookup / pricing pending),
+   * 'window being observed' (a hole is still being backfilled) or 'reconnecting' (stream down). Status is 'complete'.
+   */
+  retained?: Partial<Record<Timeframe, string>>;
+}
+
+/** A verified window value kept for stale-while-revalidate. */
+export interface VerifiedWindow {
+  /** When it was verified (served for retainVerifiedMs from here). */
+  at: number;
+  /** Window end (ms) the value covered. */
+  end: number;
+  volumeUsd: number;
+  feesUsd: number;
+  feesEstimated: boolean;
 }
 
 interface PersistedState {
@@ -210,6 +234,8 @@ interface PersistedState {
   /** Gaps still being backfilled, and truncated-log lookups still to do. */
   gaps?: [string, number, number][];
   fallbacks?: [string, string, number][];
+  /** Last verified short windows per pool (stale-while-revalidate across a restart). */
+  verified?: Record<string, Partial<Record<'5m' | '1h' | '6h', VerifiedWindow>>>;
 }
 
 let reqIds = 1_000_000;
@@ -376,6 +402,12 @@ export class OnchainCollector {
         for (const p of state.pending ?? []) if (now - p.t < COLLECTOR_LIMITS.pricingWaitMs) this.pending.push(p);
         for (const [pool, from, to] of state.gaps ?? []) this.gaps.push({ pool, from, to, attempts: 0, todo: null });
         for (const [pool, signature, t] of state.fallbacks ?? []) this.fallbacks.push({ pool, signature, t, attempts: 0 });
+        // Last verified windows: served through the restart's backfill, within the retention limit.
+        for (const [pool, byTf] of Object.entries(state.verified ?? {})) {
+          const kept: Partial<Record<'5m' | '1h' | '6h', VerifiedWindow>> = {};
+          for (const [tf, v] of Object.entries(byTf) as ['5m' | '1h' | '6h', VerifiedWindow][]) if (now - v.at <= COLLECTOR_LIMITS.retainVerifiedMs) kept[tf] = v;
+          if (Object.keys(kept).length > 0) this.lastVerified.set(pool, kept);
+        }
         // Pools that were being observed when the state was saved: the downtime is a gap to backfill.
         this.resumeAfterRestart = new Map(
           Object.entries(state.pools)
@@ -391,6 +423,8 @@ export class OnchainCollector {
   }
 
   private resumeAfterRestart = new Map<string, number>();
+  /** Stale-while-revalidate: the last verified window values per pool and timeframe (see COLLECTOR_LIMITS.retainVerifiedMs). */
+  private readonly lastVerified = new Map<string, Partial<Record<'5m' | '1h' | '6h', VerifiedWindow>>>();
 
   /**
    * Set the pools to observe (adds/removes subscriptions). `backfillMs`: pools
@@ -415,6 +449,7 @@ export class OnchainCollector {
       this.unsubscribe(entry);
       this.volumes.closeCoverage(addr, now);
       this.pools.delete(addr);
+      this.lastVerified.delete(addr); // left observation: nothing retained
     }
     // Enough sockets up front, so pools (in priority order, busiest first) spread over all of them.
     const target = Math.ceil(list.length / COLLECTOR_LIMITS.subsPerSocket);
@@ -1477,6 +1512,7 @@ export class OnchainCollector {
         pending: [...this.pending],
         gaps: this.gaps.map((g) => [g.pool, g.from, g.to]),
         fallbacks: this.fallbacks.map((x) => [x.pool, x.signature, x.t]),
+        verified: Object.fromEntries([...this.lastVerified].filter(([addr]) => this.pools.has(addr))),
       };
       for (const [m, rec] of records) {
         await this.deps.storage.put(`oc:m:${m}`, rec);
@@ -1532,25 +1568,47 @@ export class OnchainCollector {
   windows(address: string, now = this.deps.now()): OnchainWindowView | null {
     const entry = this.pools.get(address);
     if (!entry) return null;
-    const at = this.healthyAt(entry, now);
-    if (at === null || now - at > LIVE_MAX_AGE_MS) return null;
-    const unverified = this.verification(address, now);
-    const view: OnchainWindowView = { at, volume: {}, fees: {}, status: {}, observed: {}, lpAttributed: entry.kind === 'orca' };
+    const healthy = this.healthyAt(entry, now);
+    const live = healthy !== null && now - healthy <= LIVE_MAX_AGE_MS;
+    const retained = this.lastVerified.get(address);
+    const fresh = (v: VerifiedWindow | undefined): v is VerifiedWindow => v !== undefined && now - v.at <= COLLECTOR_LIMITS.retainVerifiedMs;
+    if (!live && !Object.values(retained ?? {}).some(fresh)) return null;
+    const unverified = live ? this.verification(address, now) : 'reconnecting';
+    const view: OnchainWindowView = { at: healthy ?? 0, volume: {}, fees: {}, status: {}, observed: {}, lpAttributed: entry.kind === 'orca' };
     const end = windowEnd(now);
+    const empty: WindowValue = { volumeUsd: 0, feesUsd: 0, feesEstimated: false, trades: 0, complete: false };
     for (const [tf, ms] of Object.entries(WINDOWS) as [Exclude<Timeframe, '24h'>, number][]) {
-      const w: WindowValue = this.volumes.window(address, ms, end);
-      if (w.complete && unverified === null) {
+      const w: WindowValue = live ? this.volumes.window(address, ms, end) : empty;
+      if (live && w.complete && unverified === null) {
         view.volume[tf] = w.volumeUsd;
         view.fees[tf] = { usd: w.feesUsd, estimated: w.feesEstimated };
         view.status[tf] = 'complete';
-      } else {
-        view.volume[tf] = null;
-        view.fees[tf] = null;
-        view.status[tf] = w.complete ? 'unverified' : 'warming';
-        if (!w.complete) view.observed![tf] = this.volumes.coveredMs(address, end - ms, end);
+        // Verified now: this is what the pool keeps showing while the next window is observed / audited.
+        this.lastVerified.set(address, { ...(this.lastVerified.get(address) ?? {}), [tf]: { at: now, end, volumeUsd: w.volumeUsd, feesUsd: w.feesUsd, feesEstimated: w.feesEstimated } });
+        continue;
       }
+      const kept = retained?.[tf];
+      if (fresh(kept)) {
+        // Stale-while-revalidate: the last verified value stays, replaced atomically once the new window verifies.
+        view.volume[tf] = kept.volumeUsd;
+        view.fees[tf] = { usd: kept.feesUsd, estimated: kept.feesEstimated };
+        view.status[tf] = 'complete';
+        (view.retained ??= {})[tf] = !live ? 'reconnecting' : w.complete ? 'being verified' : 'window being observed';
+        if (view.at === 0 || kept.at > view.at) view.at = Math.max(view.at, kept.at);
+        continue;
+      }
+      view.volume[tf] = null;
+      view.fees[tf] = null;
+      view.status[tf] = w.complete ? 'unverified' : 'warming';
+      if (!w.complete && live) view.observed![tf] = this.volumes.coveredMs(address, end - ms, end);
     }
+    if (!live && !view.retained) return null;
     return view;
+  }
+
+  /** Test / diagnostics: the retained (last verified) windows of a pool. */
+  retainedWindows(address: string): Partial<Record<'5m' | '1h' | '6h', VerifiedWindow>> | undefined {
+    return this.lastVerified.get(address);
   }
 
   /** Our own 24 h figure (for validation against the DEX's native 24 h; not displayed). */

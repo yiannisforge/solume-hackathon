@@ -1,6 +1,6 @@
 /** Validation for public API inputs. Everything user-supplied passes through here. */
 import { z } from 'zod';
-import { ASSET_TYPES, CANDIDATE_STATUSES, SORT_FIELDS, TIMEFRAMES } from '../../shared/domain';
+import { ASSET_TYPES, CANDIDATE_STATUSES, TIMEFRAMES, isValidSort } from '../../shared/domain';
 
 const csv = <T extends z.ZodType<unknown, string>>(item: T, max: number) =>
   z
@@ -18,7 +18,13 @@ export const timeframeQuery = z.enum(TIMEFRAMES).optional().default('1h');
 
 export const assetListQuery = z.object({
   timeframe: timeframeQuery,
-  sort: z.enum(SORT_FIELDS).optional().default('volume'),
+  /** An asset sort (SORT_FIELDS) or a venue sort `kind:quote:family` (see shared/domain.ts). */
+  sort: z
+    .string()
+    .max(40)
+    .refine((v) => isValidSort(v), 'invalid sort')
+    .optional()
+    .default('volume'),
   direction: z.enum(['asc', 'desc']).optional().default('desc'),
   type: csv(z.enum(ASSET_TYPES), ASSET_TYPES.length),
   issuer: csv(slug, 20),

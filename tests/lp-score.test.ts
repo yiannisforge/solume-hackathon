@@ -605,15 +605,16 @@ describe('LP score UI', () => {
       links: [],
     } as unknown as PoolView;
     const line = renderToStaticMarkup(
-      createElement('div', null, createElement(PoolHead, { timeframe: '1h' }), createElement(PoolRow, { pool, timeframe: '1h', now: Date.now(), role: 'Top USDC', bestQuote: 'USDC' })),
+      createElement('div', null, createElement(PoolHead, { timeframe: '1h' }), createElement(PoolRow, { pool, timeframe: '1h', now: Date.now(), primary: true })),
     );
-    expect(line).not.toContain('>Top USDC<'); // the BEST chip implies the role: the two never stack
-    expect(line).toContain('>BEST USDC<');
+    // A venue's top row is marked by position (the violet edge), not by TOP / BEST chips.
+    expect(line).toContain('class="pool-row is-primary"');
+    expect(line).not.toMatch(/>Top USDC<|>BEST USDC</);
     expect(line).toMatch(/class="lp-score lp-t1 ">91</);
     // LP yield and Vol/TVL follow the selected timeframe: 1H fees $68 / $10k, 1H volume $20k / $10k.
     expect(line).toContain('>0.68%<');
     expect(line).toContain('>2.0x<');
-    for (const h of ['LP Score', 'LP Yield', 'Vol/TVL']) expect(line).toContain(`>${h}<`);
+    for (const h of ['Pool', 'Volume', 'Fees', 'TVL', 'LP Score', 'Yield', 'Vol/TVL']) expect(line).toContain(`>${h}<`);
     const cell = renderToStaticMarkup(
       createElement(BestLpCell, { best: { address: 'x', family: 'meteora', dexName: 'Meteora', pair: 'TTWO/USDC', info: null, lp: score({ score: 92 }) }, timeframe: '1h', ready: true }),
     );

@@ -120,6 +120,8 @@ export interface LivePool {
   windowObserved?: Partial<Record<Timeframe, number>>;
   /** On-chain window fees are already LP-attributable (Orca: exact lp_fee per swap); no LP share to apply. */
   windowLpAttributed?: boolean;
+  /** Timeframes served from the last VERIFIED window while the current one is observed / audited (stale-while-revalidate), with why. */
+  windowRetained?: Partial<Record<Timeframe, string>>;
 }
 
 export interface LiveToken {
@@ -166,6 +168,10 @@ export interface LiveResponse {
    * of liquidity: the same ratio the pool rows display. A valid 0x is a value; no such pool = absent.
    */
   volTvlByQuote: Record<string, Partial<Record<QuoteKind, number>>>;
+  /** Per asset, DEX family and quote: highest live selected-timeframe pool volume, highest per-pool Vol/TVL (≥ $100 TVL) and highest LP-attributable fees (scoreable pools). Venue sorts read these; never compared across DEXes. */
+  poolVolumeByVenue?: Record<string, Record<string, Partial<Record<QuoteKind, number>>>>;
+  volTvlByVenue?: Record<string, Record<string, Partial<Record<QuoteKind, number>>>>;
+  lpFeesByVenue?: Record<string, Record<string, Partial<Record<QuoteKind, number>>>>;
   /** The universe is live enough to rank request.tf (otherwise lp / bestLp are empty: scores warming up). */
   lpReady: boolean;
   /** Underlying reference views per mint for request.underlying (absent when the live service has no provider). */
@@ -733,6 +739,9 @@ export class LiveMarketCore {
       liquidity: universe.liquidity,
       poolVolume: universe.poolVolume,
       volTvlByQuote: universe.volTvlByQuote,
+      poolVolumeByVenue: universe.poolVolumeByVenue,
+      volTvlByVenue: universe.volTvlByVenue,
+      lpFeesByVenue: universe.lpFeesByVenue,
       lpReady: universe.ready,
     };
   }
@@ -751,6 +760,7 @@ export class LiveMarketCore {
     const fees: Partial<Record<Timeframe, FeeValue>> = Object.fromEntries(Object.entries(s.fees ?? {}).filter(([tf]) => !(tf in w.status)));
     const windowStatus: Partial<Record<Timeframe, WindowStatus>> = {};
     const windowObserved: Partial<Record<Timeframe, number>> = {};
+    const windowRetained: Partial<Record<Timeframe, string>> = {};
     // On-chain windows are rolling: [end − window, end) with end on a 10-second bucket boundary a few seconds behind now.
     const end = windowEnd(now);
     const windows: Partial<Record<Timeframe, WindowBounds>> = { ...(s.windows ?? {}) };
@@ -760,12 +770,13 @@ export class LiveMarketCore {
       if (!st) continue;
       windowStatus[tf] = st;
       if (st === 'warming' && w.observed?.[tf] !== undefined) windowObserved[tf] = w.observed[tf]!;
+      if (w.retained?.[tf]) windowRetained[tf] = w.retained[tf]!;
       volume[tf] = st === 'complete' ? (w.volume[tf] ?? null) : null;
       const fee = w.fees[tf];
       if (st === 'complete' && fee) fees[tf] = fee;
       if (st === 'complete') windows[tf] = { start: Math.floor((end - WINDOW_MS[tf]) / 1000), end: Math.floor(end / 1000), buckets: WINDOW_MS[tf] / BUCKET_MS, partial: true };
     }
-    return { ...s, volume, fees, windowStatus, windowObserved, windowLpAttributed: w.lpAttributed === true, windows: Object.keys(windows).length > 0 ? windows : s.windows };
+    return { ...s, volume, fees, windowStatus, windowObserved, windowRetained, windowLpAttributed: w.lpAttributed === true, windows: Object.keys(windows).length > 0 ? windows : s.windows };
   }
 
   private lpCache = new Map<Timeframe, LpUniverse>();
@@ -819,23 +830,40 @@ export class LiveMarketCore {
     // …and the highest per-pool Vol/TVL per asset and quote (the SOL / USDC Vol/TVL sort keys): each pool's own
     // volume / current TVL with ≥ $100 of liquidity, exactly as its row shows it; maxima, never sums.
     const volTvlByQuote: Record<string, Partial<Record<QuoteKind, number>>> = {};
+    // The same maxima per DEX family (venue sorts): Meteora's slice equals the two maps above.
+    const poolVolumeByVenue: Record<string, Record<string, Partial<Record<QuoteKind, number>>>> = {};
+    const volTvlByVenue: Record<string, Record<string, Partial<Record<QuoteKind, number>>>> = {};
+    const bump = (map: Record<string, Record<string, Partial<Record<QuoteKind, number>>>>, mint: string, family: string, quote: QuoteKind, value: number) => {
+      const r = ((map[mint] ??= {})[family] ??= {});
+      if (r[quote] === undefined || value > r[quote]) r[quote] = value;
+    };
     for (const p of this.pools.values()) {
       if (p.missing || now - p.at > LIVE_MAX_AGE_MS) continue;
-      if (dexFamily(p.dexId) !== LP_UNIVERSE_FAMILY) continue;
+      const family = dexFamily(p.dexId);
+      if (!(LP_VENUES as readonly string[]).includes(family)) continue;
       if ((p.liquidityUsd ?? 0) < 100 && !((p.volume['24h'] ?? 0) > 0) && !((p.volume[tf] ?? 0) > 0)) continue;
       const quoteMint = QUOTES.has(p.baseMint) ? p.baseMint : p.quoteMint;
       const quote: QuoteKind | null = quoteMint === USDC_MINT ? 'USDC' : quoteMint === WSOL_MINT ? 'SOL' : null;
       const volume = this.withWindows(p, now).volume[tf];
       if (quote === null || volume === null) continue;
       const mint = QUOTES.has(p.baseMint) ? p.quoteMint : p.baseMint;
-      const cur = (poolVolume[mint] ??= {});
-      if (cur[quote] === undefined || volume > cur[quote]) cur[quote] = volume;
+      bump(poolVolumeByVenue, mint, family, quote, volume);
+      if (family === LP_UNIVERSE_FAMILY) {
+        const cur = (poolVolume[mint] ??= {});
+        if (cur[quote] === undefined || volume > cur[quote]) cur[quote] = volume;
+      }
       if (p.liquidityUsd !== null && p.liquidityUsd >= MIN_SCORE_LIQUIDITY_USD) {
         const ratio = volume / p.liquidityUsd;
-        const r = (volTvlByQuote[mint] ??= {});
-        if (r[quote] === undefined || ratio > r[quote]) r[quote] = ratio;
+        bump(volTvlByVenue, mint, family, quote, ratio);
+        if (family === LP_UNIVERSE_FAMILY) {
+          const r = (volTvlByQuote[mint] ??= {});
+          if (r[quote] === undefined || ratio > r[quote]) r[quote] = ratio;
+        }
       }
     }
+    // Highest LP-attributable fees per asset, DEX and quote among scoreable pools (the LP-fees venue sort).
+    const lpFeesByVenue: Record<string, Record<string, Partial<Record<QuoteKind, number>>>> = {};
+    for (const [family, list] of inputsByFamily) for (const p of list) if (isScoreable(p) && p.quote) bump(lpFeesByVenue, p.assetMint, family, p.quote, p.lpFees!.usd);
     // One percentile universe per DEX family: Meteora exactly as before; Raydium and Orca each among their own pools.
     const scores = new Map<string, LpScore>();
     const allInputs: LpInput[] = [];
@@ -850,7 +878,7 @@ export class LiveMarketCore {
     const best = Object.fromEntries(bestByAssetQuote(inputs, scores));
     const bestByVenue = Object.fromEntries(bestByAssetVenueQuote(allInputs, scores));
     const turnover = Object.fromEntries(maxTurnoverByAsset(inputs));
-    const entry: LpUniverse = { at: now, ready, readyByVenue, universeByVenue, feesByPool, coverage, scores, best, bestByVenue, turnover, liquidity, poolVolume, volTvlByQuote };
+    const entry: LpUniverse = { at: now, ready, readyByVenue, universeByVenue, feesByPool, coverage, scores, best, bestByVenue, turnover, liquidity, poolVolume, volTvlByQuote, poolVolumeByVenue, volTvlByVenue, lpFeesByVenue };
     this.lpCache.set(tf, entry);
     return entry;
   }
@@ -915,6 +943,9 @@ interface LpUniverse {
   liquidity: Record<string, number>;
   poolVolume: Record<string, Partial<Record<QuoteKind, number>>>;
   volTvlByQuote: Record<string, Partial<Record<QuoteKind, number>>>;
+  poolVolumeByVenue: Record<string, Record<string, Partial<Record<QuoteKind, number>>>>;
+  volTvlByVenue: Record<string, Record<string, Partial<Record<QuoteKind, number>>>>;
+  lpFeesByVenue: Record<string, Record<string, Partial<Record<QuoteKind, number>>>>;
 }
 
 function withTimeout<T>(p: Promise<T>, ms: number): Promise<T | undefined> {

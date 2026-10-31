@@ -1,30 +1,28 @@
 import { useCallback, useEffect, useMemo, useState } from 'react';
 import type { FiltersResponse } from '../../shared/api-types';
-import { ASSET_TYPE_LABELS, DEFAULT_TIMEFRAME, LP_SORT_ALIASES, SORT_FIELDS, TIMEFRAMES, type AssetSortField, type SortDirection, type Timeframe } from '../../shared/domain';
+import { DEFAULT_TIMEFRAME, TIMEFRAMES, isValidSort, type SortDirection, type Timeframe } from '../../shared/domain';
 import { dexFamilyName } from '../../shared/eligibility';
 import { TRACKED_FAMILIES, dexParam, parseDexParam, parseQuoteParam, quoteParam, selectionLabel, type QuoteKind, type TrackedFamily } from '../../shared/venues';
 import { TOKEN_VOLUME_TEXT } from '../components/DexVolume';
 import { AssetBatch } from '../components/AssetBatch';
 import { EmptyState, ErrorBanner } from '../components/common';
 import { MultiSeg, type SegOption } from '../components/FilterSeg';
+import { FiltersPanel, activeFilterCount, parseMinFees, type FilterValues } from '../components/FiltersPanel';
 import { Icon } from '../components/Icon';
 import { LoadMore } from '../components/LoadMore';
 import { MarketStrip } from '../components/MarketStrip';
+import { Popover } from '../components/Popover';
+import { SortMenu, resolveSort, sortOptions } from '../components/SortMenu';
 import { TIMEFRAME_SHORT, TimeframeSelect } from '../components/TimeframeSelect';
 import { useApi } from '../hooks/useApi';
 import { useQueryState } from '../hooks/useRouter';
 import { formatUsdCompact } from '../lib/format';
 import { BATCH, excludedBefore, hasMore, lastBatch, loadedCount, type BatchSummary, type Summaries } from '../lib/paging';
 
+export { MIN_FEES_STEPS, parseMinFees } from '../components/FiltersPanel';
+
 function pick<T extends string>(value: string | null, allowed: readonly T[], fallback: T): T {
   return value && (allowed as readonly string[]).includes(value) ? (value as T) : fallback;
-}
-
-/** Minimum LP fees steps (USD); 0 = any. The URL value is one of these, anything else reads as any. */
-export const MIN_FEES_STEPS = [1, 5, 10, 25, 50, 100] as const;
-export function parseMinFees(value: string | null): number {
-  const n = Number(value);
-  return (MIN_FEES_STEPS as readonly number[]).includes(n) ? n : 0;
 }
 
 /** Self-hosted venue marks on the DEX buttons (the same assets the pool rows use). */
@@ -40,10 +38,16 @@ const QUOTE_OPTIONS: SegOption<QuoteKind>[] = [
   { value: 'USDC', label: 'USDC', title: 'Pools quoted in canonical USDC', icon: <img className="seg-mark" src="/icons/quote-usdc.svg" alt="" width={12} height={12} decoding="async" /> },
 ];
 
+/** The sort to send: the saved one when it is offered for the selection, else token volume (a clean fallback, nothing silently cross-DEX). */
+export function effectiveSort(sort: string, timeframe: Timeframe, dexes: readonly TrackedFamily[], quotes: readonly QuoteKind[]): string {
+  if (!isValidSort(sort)) return 'volume';
+  return resolveSort(sort, sortOptions(timeframe, dexes, quotes)) ? sort : 'volume';
+}
+
 export function MarketsPage() {
   const [qs, setQs] = useQueryState();
   const timeframe = pick<Timeframe>(qs.get('tf'), TIMEFRAMES, DEFAULT_TIMEFRAME);
-  const sort = pick<AssetSortField>(qs.get('sort'), SORT_FIELDS, 'volume');
+  const savedSort = isValidSort(qs.get('sort')) ? qs.get('sort')! : 'volume';
   const direction: SortDirection = qs.get('dir') === 'asc' ? 'asc' : 'desc';
   const type = qs.get('type') ?? '';
   const issuer = qs.get('issuer') ?? '';
@@ -51,19 +55,22 @@ export function MarketsPage() {
   const fee = pick(qs.get('fee'), ['all', 'none', 'bearing'] as const, 'all');
   // The scanner selection: which tracked DEXes and pool quotes the universe is built from (multi-select, URL-backed;
   // legacy `dex=all`, `quote=all`, `quote=both` read as everything). Never changes an LP Score: scores stay relative to their own DEX.
-  const dexes = useMemo(() => parseDexParam(qs.get('dex')), [qs]);
-  const quotes = useMemo(() => parseQuoteParam(qs.get('quote')), [qs]);
+  const dexRaw = qs.get('dex');
+  const quoteRaw = qs.get('quote');
+  const dexes = useMemo(() => parseDexParam(dexRaw), [dexRaw]);
+  const quotes = useMemo(() => parseQuoteParam(quoteRaw), [quoteRaw]);
   const dexQ = dexParam(dexes) ?? '';
   const quoteQ = quoteParam(quotes) ?? '';
   const newOnly = qs.get('new') === '1';
   const includeAll = qs.get('all') === '1';
-  // Minimum LP-attributable fees for the selected timeframe (URL `minFees=25`; absent = any). Server-side: an asset
-  // needs a matching pool whose live fees reach the floor, and rows below it are not shown as matches.
   const minFees = parseMinFees(qs.get('minFees'));
+  // A venue sort whose DEX or quote is no longer selected falls back to token volume (the URL keeps the saved sort,
+  // so re-selecting the DEX brings it back).
+  const sort = effectiveSort(savedSort, timeframe, dexes, quotes);
   const [search, setSearch] = useState(qs.get('q') ?? '');
   const [debounced, setDebounced] = useState(search);
-  // Narrow screens fold the secondary filter row behind a "Filters" button; wide screens always show it (CSS).
-  const [filtersOpen, setFiltersOpen] = useState(false);
+  const [selOpen, setSelOpen] = useState(false);
+  const [searchOpen, setSearchOpen] = useState(Boolean(qs.get('q')));
   // Discrete filter changes get a history entry (Back undoes them); search typing and card opening replace it.
   const setFilter = useCallback((patch: Record<string, string | null>) => setQs(patch, { push: true }), [setQs]);
 
@@ -120,101 +127,84 @@ export function MarketsPage() {
   const shownTf: Timeframe = first?.stats?.timeframe ?? timeframe;
   const refreshing = Object.values(summaries).some((s) => s?.refreshing);
 
-  // Sort: a field (its natural direction first) and an explicit direction toggle.
-  const onSortField = (field: AssetSortField) => setFilter({ sort: field === 'volume' ? null : field, dir: field === 'symbol' || field === 'name' ? 'asc' : null });
-  const toggleDirection = () => setFilter({ dir: direction === 'desc' ? 'asc' : 'desc' });
+  const onSort = useCallback((field: string, dir: SortDirection) => setFilter({ sort: field === 'volume' ? null : field, dir: dir === 'desc' ? null : 'asc' }), [setFilter]);
   const openMint = qs.get('open');
   // Stable, so memoised cards do not re-render when the page does.
   const onToggleOthers = useCallback((mint: string, open: boolean) => setQs({ open: open ? mint : null }), [setQs]);
   const narrowed = selectionLabel(dexes, quotes);
-  const activeFilters = [type, issuer, status, fee !== 'all', minFees > 0, newOnly, includeAll].filter(Boolean).length;
+  const filterValues: FilterValues = { type, issuer, status, fee, minFees, newOnly, includeAll };
+  const activeFilters = activeFilterCount(filterValues);
   const filtered = activeFilters > 0 || narrowed !== null || Boolean(debounced);
-  const tf = TIMEFRAME_SHORT[timeframe];
-  const clearFilters = () =>
+  const onFilterChange = (patch: Partial<FilterValues>) =>
     setFilter({
-      type: null,
-      issuer: null,
-      status: null,
-      fee: null,
-      quote: null,
-      minFees: null,
-      new: null,
-      all: null,
-      dex: null,
-      q: null,
+      ...(patch.type !== undefined ? { type: patch.type || null } : {}),
+      ...(patch.issuer !== undefined ? { issuer: patch.issuer || null } : {}),
+      ...(patch.status !== undefined ? { status: patch.status || null } : {}),
+      ...(patch.fee !== undefined ? { fee: patch.fee === 'all' ? null : patch.fee } : {}),
+      ...(patch.minFees !== undefined ? { minFees: patch.minFees > 0 ? String(patch.minFees) : null } : {}),
+      ...(patch.newOnly !== undefined ? { new: patch.newOnly ? '1' : null } : {}),
+      ...(patch.includeAll !== undefined ? { all: patch.includeAll ? '1' : null } : {}),
     });
+  const clearSecondary = () => setFilter({ type: null, issuer: null, status: null, fee: null, minFees: null, new: null, all: null });
+  const clearAll = () => setFilter({ type: null, issuer: null, status: null, fee: null, quote: null, minFees: null, new: null, all: null, dex: null, q: null, sort: null, dir: null });
+  const selectionSummary = `${TRACKED_FAMILIES.filter((f) => dexes.includes(f))
+    .map((f) => dexFamilyName(f))
+    .join(' + ')} · ${quotes.join(' + ')}`;
 
   return (
     <div className="page markets">
-      <div className="toolbar">
+      <div className="toolbar scanner-bar">
         <div className="toolbar-row toolbar-primary">
-          <div className="filter-group" role="group" aria-label="Timeframe">
+          <div className="filter-group filter-tf" role="group" aria-label="Timeframe">
             <span className="ctl-label" aria-hidden="true">
               Timeframe
             </span>
             <TimeframeSelect value={timeframe} onChange={(v) => setFilter({ tf: v === DEFAULT_TIMEFRAME ? null : v })} />
           </div>
-          <MultiSeg label="DEX" options={DEX_OPTIONS} selected={dexes} onChange={(next) => setFilter({ dex: dexParam(next) })} className="filter-dex" />
-          <MultiSeg label="Pool quote" options={QUOTE_OPTIONS} selected={quotes} onChange={(next) => setFilter({ quote: quoteParam(next) })} className="filter-quote" />
-          <label className={`search ${debounced ? 'is-set' : ''}`}>
-            <Icon name="search" size={14} />
+          {/* Wide screens: the two multi-selects inline. Phones: one chip summarising them, opening a sheet (CSS switches). */}
+          <MultiSeg label="DEX" options={DEX_OPTIONS} selected={dexes} onChange={(next) => setFilter({ dex: dexParam(next) })} className="filter-dex inline-only" />
+          <MultiSeg label="Pool quote" options={QUOTE_OPTIONS} selected={quotes} onChange={(next) => setFilter({ quote: quoteParam(next) })} className="filter-quote inline-only" />
+          <Popover
+            open={selOpen}
+            onOpenChange={setSelOpen}
+            label="DEX and pool quote"
+            className="selection-menu phone-only"
+            trigger={(attrs) => (
+              <button type="button" className={`selection-chip ${narrowed ? 'is-set' : ''}`.trim()} {...attrs}>
+                <span className="ctl-label" aria-hidden="true">
+                  DEX · Quote
+                </span>
+                <span className="selection-text">{narrowed ?? 'All DEXes · SOL + USDC'}</span>
+                <Icon name="chevron-down" size={12} />
+              </button>
+            )}
+          >
+            <div className="fp">
+              <div className="fp-head">
+                <span className="fp-title">DEX and pool quote</span>
+                <span className="fp-count">{selectionSummary}</span>
+                <button type="button" className="fp-close" aria-label="Close" onClick={() => setSelOpen(false)}>
+                  <Icon name="x" size={14} />
+                </button>
+              </div>
+              <MultiSeg label="DEX" options={DEX_OPTIONS} selected={dexes} onChange={(next) => setFilter({ dex: dexParam(next) })} className="filter-dex" />
+              <MultiSeg label="Pool quote" options={QUOTE_OPTIONS} selected={quotes} onChange={(next) => setFilter({ quote: quoteParam(next) })} className="filter-quote" />
+              <p className="fp-help">Three lit DEX buttons mean every DEX; a lit quote means its pools are shown. At least one of each stays selected.</p>
+              <div className="fp-foot">
+                <button type="button" className="link-button fp-done" onClick={() => setSelOpen(false)}>
+                  Done
+                </button>
+              </div>
+            </div>
+          </Popover>
+          <label className={`search ${debounced ? 'is-set' : ''} ${searchOpen ? 'is-open' : ''}`.trim()}>
+            <button type="button" className="search-toggle" aria-label={searchOpen ? 'Hide search' : 'Search assets'} onClick={() => setSearchOpen((v) => !v)}>
+              <Icon name="search" size={14} />
+            </button>
             <input type="search" placeholder="Search symbol, name or mint" value={search} onChange={(e) => setSearch(e.target.value)} aria-label="Search assets" maxLength={64} />
           </label>
-          <span className="sort-ctl">
-            <span className="ctl-label" aria-hidden="true">
-              Sort
-            </span>
-            <select className={sort !== 'volume' ? 'is-set' : undefined} value={sort} onChange={(e) => onSortField(e.target.value as AssetSortField)} aria-label="Sort by">
-              <optgroup label="General">
-                <option value="volume">{tf} token volume</option>
-                <option value="change">{tf} change</option>
-                <option value="price">Price</option>
-                <option value="liquidity">Liquidity</option>
-                <option value="symbol">Symbol</option>
-                <option value="first_seen">Newest</option>
-              </optgroup>
-              <optgroup label="Meteora LP Score (Meteora pools only)">
-                <option value="lp_sol">{tf} SOL LP score · Meteora</option>
-                <option value="lp_usdc">{tf} USDC LP score · Meteora</option>
-              </optgroup>
-              <optgroup label="Raydium LP Score (Raydium pools only)">
-                <option value="lp_sol_raydium">{tf} SOL LP score · Raydium</option>
-                <option value="lp_usdc_raydium">{tf} USDC LP score · Raydium</option>
-              </optgroup>
-              <optgroup label="Orca LP Score (Orca pools only)">
-                <option value="lp_sol_orca">{tf} SOL LP score · Orca</option>
-                <option value="lp_usdc_orca">{tf} USDC LP score · Orca</option>
-              </optgroup>
-              <optgroup label="Meteora pool ratios">
-                <option value="vol_tvl">{tf} Vol/TVL</option>
-                <option value="sol_vol_tvl">{tf} SOL Vol/TVL</option>
-                <option value="usdc_vol_tvl">{tf} USDC Vol/TVL</option>
-                <option value="sol_pool_volume">{tf} SOL pool volume</option>
-                <option value="usdc_pool_volume">{tf} USDC pool volume</option>
-              </optgroup>
-              {LP_SORT_ALIASES.has(sort) ? <option value={sort}>{tf} LP score · Meteora (best of SOL / USDC)</option> : null}
-            </select>
-            <button
-              type="button"
-              className="dir-btn"
-              onClick={toggleDirection}
-              aria-label={direction === 'desc' ? 'Descending (click for ascending)' : 'Ascending (click for descending)'}
-              title={direction === 'desc' ? 'Descending' : 'Ascending'}
-            >
-              <Icon name={direction === 'desc' ? 'arrow-down' : 'arrow-up'} size={14} />
-            </button>
-          </span>
-          <button
-            type="button"
-            className={`filters-toggle ${activeFilters > 0 ? 'is-set' : ''}`}
-            aria-expanded={filtersOpen}
-            aria-controls="market-filters"
-            onClick={() => setFiltersOpen((v) => !v)}
-          >
-            <Icon name="filter" size={14} />
-            Filters
-            {activeFilters > 0 ? <span className="count">{activeFilters}</span> : null}
-          </button>
+          <SortMenu timeframe={timeframe} dexes={dexes} quotes={quotes} sort={sort} direction={direction} onChange={onSort} />
+          <FiltersPanel timeframe={timeframe} values={filterValues} options={filters.data ?? undefined} resultCount={total} onChange={onFilterChange} onClear={clearSecondary} />
           <div className="market-stats">
             {refreshing ? <span className="spinner" aria-label="Updating" title="Updating in the background; current values stay visible" /> : null}
             {first?.status === 'ok' && first.stats ? (
@@ -231,10 +221,11 @@ export function MarketsPage() {
                   <span className="stat-label">
                     {first.total === 1 ? 'asset' : 'assets'}
                     {narrowed ? <span className="stat-sel"> · {narrowed}</span> : null}
+                    {minFees > 0 ? <span className="stat-sel"> · ≥ ${minFees} fees</span> : null}
                   </span>
                 </span>
                 <span
-                  className="stat"
+                  className="stat stat-vol"
                   title={`Sum of live (≤ 60 s) token-level volume for the selected timeframe over ${first.stats.liveCount} assets with live data. ${TOKEN_VOLUME_TEXT}`}
                 >
                   <b>{formatUsdCompact(first.stats.totalVolume)}</b>
@@ -243,75 +234,6 @@ export function MarketsPage() {
               </>
             ) : null}
           </div>
-        </div>
-        <div id="market-filters" className={`toolbar-row toolbar-filters ${filtersOpen ? 'is-open' : ''}`}>
-          <select className={type ? 'is-set' : undefined} value={type} onChange={(e) => setFilter({ type: e.target.value || null })} aria-label="Asset type">
-            <option value="">All types</option>
-            {(filters.data?.assetTypes ?? []).map((t) => (
-              <option key={t.id} value={t.id}>
-                {ASSET_TYPE_LABELS[t.id]} ({t.count})
-              </option>
-            ))}
-          </select>
-          <select className={issuer ? 'is-set' : undefined} value={issuer} onChange={(e) => setFilter({ issuer: e.target.value || null })} aria-label="Issuer">
-            <option value="">All issuers</option>
-            {(filters.data?.issuers ?? []).map((i) => (
-              <option key={i.id} value={i.id}>
-                {i.name} ({i.count})
-              </option>
-            ))}
-          </select>
-          <select
-            className={fee !== 'all' ? 'is-set' : undefined}
-            value={fee}
-            onChange={(e) => setFilter({ fee: e.target.value === 'all' ? null : e.target.value })}
-            aria-label="Transfer fee"
-          >
-            <option value="all">Transfer fee: all</option>
-            <option value="none">No transfer fee</option>
-            <option value="bearing">Fee-bearing</option>
-          </select>
-          <select
-            className={minFees > 0 ? 'is-set' : undefined}
-            value={String(minFees)}
-            onChange={(e) => setFilter({ minFees: e.target.value === '0' ? null : e.target.value })}
-            aria-label="Minimum LP fees"
-            title={`Minimum LP-attributable fees in the selected timeframe (${tf}) for at least one pool matching the selected DEXes and pool quotes. Pools below the floor, or without a fee figure, do not count; nothing is estimated to meet it.`}
-          >
-            <option value="0">Min LP fees: any</option>
-            {MIN_FEES_STEPS.map((v) => (
-              <option key={v} value={String(v)}>
-                Min LP fees: ${v} · {tf}
-              </option>
-            ))}
-          </select>
-          <select
-            className={status ? 'is-set' : undefined}
-            value={status}
-            onChange={(e) => setFilter({ status: e.target.value || null })}
-            aria-label="Verification status"
-          >
-            <option value="">All verified</option>
-            <option value="verified">Verified (issuer)</option>
-            <option value="corroborated">Verified (independent)</option>
-          </select>
-          <label className={`toggle ${newOnly ? 'is-set' : ''}`}>
-            <input type="checkbox" checked={newOnly} onChange={(e) => setFilter({ new: e.target.checked ? '1' : null })} />
-            New only
-          </label>
-          <label
-            className={`toggle ${includeAll ? 'is-set' : ''}`}
-            title="Off: only assets with at least one eligible pool matching the selected DEXes and pool quotes. On: every verified asset, including those without a matching pool."
-          >
-            <input type="checkbox" checked={includeAll} onChange={(e) => setFilter({ all: e.target.checked ? '1' : null })} />
-            Include assets without matching pools
-          </label>
-          {filtered ? (
-            <button type="button" className="clear-btn" onClick={clearFilters}>
-              <Icon name="x" size={12} />
-              Clear
-            </button>
-          ) : null}
         </div>
       </div>
 
@@ -342,7 +264,7 @@ export function MarketsPage() {
       {first?.status === 'ok' && first.mints.length === 0 ? (
         <EmptyState title={filtered ? (narrowed ? `No assets with a ${narrowed} pool match these filters` : 'No assets match these filters') : 'No tokenized-asset markets discovered yet'}>
           {filtered ? (
-            <button type="button" className="link-button" onClick={clearFilters}>
+            <button type="button" className="link-button" onClick={clearAll}>
               Clear filters
             </button>
           ) : (

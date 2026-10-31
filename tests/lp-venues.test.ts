@@ -516,17 +516,18 @@ describe('per-venue LP Scores through the API', () => {
       expect(strip(item), q).toEqual(strip(nv));
       expect(item.bestLpUsdc?.lp, q).toEqual(nv.bestLpUsdc?.lp);
     }
-    // Orca only: NVDAx has an Orca USDC pool, so it stays; the card shows Orca's tiles and only Orca rows.
+    // Orca only: NVDAx has an Orca USDC pool, so it stays; the matrix has one Orca row and the pools block only Orca rows.
     const card = (dexes: ('meteora' | 'raydium' | 'orca')[]) => renderToStaticMarkup(createElement(AssetCard, { a: nv, timeframe: '1h', lpReady: true, othersOpen: false, onToggleOthers: () => undefined, dexes }));
     const orca = card(['orca']);
-    expect(orca).toContain('· Orca</span>');
+    expect(orca).toContain('class="lp-matrix cols-2"');
+    expect(orca).toContain('>ORCA<');
+    expect(orca).not.toContain('>RAYDIUM<');
     expect(orca).toContain(`>${nv.lpVenues.find((v) => v.family === 'orca')!.usdc!.lp.score}<`);
-    expect(orca).not.toContain('>RAYDIUM · CLMM<');
+    expect(orca).not.toContain('class="dex-tag dex-raydium"');
     const all = card(['meteora', 'raydium', 'orca']);
-    expect(all).toContain('lp-venues is-primary');
     for (const name of ['METEORA', 'RAYDIUM', 'ORCA']) expect(all).toContain(`>${name}<`);
     expect(all).toContain(`>${nv.lpVenues.find((v) => v.family === 'raydium')!.usdc!.lp.score}<`);
-    expect(all).toContain('>RAYDIUM · CLMM<');
+    expect(all).toContain('class="dex-tag dex-raydium"');
     // Orca + SOL: NVDAx has no Orca SOL pool, so it leaves the universe (server side), and the total follows.
     const none = await api<AssetListResponse>('/api/assets?timeframe=1h&dex=orca&quote=sol');
     expect(none.items.map((a) => a.mint)).not.toContain(NVDAX);

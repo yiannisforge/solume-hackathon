@@ -168,54 +168,53 @@ describe('Markets UI (cards)', () => {
     expect(d24).not.toMatch(/Meteora share|Top DEX|gecko/i);
   });
 
-  it('separate SOL and USDC LP SCOREs for the selected timeframe, each labelled with it and with its source pool', () => {
+  it('the score matrix: one row per DEX, a SOL and a USDC column, each cell the pool&#39;s score with its fees and TVL and its source pool in the tooltip', () => {
     for (const tf of ['5m', '1h', '6h', '24h'] as const) {
       const html = card(tf, asset());
-      expect(html).toContain(`${tf.toUpperCase()} SOL LP Score<span class="lp-head-venue">· Meteora</span>`);
-      expect(html).toContain(`${tf.toUpperCase()} USDC LP Score<span class="lp-head-venue">· Meteora</span>`);
-      // Quote identifiers on the headings: self-hosted SOL (black disc) and USDC logos, labelled for assistive tech and tooltips.
-      expect(html).toContain('class="lp-head-quote" src="/icons/quote-sol.svg" alt="SOL" title="SOL"');
-      expect(html).toContain('class="lp-head-quote" src="/icons/quote-usdc.svg" alt="USDC" title="USDC"');
-      expect(html).not.toMatch(/>1H LP<|>24H LP<|>[0-9A-Z]+ LP Score</);
-      expect(html).toMatch(/class="lp-score lp-t1 ">97</); // USDC
-      expect(html).toMatch(/class="lp-score lp-t3 ">60</); // SOL
+      expect(html).toContain('class="lp-matrix cols-2"');
+      expect(html).toContain(`>${tf.toUpperCase()} LP Score<`);
+      expect(html).toContain('>METEORA<');
+      // Quote column headers carry the self-hosted SOL (black disc) and USDC marks.
+      expect(html).toContain('src="/icons/quote-sol.svg"');
+      expect(html).toContain('src="/icons/quote-usdc.svg"');
+      expect(html).not.toMatch(/>1H LP<|>24H LP</);
+      expect(html).toMatch(/class="lpm-score lp-score lp-t1 ">97</); // USDC
+      expect(html).toMatch(/class="lpm-score lp-score lp-t3 ">60</); // SOL
       expect(html).toContain('title="TTWO / USDC · Meteora');
       expect(html).toContain('title="TTWO / SOL · Meteora');
-      // Order: SOL box before USDC box.
-      expect(html.indexOf('SOL LP Score')).toBeLessThan(html.indexOf('USDC LP Score'));
+      // Column order: SOL before USDC.
+      expect(html.indexOf('>60<')).toBeLessThan(html.indexOf('>97<'));
     }
     expect(card('1h', asset({ bestLpSol: best('P-OTHER', 'TTWO / SOL', 91, true) }))).toContain('≈ 91'); // estimated keeps ≈
     // A quote with no scoreable pool shows — and never borrows the other quote's score.
     const noSol = card('1h', asset({ bestLpSol: null }));
-    expect((noSol.match(/class="lp-head-score"><span class="muted"[^>]*>—</g) ?? []).length).toBe(1);
-    expect(noSol).toMatch(/class="lp-score lp-t1 ">97</);
+    expect((noSol.match(/class="lpm-cell is-none"/g) ?? []).length).toBe(1);
+    expect(noSol).toMatch(/class="lpm-score lp-score lp-t1 ">97</);
     const none = card('1h', asset({ bestLpSol: null, bestLpUsdc: null }));
-    expect((none.match(/class="lp-head-score"><span class="muted"[^>]*>—</g) ?? []).length).toBe(2);
+    expect((none.match(/class="lpm-cell is-none"/g) ?? []).length).toBe(2);
   });
 
-  it('Top USDC / Top SOL rows, BEST SOL / BEST USDC tags on the scoring pools, and a note when such a pool is among the other pools', () => {
+  it('top rows: one per venue and quote, marked by position rather than TOP / BEST chips; venue, quote and pool type on the row; seven columns', () => {
     const html = card('1h', asset());
-    // Both top rows supply a score: the BEST chip stands alone (it implies the role), so no Top chip beside it.
-    expect(html).not.toContain('>Top USDC<');
-    expect(html).not.toContain('>Top SOL<');
-    expect((html.match(/>BEST USDC</g) ?? []).length).toBe(1); // the USDC pool supplies the USDC score
-    expect((html.match(/>BEST SOL</g) ?? []).length).toBe(1); // the SOL pool supplies the SOL score
+    expect((html.match(/class="pool-row is-primary"/g) ?? []).length).toBe(2);
+    expect(html).not.toMatch(/>Top USDC<|>Top SOL<|>BEST (USDC|SOL)</);
+    expect(html).toContain('class="dex-tag dex-meteora"');
+    expect(html).toContain('class="pool-quote">USDC<');
+    expect(html).toContain('class="pool-quote">SOL<');
+    expect(html).toContain('class="pool-detail">DLMM 0.10%<');
+    expect(html).toContain('bin step 10'); // in the row tooltip, not the row
     expect(html).not.toContain('in other pools');
     expect(html).toContain('View other pools (4)');
-    for (const h of ['Pool', 'Volume', 'Fees', 'Liquidity', 'LP Score', 'LP Yield', 'Vol/TVL', 'Pool info', 'Updated', 'Links']) expect(html).toContain(`>${h}<`);
-    // The SOL score's pool is not visible: the card says where it is, for the selected timeframe and quote.
+    for (const h of ['Pool', 'Volume', 'Fees', 'TVL', 'LP Score', 'Yield', 'Vol/TVL']) expect(html).toContain(`>${h}<`);
+    expect(html).not.toMatch(/>Pool info<|>Updated<|>Liquidity<|>LP Yield</); // (the token's own Links row in the details stays)
+    // The score matrix names the pool each score comes from, even when it is not a visible row.
     const hidden = card('6h', asset({ bestLpSol: best('P-OTHER', 'TTWO / SOL', 91) }));
-    expect(hidden).not.toContain('>BEST SOL<');
-    expect(hidden).toContain('>BEST USDC<');
-    expect(hidden).toContain('Best 6H SOL LP Score: TTWO / SOL · DLMM · Bin 5 · 0.02%, in other pools'); // the pool descriptor tells same-pair pools apart
-    expect(hidden).toContain('TTWO / SOL · Meteora · DLMM · Bin 5 · 0.02% — pool P-OTHER');
+    expect(hidden).toContain('title="TTWO / SOL · Meteora');
+    expect(hidden).toContain('>91<');
     // Only one pool: only that row.
     const one = card('1h', asset({ meteora: { usdc: pool('P-USDC', 'TTWO / USDC'), sol: null, otherCount: 0 } }));
-    expect(one).toContain('>BEST USDC<');
-    expect(one).not.toContain('>Top SOL<');
-    expect(one).not.toContain('>BEST SOL<');
-    // A top row that is not the scoring pool keeps its role chip.
-    expect(hidden).toContain('>Top SOL<');
+    expect((one.match(/class="pool-row is-primary"/g) ?? []).length).toBe(1);
+    expect(one).not.toContain('class="pool-quote">SOL<');
     expect(one).not.toContain('View other pools');
   });
 
@@ -223,7 +222,7 @@ describe('Markets UI (cards)', () => {
     const h6 = card('6h', asset());
     expect(h6).toContain('6H LP fees collected on Meteora between 07:05 and 13:07 UTC (rolling: 72 complete five-minute buckets plus the in-progress one, current to the fetch)');
     expect(h6).toContain('6H volume traded on Meteora between 07:05 and 13:07 UTC (rolling:');
-    expect(h6).not.toContain('lp-head-win'); // 6H is current to the fetch: no interval note on the score box
+    expect(h6).toContain('Window: rolling 6H to the fetch'); // 6H is current to the fetch: the score tooltip says so
     const m5 = card('5m', asset({ bestLpSol: null, meteora: { usdc: pool('P-USDC', 'TTWO / USDC', { lp: lp(97, { window: { start: 1_792_674_000, end: 1_792_674_300, buckets: 1, partial: false } }) }), sol: null, otherCount: 0 } }));
     expect(m5).toContain('5M LP fees collected on Meteora in the last complete 5-minute interval 13:00–13:05 UTC (ended ');
     expect(m5).toContain('Meteora reports whole 5-minute buckets, so this is not a rolling window ending now');
@@ -232,16 +231,15 @@ describe('Markets UI (cards)', () => {
     expect(m5).toContain('Window: the last complete 5-minute interval 13:00–13:05 UTC (ended before the fetch; not a rolling 5 minutes ending now)');
     // The card's score box names the interval at 5M…
     const m5best = card('5m', asset({ bestLpSol: null, bestLpUsdc: { address: 'P-USDC', family: 'meteora', dexName: 'Meteora', pair: 'TTWO / USDC', info: null, lp: lp(97, { window: { start: 1_792_674_000, end: 1_792_674_300, buckets: 1, partial: false } }) } }));
-    expect((m5best.match(/class="lp-head-win"/g) ?? []).length).toBe(1);
-    expect(m5best).toContain('>13:00–13:05 UTC<');
+    expect(m5best).toContain('Window: the last complete 5-minute interval 13:00–13:05 UTC (ended before the fetch; not a rolling 5 minutes ending now)');
     // …and a rolling window (6H / 1H / 24H) says so instead.
     expect(card('1h', asset())).toContain('1H LP fees reported by the DEX (rolling 1H to the fetch');
     expect(card('1h', asset())).toContain('Window: rolling 1H to the fetch');
     expect(card('6h', asset({ meteora: { usdc: pool('P-USDC', 'TTWO / USDC', { lp: lp(80, { window: { start: 1_792_652_700, end: 1_792_674_467, buckets: 72, partial: true } }) }), sol: null, otherCount: 0 } }))).toContain(
       'Window: 07:05–13:07 UTC, rolling to the fetch (72 complete five-minute buckets plus the in-progress one)',
     );
-    // "Updated" is data freshness, not the measurement window.
-    expect(m5).toContain('Data freshness: these values were fetched');
+    // The block's freshness stamp is data freshness, not the measurement window.
+    expect(m5).toContain('Age of the oldest value in these rows');
   });
 
   it('external links are self-hosted service logos with the exact destination, a tooltip and an accessible name', () => {

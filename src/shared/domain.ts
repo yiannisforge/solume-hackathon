@@ -63,6 +63,47 @@ export const SORT_FIELDS = ['volume', 'price', 'change', 'liquidity', 'pools', '
 export type AssetSortField = (typeof SORT_FIELDS)[number];
 export const LP_SORT_ALIASES: ReadonlySet<AssetSortField> = new Set<AssetSortField>(['lp', 'lp_1h', 'lp_24h', 'best_lp']);
 
+/**
+ * Venue sorts: one of the asset's pools on ONE DEX and ONE quote, by its selected-timeframe LP Score, pool volume,
+ * Vol/TVL or LP fees. Key format `kind:quote:family` (e.g. `lp:usdc:raydium`, `lp_fees:sol:orca`); the older
+ * Meteora-only names (`lp_sol`, `sol_pool_volume`, `lp_usdc_raydium`, …) are aliases and keep working in saved URLs.
+ * A venue sort never compares across DEXes: each key reads one DEX's own figures.
+ */
+export const VENUE_SORT_KINDS = ['lp', 'pool_volume', 'vol_tvl', 'lp_fees'] as const;
+export type VenueSortKind = (typeof VENUE_SORT_KINDS)[number];
+export interface VenueSort {
+  kind: VenueSortKind;
+  quote: 'SOL' | 'USDC';
+  family: 'meteora' | 'raydium' | 'orca';
+}
+const VENUE_SORT_RE = /^(lp|pool_volume|vol_tvl|lp_fees):(sol|usdc):(meteora|raydium|orca)$/;
+const LEGACY_VENUE_SORTS: Record<string, VenueSort> = {
+  lp_sol: { kind: 'lp', quote: 'SOL', family: 'meteora' },
+  lp_usdc: { kind: 'lp', quote: 'USDC', family: 'meteora' },
+  lp_sol_raydium: { kind: 'lp', quote: 'SOL', family: 'raydium' },
+  lp_usdc_raydium: { kind: 'lp', quote: 'USDC', family: 'raydium' },
+  lp_sol_orca: { kind: 'lp', quote: 'SOL', family: 'orca' },
+  lp_usdc_orca: { kind: 'lp', quote: 'USDC', family: 'orca' },
+  sol_pool_volume: { kind: 'pool_volume', quote: 'SOL', family: 'meteora' },
+  usdc_pool_volume: { kind: 'pool_volume', quote: 'USDC', family: 'meteora' },
+  sol_vol_tvl: { kind: 'vol_tvl', quote: 'SOL', family: 'meteora' },
+  usdc_vol_tvl: { kind: 'vol_tvl', quote: 'USDC', family: 'meteora' },
+};
+export function venueSortKey(s: VenueSort): string {
+  return `${s.kind}:${s.quote.toLowerCase()}:${s.family}`;
+}
+/** The venue sort a key names (generic or legacy), or null for an asset-level sort. */
+export function parseVenueSort(value: string | null | undefined): VenueSort | null {
+  if (!value) return null;
+  const legacy = LEGACY_VENUE_SORTS[value];
+  if (legacy) return legacy;
+  const m = VENUE_SORT_RE.exec(value);
+  return m ? { kind: m[1] as VenueSortKind, quote: m[2]!.toUpperCase() as 'SOL' | 'USDC', family: m[3] as VenueSort['family'] } : null;
+}
+export function isValidSort(value: string | null | undefined): value is string {
+  return !!value && ((SORT_FIELDS as readonly string[]).includes(value) || VENUE_SORT_RE.test(value));
+}
+
 export type SortDirection = 'asc' | 'desc';
 
 export type SourceHealth = 'healthy' | 'degraded' | 'failing' | 'disabled' | 'unknown';

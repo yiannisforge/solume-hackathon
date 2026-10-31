@@ -172,8 +172,8 @@ export const REFERENCE_SOURCE_LABEL: Record<ReferenceKind, string> = {
 /** Short, honest wording for a withheld reference. */
 export const UNAVAILABLE_TEXT: Record<UnderlyingUnavailable, string> = {
   private: 'Private / pre-IPO: no listed underlying, so no reference price',
-  unsupported: 'No supported underlying reference in v1 (US-listed equities and ETFs only)',
-  not_configured: 'Underlying market data is not configured',
+  unsupported: 'Underlying pricing not available: Solume prices US-listed equities and ETFs only',
+  not_configured: 'Underlying reference unavailable: no market-data source is connected',
   provider_unavailable: 'Underlying market data provider unavailable',
   no_data: 'No underlying market data received for this symbol',
   stale_quote: 'No current underlying quote in this session (the last value is too old to show as live)',

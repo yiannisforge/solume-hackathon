@@ -214,6 +214,12 @@ export interface PoolView {
   /** On-chain timeframes still warming up: milliseconds of the window observed so far ("warming up · 38m / 1h"). */
   warmingObservedMs: Partial<Record<Timeframe, number>>;
   /**
+   * On-chain timeframes whose shown values are the LAST VERIFIED window while the current one is being observed or
+   * audited (stale-while-revalidate): 'being verified' | 'window being observed' | 'reconnecting'. Values are real,
+   * verified figures, replaced atomically when the new window verifies.
+   */
+  retained: Partial<Record<Timeframe, string>>;
+  /**
    * Exact interval (unix seconds) behind a window built from Meteora's 5-minute history buckets.
    * 5m: the last COMPLETE bucket [start, end) — it ended 0–5 min before the fetch (partial = false).
    * 6h: [start, end] = the 72 complete buckets before the in-progress one plus the in-progress bucket,
