@@ -93,7 +93,8 @@ function venueRows(live: LiveResponse, mint: string): ResearchVenueRow[] {
   const out: ResearchVenueRow[] = [];
   const byVenue = live.bestLpByVenue?.[mint] ?? {};
   for (const [dex, quotes] of Object.entries(byVenue)) {
-    if (!live.lpReadyByVenue?.[dex]) continue;
+    // A ranking served while it refreshes is not a new measurement for this bucket: research records fresh rankings only.
+    if (!live.lpReadyByVenue?.[dex] || (live.lpStateByVenue?.[dex] && live.lpStateByVenue[dex]!.status !== 'ranked')) continue;
     for (const quote of ['SOL', 'USDC'] as const) {
       const b = quotes[quote];
       if (!b) continue;
@@ -106,7 +107,8 @@ function venueRows(live: LiveResponse, mint: string): ResearchVenueRow[] {
 
 /** The asset's best eligible pool of a quote: the Meteora LP Score pool when ranked, else the highest 1H volume pool (Meteora pools only, as before). */
 function bestPool(live: LiveResponse, mint: string, quote: 'SOL' | 'USDC', pools: { address: string; quoteMint: string; family?: string }[]): PoolFigures | null {
-  const ranked = live.lpReady ? live.bestLp[mint]?.[quote] : undefined;
+  const fresh = !live.lpStateByVenue?.meteora || live.lpStateByVenue.meteora.status === 'ranked';
+  const ranked = live.lpReady && fresh ? live.bestLp[mint]?.[quote] : undefined;
   if (ranked) {
     const f = figures(live, ranked.address);
     if (f) return f;

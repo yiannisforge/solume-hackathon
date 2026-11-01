@@ -22,6 +22,7 @@ import { createLogger, errorMessage, type Logger } from '../lib/log';
 import { OnchainCollector, type SocketLike } from '../onchain/collector';
 import { loadCandidates, resolvePools, restoreRegistry, savedRegistry, selectPools, type PoolCandidate } from '../onchain/registry';
 import { heliusConfig, heliusEndpoints, heliusUsage } from '../onchain/helius';
+import { RANKING_PREFIX, decodeRankings, encodeRanking } from './lp-rankings';
 import { createRpcClient, rpcEndpoints, type CreditUsage, type RpcClient } from '../onchain/rpc';
 import type { TrackedPool } from '../onchain/turnover';
 import { createJupiterMarketProvider } from '../providers/market/jupiter-tokens';
@@ -95,8 +96,10 @@ export class LiveMarket extends DurableObject<Env> {
   /** Previous cumulative counters, for the per-minute deltas in onchain.rpc_stats. */
   private prevRpc: { rpc: Record<string, number>; collector: Record<string, number> } | null = null;
   private priorityKey = '';
+  /** LP Score rankings restored from storage at start (diagnostics). */
+  private rankingsRestored = 0;
   /** Object lifetime and alarm-loop health, for diagnostics. */
-  private readonly loop = { startedAt: Date.now(), alarms: 0, lastAlarmAt: 0, lastAlarmMs: 0, maxAlarmMs: 0, coreMs: 0, onchainMs: 0, lastError: null as string | null, minuteMaxAlarmMs: 0, minuteMaxOnchainMs: 0, minuteAlarms: 0 };
+  private readonly loop = { startedAt: Date.now(), alarms: 0, lastAlarmAt: 0, lastAlarmMs: 0, maxAlarmMs: 0, coreMs: 0, onchainMs: 0, lastError: null as string | null, minuteMaxAlarmMs: 0, minuteMaxOnchainMs: 0, minuteAlarms: 0, minuteRequests: 0 };
 
   constructor(ctx: DurableObjectState, env: Env) {
     super(ctx, env);
@@ -140,6 +143,18 @@ export class LiveMarket extends DurableObject<Env> {
       historyGate: createSpacingGate(50, now),
       // Authoritative only when switched on; in shadow mode values are collected and compared, not shown.
       ...(collector && this.config.onchainWindows === 'on' ? { windows: (address: string, t: number) => collector.windows(address, t) } : {}),
+      // The last complete LP Score ranking per DEX and timeframe survives restarts (served at once after a deploy).
+      saveRanking: (r) => ctx.storage.put(encodeRanking(r)),
+    });
+    const core = this.core;
+    void ctx.blockConcurrencyWhile(async () => {
+      try {
+        const n = core.restoreRankings(decodeRankings(await ctx.storage.list({ prefix: RANKING_PREFIX })));
+        this.rankingsRestored = n;
+        this.log.info('lp.rankings_restored', { rankings: n });
+      } catch (err) {
+        this.log.warn('lp.rankings_restore_failed', { error: errorMessage(err) });
+      }
     });
     this.underlying = new UnderlyingService({
       // Keys exist only here (from secrets) and only ever travel in request headers to Alpaca.
@@ -159,6 +174,7 @@ export class LiveMarket extends DurableObject<Env> {
   }
 
   async request(req: LiveRequest): Promise<LiveResponse> {
+    this.loop.minuteRequests++;
     const res = await this.core.request(req);
     if (req.underlying && req.underlying.length > 0) res.underlying = await this.underlyingViews(req.underlying, res);
     void this.refreshUniverse();
@@ -226,6 +242,8 @@ export class LiveMarket extends DurableObject<Env> {
     }
     const timeout = <T>(p: Promise<T>) => Promise.race([p, new Promise<undefined>((r) => setTimeout(() => r(undefined), RESEARCH_TIMEOUT_MS))]);
     const refreshed = await timeout(this.core.refreshForResearch());
+    // This bucket's research rows carry a ranking of the data just refreshed (in-memory; no request, no RPC).
+    this.core.rankNow('1h');
     const { rows: assets } = this.researchAssets;
     const universe = this.core.universeAssets();
     const poolsByMint = new Map(universe.map((a) => [a.mint, a.pools.map((p) => ({ address: p.address, quoteMint: p.quoteMint, family: dexFamily(p.dexId) }))]));
@@ -313,10 +331,15 @@ export class LiveMarket extends DurableObject<Env> {
         alarms: this.loop.minuteAlarms,
         maxAlarmMs: this.loop.minuteMaxAlarmMs,
         maxOnchainMs: this.loop.minuteMaxOnchainMs,
+        // Live (Markets / pools) requests this minute: page loads read cached state; they must not move the RPC counts.
+        liveRequests: this.loop.minuteRequests,
       },
       ...collector.scheduleSnapshot(now),
+      // Published LP Score rankings (restored at start, then replaced by complete ones): age per timeframe and DEX.
+      lp: (({ rankings, rankingPass }) => ({ restored: this.rankingsRestored, rankings, pass: rankingPass }))(this.core.stats()),
     });
     this.loop.minuteAlarms = 0;
+    this.loop.minuteRequests = 0;
     this.loop.minuteMaxAlarmMs = 0;
     this.loop.minuteMaxOnchainMs = 0;
     this.prevRpc = { rpc: rpcNow, collector: colNow };
@@ -375,10 +398,13 @@ export class LiveMarket extends DurableObject<Env> {
     }
   }
 
-  /** Reload the LP score universe from D1 while Solume is in use (every 10 min; a failure is retried after a minute). */
+  /**
+   * Reload the LP score universe from D1 (every 10 min; a failure is retried after a minute), whether or not anyone is
+   * using Solume: the background rankings rank it on their own cadence.
+   */
   private refreshUniverse(): Promise<void> {
     const now = Date.now();
-    if (!this.core.universeActive(now) || this.universeLoading) return this.universeLoading ?? Promise.resolve();
+    if (this.universeLoading) return this.universeLoading;
     if (this.core.hasUniverse() && now - this.universeAt < UNIVERSE_EVERY_MS) return Promise.resolve();
     if (now - this.universeAttempt < 60_000) return Promise.resolve();
     this.universeAttempt = now;
@@ -394,8 +420,8 @@ export class LiveMarket extends DurableObject<Env> {
     return this.universeLoading;
   }
 
+  /** The alarm loop always runs: collector, and the background LP Score rankings, need no user session. */
   private async ensureLoop() {
-    if (!this.core.hasInterest() && !this.underlying.hasInterest() && !this.collector) return;
     if ((await this.ctx.storage.getAlarm()) === null) await this.ctx.storage.setAlarm(Date.now() + 2_000);
   }
 

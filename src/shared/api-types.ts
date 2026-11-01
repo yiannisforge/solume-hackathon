@@ -9,7 +9,7 @@
  * fee, creation time) has no such limit.
  */
 import type { AssetStatus, AssetType, CandidateStatus, SourceHealth, Timeframe } from './domain';
-import type { LpScore } from './lp-score';
+import type { LpRankingState, LpRankingStatus, LpScore } from './lp-score';
 import type { VolumeSplit } from './markets';
 import type { FeeModel, FeeValue } from './pools';
 import type { UnderlyingView } from './underlying';
@@ -132,14 +132,20 @@ export interface AssetListResponse {
   lpReadyByVenue: Record<string, boolean>;
   /** Per DEX family: scoreable pools that traded in the timeframe (the percentile population); below LP_MIN_UNIVERSE_POOLS no score is published. */
   lpUniverseByVenue: Record<string, number>;
+  /** Per DEX family: ranking state (ranked / refreshing with the previous ranking / warming / expired) and when it was ranked. */
+  lpStateByVenue?: Record<string, LpRankingState>;
 }
 
 /** An asset's best scoreable SOL and USDC pool on one DEX (scores are relative to that DEX's pools only). */
 export interface LpVenueView {
   family: string;
   name: string;
-  /** That venue's scoring universe is live enough to rank (false = warming up: scores withheld). */
+  /** That venue has a ranking to serve: current, or the previous one while it refreshes (false = warming / expired: no scores). */
   ready: boolean;
+  /** ranked / refreshing (previous complete ranking still served) / warming (never ranked) / expired. */
+  status?: LpRankingStatus;
+  /** When the served ranking was computed (expired: the last one); null = never ranked. */
+  rankedAt?: number | null;
   /** Scoreable pools of that venue that traded in the timeframe (the percentile population); below LP_MIN_UNIVERSE_POOLS no score is published. */
   universe: number;
   sol: BestLpView | null;
@@ -284,6 +290,8 @@ export interface AssetPoolsResponse {
   lpReadyByVenue: Record<string, boolean>;
   /** Per DEX family: scoreable pools that traded in the timeframe (the percentile population); below LP_MIN_UNIVERSE_POOLS no score is published. */
   lpUniverseByVenue: Record<string, number>;
+  /** Per DEX family: ranking state and when it was ranked. */
+  lpStateByVenue?: Record<string, LpRankingState>;
 }
 
 export interface CandidateView {

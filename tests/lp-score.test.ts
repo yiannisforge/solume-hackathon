@@ -298,7 +298,8 @@ async function seed(windows?: LiveDeps['windows'], transferFeeBps = 0, vars: Rec
     },
   };
   const core = liveCore({ tokens, fetchFn: dexApis(script, calls), awaitBackground: true, ...(windows ? { windows } : {}) });
-  core.setUniverse(await loadLiveUniverse(env.DB));
+  // As the live object loads it: Meteora-only under LIVE_DEX_SCOPE=meteora.
+  core.setUniverse(await loadLiveUniverse(env.DB, vars.LIVE_DEX_SCOPE === 'meteora' ? ['meteora'] : undefined));
   const api = testApp(core, vars);
   // First use activates the universe; one background pass makes it live.
   await api<AssetListResponse>('/api/assets?timeframe=1h&limit=1');

@@ -83,6 +83,19 @@ export const LP_WEIGHTS = { feeYield: 0.45, turnover: 0.2, fees: 0.25, volume: 0
 export const LP_MIN_UNIVERSE_POOLS = 20;
 
 /**
+ * State of one DEX's LP Score ranking for a timeframe: ranked from live data now; the previous complete ranking served
+ * while its replacement is prepared (refreshing); never ranked yet (warming); or the last ranking outlived its
+ * retained lifetime without a replacement (expired).
+ */
+export type LpRankingStatus = 'ranked' | 'refreshing' | 'warming' | 'expired';
+
+export interface LpRankingState {
+  status: LpRankingStatus;
+  /** When the served (or, expired, the last) ranking was computed; null = never ranked. */
+  rankedAt: number | null;
+}
+
+/**
  * "Thin liquidity" warning, kept outside the score. Derived from Solume's active eligible
  * pools of live sources (D1, 2026-10-21; 915 with 24h volume, 687 of them ≥ $100): among
  * scoreable pools the quartiles are $0.9k / $5.7k / $49k, and the 36 % below $2k carry

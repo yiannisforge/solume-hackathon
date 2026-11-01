@@ -7,7 +7,7 @@
 import { env } from 'cloudflare:workers';
 import { createElement } from 'react';
 import { renderToStaticMarkup } from 'react-dom/server';
-import { beforeEach, describe, expect, it } from 'vitest';
+import { beforeEach, describe, expect, it, vi } from 'vitest';
 import type { AssetListItem, AssetListResponse, AssetPoolsResponse } from '../src/shared/api-types';
 import { LP_MIN_UNIVERSE_POOLS, LP_WEIGHTS, bestByAssetVenueQuote, isScoreable, scoreByVenue as scoreByVenueStrict, scoreUniverse as scoreUniverseStrict, type LpInput } from '../src/shared/lp-score';
 
@@ -19,6 +19,7 @@ import { LpVenues } from '../src/frontend/components/LpVenues';
 import { lpTitle } from '../src/frontend/components/LpScore';
 import { silentLogger } from '../src/worker/lib/log';
 import { lpInputFor, type LiveDeps, type LivePool } from '../src/worker/live/core';
+import { LP_RETAIN_MS, RANKING_PREFIX, decodeRankings, encodeRanking, type LpRanking } from '../src/worker/live/lp-rankings';
 import { normalizeRaydiumPool } from '../src/worker/providers/pools/raydium-pools';
 import { loadLiveUniverse } from '../src/worker/live/universe';
 import { ingestPools } from '../src/worker/services/pool-ingest';
@@ -311,7 +312,7 @@ const complete =
  * Two assets. NVDAx: Meteora USDC + SOL, Raydium CLMM USDC (big) + two SOL, Orca USDC.
  * TTWO: Meteora USDC, Raydium USDC, Orca SOL. Raydium LP share 0.84, Orca 0.87.
  */
-async function seed(opts: { windows?: Windows; script?: Partial<DexApiScript>; vars?: Record<string, string>; now?: () => number; minUniverse?: number } = {}) {
+async function seed(opts: { windows?: Windows; script?: Partial<DexApiScript>; vars?: Record<string, string>; now?: () => number; minUniverse?: number; pendingMax?: number; saveRanking?: LiveDeps['saveRanking']; request?: boolean } = {}) {
   const ctx = testContext({ sources: [staticSource('rwa:issuer', 'first_party', [rwaAsset(NVDAX, 'NVDAx'), rwaAsset(TTWO, 'TTWO')])] });
   await syncRwaSources(ctx);
   const P = (address: string, mint: string, sym: string, quote: string, dexId: string, v24: number) => pool(address, { mint, symbol: sym }, { mint: quote, symbol: quote === USDC ? 'USDC' : 'SOL' }, dexId, market({ '24h': v24 }));
@@ -360,12 +361,12 @@ async function seed(opts: { windows?: Windows; script?: Partial<DexApiScript>; v
     ...opts.script,
   };
   const calls: string[] = [];
-  const core = liveCore({ tokens, fetchFn: dexApis(script, calls), awaitBackground: true, ...(opts.windows ? { windows: opts.windows } : {}), ...(opts.now ? { now: opts.now } : {}), ...(opts.minUniverse ? { lpMinUniverse: opts.minUniverse } : {}) });
+  const core = liveCore({ tokens, fetchFn: dexApis(script, calls), awaitBackground: true, ...(opts.windows ? { windows: opts.windows } : {}), ...(opts.now ? { now: opts.now } : {}), ...(opts.minUniverse ? { lpMinUniverse: opts.minUniverse } : {}), ...(opts.pendingMax !== undefined ? { lpPendingMax: opts.pendingMax } : {}), ...(opts.saveRanking ? { saveRanking: opts.saveRanking } : {}) });
   const families = opts.vars?.LIVE_DEX_SCOPE === 'meteora' ? ['meteora'] : undefined;
   core.setUniverse(await loadLiveUniverse(env.DB, families));
   const api = testApp(core, { LIVE_DEX_SCOPE: 'tracked', ...opts.vars });
-  // First use activates the universes; one background pass ranks them.
-  await api<AssetListResponse>('/api/assets?timeframe=1h&limit=1');
+  // First use activates the universes (request: false — no user session at all); one background pass ranks them.
+  if (opts.request !== false) await api<AssetListResponse>('/api/assets?timeframe=1h&limit=1');
   await core.tick();
   return { ctx, core, api, calls, script, tokens };
 }
@@ -436,7 +437,8 @@ describe('per-venue LP Scores through the API', () => {
   });
 
   it('unscoreable Raydium / Orca pools say exactly why: warming (with progress), not monitored, dust TVL, unknown LP share', async () => {
-    const { api } = await seed({ windows: complete(ALL_WINDOWS, [R_SOL]) });
+    // 1 of this fixture's 4 Raydium pools warming is 25 % pending: allowed here to see the pool's own reason (production: ≤ 10 %).
+    const { api } = await seed({ windows: complete(ALL_WINDOWS, [R_SOL]), pendingMax: 0.5 });
     const res = await api<AssetPoolsResponse>(`/api/assets/${NVDAX}/pools?timeframe=1h`);
     const by = new Map(res.pools.map((p) => [p.address, p]));
     expect(by.get(R_SOL)!.lp).toBeNull();
@@ -624,14 +626,23 @@ describe('per-venue LP Scores through the API', () => {
     t += 70_000; // every value expires; the next background pass refreshes Meteora and Raydium, Orca fails
     await core.tick();
     const after = await api<AssetListResponse>('/api/assets?timeframe=1h');
-    expect(after.lpReadyByVenue).toEqual({ meteora: true, raydium: true, orca: false });
+    // Orca's previous complete ranking keeps being served, flagged as refreshing; Meteora and Raydium are ranked anew.
+    expect(after.lpReadyByVenue).toEqual({ meteora: true, raydium: true, orca: true });
+    expect(after.lpStateByVenue).toMatchObject({ meteora: { status: 'ranked' }, raydium: { status: 'ranked' }, orca: { status: 'refreshing' } });
     const nvB = before.items.find((a) => a.mint === NVDAX)!;
     const nvA = after.items.find((a) => a.mint === NVDAX)!;
     expect(nvA.bestLpUsdc!.lp).toEqual(nvB.bestLpUsdc!.lp);
     const venue = (a: AssetListItem, f: string) => a.lpVenues.find((v) => v.family === f)!;
     const noWindow = (lp: AssetListItem['bestLpUsdc']) => ({ ...lp!.lp, window: null }); // the rolling on-chain window moved on by 70 s
     expect(noWindow(venue(nvA, 'raydium').usdc)).toEqual(noWindow(venue(nvB, 'raydium').usdc));
-    expect(venue(nvA, 'orca')).toMatchObject({ ready: false, usdc: null, sol: null });
+    expect(venue(nvA, 'orca')).toMatchObject({ ready: true, status: 'refreshing', usdc: venue(nvB, 'orca').usdc });
+    // Still failing an hour later: Orca's ranking has outlived its 1H lifetime — no score, said honestly (not "warming").
+    t += 60 * 60_000;
+    await core.tick();
+    const later = await api<AssetListResponse>('/api/assets?timeframe=1h');
+    expect(later.lpStateByVenue!.orca!.status).toBe('expired');
+    expect(venue(later.items.find((a) => a.mint === NVDAX)!, 'orca')).toMatchObject({ ready: false, status: 'expired', usdc: null, sol: null });
+    expect(later.lpReadyByVenue).toMatchObject({ meteora: true, raydium: true, orca: false });
   });
 
   it('LIVE_DEX_SCOPE=meteora: a single Meteora venue, nothing else refreshed or scored', async () => {
@@ -738,5 +749,277 @@ describe('per-venue score UI', () => {
     expect(html).toContain('ranked against other scoreable Raydium pools only');
     expect(html).toContain('NFLX / USDC · Raydium');
     expect(html).not.toMatch(/best overall|winner/i);
+  });
+});
+
+describe('LP Score rankings: stale-while-revalidate, atomic replacement, restart', () => {
+  const venueOf = (a: AssetListItem, f: string) => a.lpVenues.find((v) => v.family === f)!;
+  const noWindow = (lp: { lp: object } | null | undefined) => (lp ? { ...lp.lp, window: null } : null);
+  const card = (a: AssetListItem) => renderToStaticMarkup(createElement(AssetCard, { a, timeframe: '1h', lpReady: true, othersOpen: false, onToggleOthers: () => undefined }));
+
+  for (const [family, sources] of [
+    ['meteora', ['dlmm', 'damm']],
+    ['raydium', ['raydium']],
+    ['orca', ['orca']],
+  ] as const) {
+    it(`a routine ${family} refresh that has not completed keeps its previous scores (refreshing, never warming)`, async () => {
+      let t = Date.now();
+      const { api, core, script } = await seed({ windows: complete(ALL_WINDOWS), now: () => t });
+      const before = await api<AssetListResponse>('/api/assets?timeframe=1h');
+      expect(before.lpStateByVenue![family]).toEqual({ status: 'ranked', rankedAt: t });
+      const rankedAt = t;
+      script.fail = Object.fromEntries(sources.map((s) => [s, 100]));
+      t += 70_000; // its pool values expire and the refresh fails: the universe is incomplete
+      await core.tick();
+      const during = await api<AssetListResponse>('/api/assets?timeframe=1h');
+      expect(during.lpStateByVenue![family]).toEqual({ status: 'refreshing', rankedAt });
+      expect(during.lpReadyByVenue[family]).toBe(true);
+      for (const mint of [NVDAX, TTWO]) {
+        const b = before.items.find((a) => a.mint === mint)!;
+        const d = during.items.find((a) => a.mint === mint)!;
+        expect(noWindow(venueOf(d, family).usdc)).toEqual(noWindow(venueOf(b, family).usdc));
+        expect(noWindow(venueOf(d, family).sol)).toEqual(noWindow(venueOf(b, family).sol));
+        expect(venueOf(d, family)).toMatchObject({ status: 'refreshing', rankedAt });
+      }
+      // The other DEXes ranked anew; the card keeps the scores with one quiet word, no warning paragraph.
+      for (const other of ['meteora', 'raydium', 'orca'].filter((f) => f !== family)) expect(during.lpStateByVenue![other]!.status).toBe('ranked');
+      const html = card(during.items.find((a) => a.mint === NVDAX)!);
+      expect(html).toContain('lpm-refresh');
+      expect(html).toMatch(/LP Score last ranked \d+(s|m) ago/); // rendered with the real clock
+      expect(html).not.toContain('scores warming up');
+    });
+  }
+
+  it('an incomplete new universe never replaces the valid previous one; a complete one replaces it whole', async () => {
+    let t = Date.now();
+    const volumes: Record<string, number> = { ...ALL_WINDOWS };
+    let warming: string[] = [];
+    const { api, core } = await seed({ windows: (a, n) => complete(volumes, warming)(a, n), now: () => t });
+    const first = await api<AssetPoolsResponse>(`/api/assets/${NVDAX}/pools?timeframe=1h`);
+    const old = new Map(first.pools.filter((p) => p.family === 'raydium').map((p) => [p.address, p.lp]));
+    expect(old.get(R_USDC)!.volumeUsd).toBe(60_000);
+    // Half of Raydium's windows go back to warming (a restart of the collector) and R_USDC's volume changes: a ranking now
+    // would rank half a population with new figures. It must not be published.
+    warming = [R_SOL, R_SOL_SMALL];
+    volumes[R_USDC] = 90_000;
+    t += 70_000;
+    await core.tick();
+    const mid = await api<AssetPoolsResponse>(`/api/assets/${NVDAX}/pools?timeframe=1h`);
+    expect(mid.lpStateByVenue!.raydium!.status).toBe('refreshing');
+    expect({ ...mid.pools.find((p) => p.address === R_USDC)!.lp!, window: null }).toEqual({ ...old.get(R_USDC)!, window: null });
+    // Every window complete again: the next background pass (1H: every minute) publishes the new universe whole —
+    // every Raydium score from the same ranking.
+    warming = [];
+    t += 60_000;
+    await core.tick();
+    const next = await api<AssetPoolsResponse>(`/api/assets/${NVDAX}/pools?timeframe=1h`);
+    expect(next.lpStateByVenue!.raydium).toEqual({ status: 'ranked', rankedAt: t });
+    const ray = next.pools.filter((p) => p.family === 'raydium' && p.lp);
+    expect(ray.length).toBe(3);
+    expect(next.pools.find((p) => p.address === R_USDC)!.lp!.volumeUsd).toBe(90_000);
+    expect(new Set(ray.map((p) => p.lp!.universe))).toEqual(new Set([4]));
+  });
+
+  it('a DEX never ranked yet says warming (and only then)', async () => {
+    const { api } = await seed({ windows: complete(ALL_WINDOWS, [R_SOL, R_SOL_SMALL]) });
+    const list = await api<AssetListResponse>('/api/assets?timeframe=1h');
+    expect(list.lpStateByVenue!.raydium).toEqual({ status: 'warming', rankedAt: null });
+    expect(list.lpReadyByVenue.raydium).toBe(false);
+    const nv = list.items.find((a) => a.mint === NVDAX)!;
+    expect(venueOf(nv, 'raydium')).toMatchObject({ ready: false, status: 'warming', usdc: null, sol: null });
+    expect(card(nv)).toContain('scores warming up · every Raydium pool is being refreshed');
+  });
+
+  it('retained lifetime by timeframe: 5M 10 min, 1H 60 min, 6H 3 h, 24H 6 h — then expired, with when it was last ranked', () => {
+    expect(LP_RETAIN_MS).toEqual({ '5m': 10 * 60_000, '1h': 60 * 60_000, '6h': 3 * 3_600_000, '24h': 6 * 3_600_000 });
+    const t = 1_800_000_000_000;
+    for (const tf of ['5m', '1h', '6h', '24h'] as const) {
+      const core = liveCore({ now: () => t });
+      const score = { score: 70, estimated: false, feeSource: 'native' as const, feeYield: 0.01, turnover: 1, volumeUsd: 1_000, lpFeesUsd: 10, liquidityUsd: 1_000, percentiles: { feeYield: 70, turnover: 70, fees: 70, volume: 70 }, universe: 25, family: 'meteora', thin: false, window: null };
+      const ranking = (at: number) => ({ tf, family: 'meteora', at, universe: 25, pools: [{ address: M_USDC, dexId: 'meteora', assetMint: NVDAX, quote: 'USDC' as const, score }] });
+      core.restoreRankings([ranking(t - LP_RETAIN_MS[tf] + 1_000)]);
+      const kept = core.lpUniverse(tf, t);
+      expect(kept.stateByVenue.meteora).toEqual({ status: 'refreshing', rankedAt: t - LP_RETAIN_MS[tf] + 1_000 });
+      expect(kept.scores.get(M_USDC)!.score).toBe(70);
+      expect(kept.best[NVDAX]!.USDC!.address).toBe(M_USDC);
+      const old = liveCore({ now: () => t });
+      old.restoreRankings([ranking(t - LP_RETAIN_MS[tf] - 1_000)]);
+      const gone = old.lpUniverse(tf, t);
+      expect(gone.stateByVenue.meteora).toEqual({ status: 'expired', rankedAt: t - LP_RETAIN_MS[tf] - 1_000 });
+      expect(gone.scores.size).toBe(0);
+      expect(gone.readyByVenue.meteora).toBe(false);
+    }
+  });
+
+  it('a restart restores the last complete rankings from storage: served at once, before any pool is refreshed again', async () => {
+    const stored = new Map<string, unknown>();
+    const saveRanking = async (r: LpRanking) => {
+      for (const [k, v] of Object.entries(encodeRanking(r))) stored.set(k, v);
+    };
+    const { api } = await seed({ windows: complete(ALL_WINDOWS), saveRanking });
+    const before = await api<AssetPoolsResponse>(`/api/assets/${NVDAX}/pools?timeframe=1h`);
+    // The background pass ranked (and checkpointed) every timeframe of every DEX — no request asked for 5M, 6H or 24H.
+    const keys = ['5m', '1h', '6h', '24h'].flatMap((tf) => ['meteora', 'orca', 'raydium'].map((f) => `${RANKING_PREFIX}${tf}:${f}`));
+    expect([...stored.keys()].filter((k) => !/:\d+$/.test(k)).sort()).toEqual(keys.sort());
+    // A new object (deploy): no pool values in memory, nothing fetched yet.
+    const fresh = liveCore({ windows: complete(ALL_WINDOWS) });
+    expect(fresh.restoreRankings(decodeRankings(stored))).toBe(12);
+    const u = fresh.lpUniverse('1h');
+    for (const f of ['meteora', 'raydium', 'orca']) expect(u.stateByVenue[f]!.status).toBe('refreshing');
+    for (const p of before.pools.filter((x) => x.lp)) {
+      // Stored compactly (figures to 7 significant digits): the score and its percentiles exactly, the figures closely.
+      const r = u.scores.get(p.address)!;
+      expect({ score: r.score, percentiles: r.percentiles, universe: r.universe, family: r.family, feeSource: r.feeSource }).toEqual({ score: p.lp!.score, percentiles: p.lp!.percentiles, universe: p.lp!.universe, family: p.lp!.family, feeSource: p.lp!.feeSource });
+      expect(r.lpFeesUsd).toBeCloseTo(p.lp!.lpFeesUsd, 3);
+      expect(r.liquidityUsd).toBeCloseTo(p.lp!.liquidityUsd, 0);
+    }
+    expect(u.bestByVenue[NVDAX]!.raydium!.USDC!.address).toBe(R_USDC);
+    // Malformed / partial storage is skipped, never served.
+    const broken = new Map(stored);
+    broken.delete(`${RANKING_PREFIX}1h:orca:0`);
+    broken.set(`${RANKING_PREFIX}5m:meteora`, { v: 1, tf: '5m' });
+    const kept = decodeRankings(broken).map((r) => `${r.tf}:${r.family}`);
+    expect(kept).toHaveLength(10);
+    expect(kept).not.toContain('1h:orca');
+    expect(kept).not.toContain('5m:meteora');
+  });
+
+  it('the 20-pool minimum still holds: a published ranking below it scores nothing, retained or not', async () => {
+    let t = Date.now();
+    const { api, core, script } = await seed({ windows: complete(ALL_WINDOWS), minUniverse: LP_MIN_UNIVERSE_POOLS, now: () => t });
+    const list = await api<AssetListResponse>('/api/assets?timeframe=1h');
+    expect(list.lpStateByVenue!.raydium!.status).toBe('ranked');
+    expect(list.lpUniverseByVenue.raydium).toBe(4);
+    expect(venueOf(list.items.find((a) => a.mint === NVDAX)!, 'raydium')).toMatchObject({ usdc: null, sol: null });
+    script.fail = { raydium: 100 };
+    t += 70_000;
+    await core.tick();
+    const during = await api<AssetListResponse>('/api/assets?timeframe=1h');
+    expect(during.lpStateByVenue!.raydium!.status).toBe('refreshing');
+    expect(during.lpUniverseByVenue.raydium).toBe(4);
+    expect(venueOf(during.items.find((a) => a.mint === NVDAX)!, 'raydium')).toMatchObject({ usdc: null, sol: null });
+  });
+
+  it('filters never re-rank: the same scores and universes whatever DEX, quote or minimum-fee filter is applied', async () => {
+    let t = Date.now();
+    const { api } = await seed({ windows: complete(ALL_WINDOWS), now: () => t });
+    const scoresOf = (l: AssetListResponse) => Object.fromEntries(l.items.flatMap((a) => a.lpVenues.flatMap((v) => [v.usdc, v.sol].filter((b) => b).map((b) => [b!.address, b!.lp.score]))));
+    const base = await api<AssetListResponse>('/api/assets?timeframe=1h');
+    for (const q of ['dex=raydium', 'quote=SOL', 'minFees=100', 'dex=orca&quote=USDC', 'sort=lp_usdc_raydium']) {
+      t += 2_000; // past the 1 s ranking cache: re-ranked from the same inputs
+      const f = await api<AssetListResponse>(`/api/assets?timeframe=1h&${q}`);
+      expect(f.lpUniverseByVenue).toEqual(base.lpUniverseByVenue);
+      const s = scoresOf(f);
+      for (const [address, score] of Object.entries(s)) expect(score).toBe(scoresOf(base)[address]);
+    }
+  });
+
+  it('repeated Markets requests read the collector (windows) only: no extra source calls, no RPC dependency at all', async () => {
+    let reads = 0;
+    const windows: Windows = (a, n) => {
+      reads++;
+      return complete(ALL_WINDOWS)(a, n);
+    };
+    const t = Date.now();
+    const { api, calls } = await seed({ windows, now: () => t });
+    await api<AssetListResponse>('/api/assets?timeframe=1h');
+    const sourceCalls = calls.length;
+    reads = 0;
+    for (let i = 0; i < 20; i++) await api<AssetListResponse>('/api/assets?timeframe=1h');
+    // Within the refresh cadence, 20 page loads fetch nothing new from the DEX sources…
+    expect(calls.length).toBe(sourceCalls);
+    // …and only read the collector's verified windows (the live core has no RPC client: LiveDeps carries none).
+    expect(reads).toBeGreaterThan(0);
+  });
+});
+
+describe('LP Score rankings run in the background, with no user session', () => {
+  const TFS = ['5m', '1h', '6h', '24h'] as const;
+  const host = (u: string) => new URL(u).host;
+  const venueOf = (a: AssetListItem, f: string) => a.lpVenues.find((v) => v.family === f)!;
+
+  for (const [family, address, hostRe] of [
+    ['raydium', R_USDC, /raydium/],
+    ['orca', O_USDC, /orca/],
+  ] as const) {
+    it(`${family} rankings refresh with zero Markets requests: every timeframe, on its cadence, from its own HTTP API and the collector's windows`, async () => {
+      let t = Date.now();
+      let reads = 0;
+      const windows: Windows = (a, n) => (reads++, complete(ALL_WINDOWS)(a, n));
+      const { core, calls } = await seed({ windows, now: () => t, request: false });
+      expect(core.stats().interestedAssets).toBe(0); // nobody has ever asked
+      for (const tf of TFS) expect(core.lpUniverse(tf, t).stateByVenue[family]).toEqual({ status: 'ranked', rankedAt: t });
+      expect(core.lpUniverse('1h', t).scores.get(address)).toMatchObject({ family, feeSource: 'onchain' });
+      expect(calls.some((u) => hostRe.test(host(u)))).toBe(true);
+      expect(reads).toBeGreaterThan(0); // verified on-chain windows, read from the collector
+      // 30 s later nothing is due: no source call, no new ranking.
+      const n = calls.length;
+      t += 30_000;
+      await core.tick();
+      expect(calls.length).toBe(n);
+      expect(core.lpUniverse('1h', t).stateByVenue[family]!.rankedAt).toBe(t - 30_000);
+      // One minute after the first pass: 5M and 1H are re-ranked from re-fetched pools; 6H and 24H keep theirs (5 min).
+      t += 30_000;
+      await core.tick();
+      expect(calls.slice(n).some((u) => hostRe.test(host(u)))).toBe(true);
+      for (const tf of ['5m', '1h'] as const) expect(core.lpUniverse(tf, t).stateByVenue[family]).toEqual({ status: 'ranked', rankedAt: t });
+      for (const tf of ['6h', '24h'] as const) expect(core.lpUniverse(tf, t).stateByVenue[family]).toEqual({ status: 'ranked', rankedAt: t - 60_000 });
+      t += 4 * 60_000;
+      await core.tick();
+      for (const tf of TFS) expect(core.lpUniverse(tf, t).stateByVenue[family]).toEqual({ status: 'ranked', rankedAt: t });
+    });
+  }
+
+  it('an idle night longer than every retained lifetime keeps every DEX ranked; the first Markets request reads the existing rankings and ranks nothing', async () => {
+    let t = Date.now();
+    const { core, api, calls } = await seed({ windows: complete(ALL_WINDOWS), now: () => t, request: false });
+    // 7 hours (> the 6 h 24H lifetime) without a single Markets request; the alarm loop keeps ticking.
+    for (let i = 0; i < 7 * 60; i++) {
+      t += 60_000;
+      await core.tick();
+    }
+    const lastPass = core.stats().rankingPass!.at;
+    expect(lastPass).toBe(t);
+    for (const tf of TFS) for (const f of ['meteora', 'raydium', 'orca']) expect(core.lpUniverse(tf, t).stateByVenue[f]!.status).toBe('ranked');
+    // The first visitor of the morning: scores at once, ranked by the background pass (not by this request).
+    t += 5_000;
+    const rankNow = vi.spyOn(core, 'rankNow');
+    const list = await api<AssetListResponse>('/api/assets?timeframe=1h');
+    expect(rankNow).not.toHaveBeenCalled();
+    for (const f of ['meteora', 'raydium', 'orca']) expect(list.lpStateByVenue![f]).toEqual({ status: 'ranked', rankedAt: lastPass });
+    const nv = list.items.find((a) => a.mint === NVDAX)!;
+    for (const f of ['meteora', 'raydium', 'orca']) expect(venueOf(nv, f)).toMatchObject({ ready: true, status: 'ranked', rankedAt: lastPass });
+    expect(venueOf(nv, 'raydium').usdc!.address).toBe(R_USDC);
+    expect(venueOf(nv, 'orca').usdc!.address).toBe(O_USDC);
+    expect(renderToStaticMarkup(createElement(AssetCard, { a: nv, timeframe: '1h', lpReady: true, othersOpen: false, onToggleOthers: () => undefined }))).not.toMatch(/scores (warming up|expired)/);
+    // Twenty more page loads: still no ranking, and nothing is fetched again within the refresh cadence.
+    const afterFirst = calls.length;
+    for (let i = 0; i < 20; i++) await api<AssetListResponse>('/api/assets?timeframe=1h');
+    expect(rankNow).not.toHaveBeenCalled();
+    expect(calls.length).toBe(afterFirst);
+    expect(core.stats().rankingPass!.at).toBe(lastPass);
+  });
+
+  it('expired means the background could not rank: a DEX whose API keeps failing expires after its lifetime; the others stay ranked', async () => {
+    let t = Date.now();
+    const { core, script } = await seed({ windows: complete(ALL_WINDOWS), now: () => t, request: false });
+    script.fail = { orca: 100_000 };
+    // Once its last fetched values pass 60 s, Orca's ranking can no longer be refreshed: its last one is retained…
+    for (let i = 0; i < 2; i++) {
+      t += 60_000;
+      await core.tick();
+    }
+    const held = core.lpUniverse('1h', t).stateByVenue.orca!;
+    expect(held.status).toBe('refreshing');
+    const rankedAt = held.rankedAt!;
+    // …for the 1H lifetime, then it expires honestly.
+    while (t <= rankedAt + LP_RETAIN_MS['1h']) {
+      t += 60_000;
+      await core.tick();
+    }
+    const u = core.lpUniverse('1h', t);
+    expect(u.stateByVenue.orca).toEqual({ status: 'expired', rankedAt });
+    expect(u.stateByVenue.raydium).toEqual({ status: 'ranked', rankedAt: t });
+    expect(u.stateByVenue.meteora).toEqual({ status: 'ranked', rankedAt: t });
   });
 });

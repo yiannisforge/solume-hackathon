@@ -258,7 +258,7 @@ export const AssetCard = memo(function AssetCard({ a, timeframe, lpReady, others
           <TrendBox points={a.sparkline} timeframeLabel={tf} {...(live ? { trend: change } : {})} />
         </div>
         <div className="card-lp">
-          <LpMatrix venues={scores} quotes={quotes} timeframe={timeframe} transferFee={a.transferFee} states={states} />
+          <LpMatrix venues={scores} quotes={quotes} timeframe={timeframe} transferFee={a.transferFee} states={states} now={now} />
         </div>
         <div className="card-meta">
           <dl className="card-details">

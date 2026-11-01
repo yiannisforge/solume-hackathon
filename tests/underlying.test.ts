@@ -645,6 +645,7 @@ describe('research capture reuses live state and batches Meteora listings', () =
       { mint: C, pools: [{ address: pc.address, dexId: 'meteora-damm-v2', baseMint: C, quoteMint: USDC, poolCreatedAt: null }] },
     ]);
     const r1 = await core.refreshForResearch();
+    core.rankNow('1h'); // as the live object does right after the capture's refresh
     const listCalls = () => calls.filter((u) => u.includes('filter_by='));
     const perAssetCalls = () => calls.filter((u) => u.includes('query='));
     // DLMM: X side + Y side for {A, B}; DAMM v2: X + Y for {C} → 4 list calls, no per-asset listing, no Jupiter headline calls needed for the fake.

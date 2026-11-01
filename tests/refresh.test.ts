@@ -62,6 +62,9 @@ async function seed(opts: { now: () => number; extraAssets?: number }) {
   let release: (() => void) | null = null;
   let held: Promise<void> | null = null;
   const failing = new Set<string>();
+  // A failing asset fails everywhere Meteora answers for it: its own listing, the batched listing (background ranking:
+  // its pools are left out), and a direct fetch of one of its pools.
+  const poolsOf = (mint: string) => ((script.dlmm![mint] ?? []) as { address: string }[]).map((p) => p.address);
   const fetchFn: FetchFn = async (url, init) => {
     const u = new URL(url);
     const q = u.searchParams.get('query');
@@ -69,7 +72,12 @@ async function seed(opts: { now: () => number; extraAssets?: number }) {
       if (failing.has(q)) return new Response('unavailable', { status: 503 });
       if (held) await held;
     }
-    return inner(url, init);
+    if ([...failing].some((m) => poolsOf(m).some((a) => u.pathname.endsWith(`/pools/${a}`)))) return new Response('unavailable', { status: 503 });
+    const res = await inner(url, init);
+    if (!u.searchParams.get('filter_by') || failing.size === 0) return res;
+    const body = (await res.json()) as { data: { token_x: { address: string }; token_y: { address: string } }[] };
+    const data = body.data.filter((p) => !failing.has(p.token_x.address) && !failing.has(p.token_y.address));
+    return Response.json({ ...body, total: data.length, data });
   };
   const core = liveCore({ tokens, fetchFn, now: opts.now, awaitBackground: true });
   core.setUniverse(await loadLiveUniverse(ctx.db));
@@ -157,7 +165,7 @@ describe('stale-while-revalidate', () => {
     expect(gone.pools.map((p) => p.address)).toEqual([M_SOL]);
   });
 
-  it('LP readiness has hysteresis: once served, scores stay served through a transient coverage dip (≥ 75 %), not below', async () => {
+  it('a coverage dip serves the previous complete ranking (refreshing), never a partial one; it expires after its lifetime', async () => {
     let t = Date.now();
     const { api, core, failing, extra } = await seed({ now: () => t, extraAssets: 4 }); // 5 assets × 2 pools = 10 pools
     await api<AssetListResponse>('/api/assets?timeframe=1h&limit=1');
@@ -169,18 +177,31 @@ describe('stale-while-revalidate', () => {
     await core.tick();
     const dip = await api<AssetListResponse>('/api/assets?timeframe=1h');
     expect(dip.lpReady).toBe(true);
-    expect(dip.items.find((a) => a.mint === TTWO)!.bestLpUsdc).not.toBeNull();
-    // Two more fail: 4 / 10 → not ready (and never served against a partial universe).
+    expect(dip.lpStateByVenue!.meteora!.status).toBe('refreshing'); // 80 % is not a complete universe: no re-rank
+    const ttwo = dip.items.find((a) => a.mint === TTWO)!.bestLpUsdc;
+    expect(ttwo).not.toBeNull();
+    // Two more fail: 4 / 10 live — the previous complete ranking is still what is served (same score), not a partial one.
     failing.add(extra[1]!.mint);
     failing.add(extra[2]!.mint);
     t += 61_000;
     await core.tick();
     const off = await api<AssetListResponse>('/api/assets?timeframe=1h');
-    expect(off.lpReady).toBe(false);
-    // Recovery: everything answers again → ready once ≥ 90 % is live.
+    expect(off.lpReady).toBe(true);
+    expect(off.lpStateByVenue!.meteora!.status).toBe('refreshing');
+    expect(off.items.find((a) => a.mint === TTWO)!.bestLpUsdc!.lp).toEqual(ttwo!.lp);
+    // Past the 1H lifetime with no complete replacement: expired, no score.
+    t += 60 * 60_000;
+    await core.tick();
+    const stale = await api<AssetListResponse>('/api/assets?timeframe=1h');
+    expect(stale.lpReady).toBe(false);
+    expect(stale.lpStateByVenue!.meteora!.status).toBe('expired');
+    expect(stale.items.find((a) => a.mint === TTWO)!.bestLpUsdc).toBeNull();
+    // Recovery: everything answers again → ranked anew once ≥ 90 % is live.
     failing.clear();
     t += 61_000;
     await core.tick();
-    expect((await api<AssetListResponse>('/api/assets?timeframe=1h')).lpReady).toBe(true);
+    const back = await api<AssetListResponse>('/api/assets?timeframe=1h');
+    expect(back.lpReady).toBe(true);
+    expect(back.lpStateByVenue!.meteora!.status).toBe('ranked');
   });
 });

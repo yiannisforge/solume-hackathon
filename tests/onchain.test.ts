@@ -18,7 +18,7 @@ import { quoteTurnover, type TrackedPool } from '../src/worker/onchain/turnover'
 import accounts from './fixtures/onchain-pool-accounts.json';
 import expected from './fixtures/onchain-expected.json';
 import notes from './fixtures/onchain-notifications.json';
-import { USDC, WSOL } from './helpers';
+import { USDC, WSOL, dexApis, liveCore, raydiumPoolJson } from './helpers';
 
 type Note = (typeof notes)[number];
 type Account = { owner: string; data: string };
@@ -836,6 +836,53 @@ describe('on-chain collector under a constrained free RPC (scheduling)', () => {
     h.rpc.cap = null;
     await settle(h, 6);
     expect(h.c.stats.backfilledGaps).toBe(fill.length);
+  });
+
+  it('reading windows / verification (what every page request does) sends no RPC and schedules nothing', async () => {
+    const h = harness();
+    const ps = many(10, 1);
+    h.c.setPools(ps, new Map(), new Map(ps.map((p) => [p.address, 120_000])));
+    await settle(h, 30);
+    const sent = h.rpc.calls.length;
+    const audits = h.c.stats.audits;
+    const gaps = h.c.diagnostics([]).gapsQueued;
+    for (let i = 0; i < 20; i++)
+      for (const p of ps) {
+        h.c.windows(p.address);
+        h.c.verification(p.address);
+      }
+    expect(h.rpc.calls.length).toBe(sent);
+    expect(h.c.stats.audits).toBe(audits);
+    expect(h.c.diagnostics([]).gapsQueued).toBe(gaps);
+  });
+
+  it('background LP Score ranking reads the verified windows only: no RPC, no audit, no backfill — whatever its cadence', async () => {
+    const h = harness();
+    const ps = many(10, 1);
+    h.c.setPools(ps, new Map(), new Map(ps.map((p) => [p.address, 120_000])));
+    await settle(h, 30);
+    const sent = h.rpc.calls.length;
+    const audits = h.c.stats.audits;
+    const backfills = h.c.stats.backfillSteps;
+    const gaps = h.c.diagnostics([]).gapsQueued;
+    let reads = 0;
+    const core = liveCore({
+      now: h.now,
+      windows: (a, n) => (reads++, h.c.windows(a, n)),
+      awaitBackground: true,
+      fetchFn: dexApis({ raydium: ps.map((p) => raydiumPoolJson({ id: p.address, mintA: p.assetMint, symA: 'TTWO', mintB: USDC, symB: 'USDC', feeRate: 0.0025, dayVolume: 50_000, tvl: 100_000 })) }, []),
+    });
+    core.setUniverse([{ mint: pool.assetMint, pools: ps.map((p) => ({ address: p.address, dexId: 'raydium-clmm', baseMint: p.assetMint, quoteMint: USDC, poolCreatedAt: null })) }]);
+    for (let i = 0; i < 12; i++) {
+      h.advance(60_000);
+      await core.tick(); // the collector itself is not ticked: only the background ranking runs
+    }
+    expect(core.stats().rankingPass).not.toBeNull();
+    expect(reads).toBeGreaterThan(0);
+    expect(h.rpc.calls.length).toBe(sent);
+    expect(h.c.stats.audits).toBe(audits);
+    expect(h.c.stats.backfillSteps).toBe(backfills);
+    expect(h.c.diagnostics([]).gapsQueued).toBe(gaps);
   });
 
   it('a gap that can no longer affect any served window is dropped without spending a request', async () => {
