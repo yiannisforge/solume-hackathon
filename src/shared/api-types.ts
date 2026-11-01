@@ -79,6 +79,11 @@ export interface AssetListItem {
   priceUsd: number | null;
   priceChange: number | null;
   volume: number | null;
+  /**
+   * Why `volume` is null although the headline is live: Jupiter's nested window figures contradicted each other, or its
+   * figure for the window came from an update older than the window (withheld, never corrected).
+   */
+  volumeIssue?: 'source_inconsistent' | 'source_stale' | null;
   /** Number of eligible SOL/USDC pools (structural). */
   poolCount: number;
   dexes: DexPresence[];

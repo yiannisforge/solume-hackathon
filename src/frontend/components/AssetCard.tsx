@@ -14,6 +14,12 @@ import { PoolHead, PoolRow, VenueStateRow, venueState } from './PoolRows';
 import { TrendBox } from './Sparkline';
 import { TransferFeeText } from './TransferFee';
 import { DexVolume, TOKEN_VOLUME_TEXT } from './DexVolume';
+
+/** Why a live headline shows no token volume: the source's figure is not trustworthy for this window, so none is shown. */
+const VOLUME_ISSUE_TEXT: Record<NonNullable<AssetListItem['volumeIssue']>, (tf: string) => string> = {
+  source_inconsistent: (tf) => `${tf} token volume withheld: Jupiter's rolling windows currently contradict each other (a shorter window reports more volume than a longer one that contains it), so no ${tf} figure is shown until they agree.`,
+  source_stale: (tf) => `${tf} token volume withheld: Jupiter last updated this token longer ago than ${tf}, so its ${tf} figure no longer describes the last ${tf}.`,
+};
 import { UnderlyingBlock } from './Underlying';
 
 const STRENGTH_LABEL: Record<string, string> = {
@@ -252,7 +258,9 @@ export const AssetCard = memo(function AssetCard({ a, timeframe, lpReady, others
             <dt title={`${tf} token volume: ${TOKEN_VOLUME_TEXT}`}>
               {tf} token volume
             </dt>
-            <dd className="num strong">{live ? formatUsdCompact(a.volume) : '—'}</dd>
+            <dd className="num strong" title={live && a.volumeIssue ? VOLUME_ISSUE_TEXT[a.volumeIssue](tf) : undefined}>
+              {live ? formatUsdCompact(a.volume) : '—'}
+            </dd>
           </div>
         </dl>
         <UnderlyingBlock u={a.underlying} tokenLive={live} />

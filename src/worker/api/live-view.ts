@@ -58,6 +58,8 @@ export function underlyingFallback(m: UnderlyingMapping, reason: UnderlyingUnava
 
 /** Headline tokens kept live per list request (all assets with markets fit; "include all" is capped). */
 const MAX_LIVE_TOKENS = 400;
+/** The longest a stored (cron) token volume still orders an asset that is not live: the window's own length. */
+const STORED_VOLUME_MAX_AGE_MS: Record<Timeframe, number> = { '5m': 5 * 60_000, '1h': 3_600_000, '6h': 6 * 3_600_000, '24h': 24 * 3_600_000 };
 
 const isLive = (at: number | null | undefined, now: number) => at !== null && at !== undefined && now - at <= LIVE_MAX_AGE_MS;
 
@@ -297,7 +299,9 @@ function rankValue(r: AssetWithRanking, live: LiveResponse, q: AssetListQuery): 
   const tf = q.timeframe;
   switch (q.sort) {
     case 'volume':
-      return t ? t.volume[tf] : (r[`t_vol_${tf}` as const] ?? 0);
+      // Not live: the stored figure orders the asset only while it still describes its window (a 5M volume fetched
+      // 20 minutes ago describes nothing now); otherwise it sorts with the unavailable values, last.
+      return t ? t.volume[tf] : r.t_at !== null && live.now - r.t_at <= STORED_VOLUME_MAX_AGE_MS[tf] ? r[`t_vol_${tf}` as const] : null;
     case 'change':
       return t ? t.priceChange[tf] : r[`t_chg_${tf}` as const];
     case 'price':
@@ -456,6 +460,7 @@ function assetItem(
     priceUsd: stats?.priceUsd ?? null,
     priceChange: stats?.priceChange[tf] ?? null,
     volume: stats ? stats.volume[tf] : null,
+    volumeIssue: stats?.volumeStale?.includes(tf) ? 'source_stale' : stats?.volumeInconsistent?.includes(tf) ? 'source_inconsistent' : null,
     poolCount: r.pool_count ?? 0,
     dexes: dexPresence(r),
     split,

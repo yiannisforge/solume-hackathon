@@ -22,6 +22,8 @@ export interface RankingColumns {
   liquidity_usd: number | null;
   has_new_pool: number;
   t_price: number | null;
+  /** When the stored token-market row was fetched (the sort-only fallback ignores short windows older than themselves). */
+  t_at: number | null;
   t_vol_5m: number | null;
   t_vol_1h: number | null;
   t_vol_6h: number | null;
@@ -69,7 +71,7 @@ export function newPoolAddresses(pools: readonly Pick<PoolWithStateRow, 'address
 function assetSelect(now: number): string {
   return `SELECT a.*, s.pool_count, s.dex_ids, s.dex_breakdown_json, s.sparkline_json, s.liquidity_usd,
          ${newPoolExistsSql('a.mint', now - NEW_POOL_WINDOW_MS)} AS has_new_pool,
-         t.price_usd AS t_price,
+         t.price_usd AS t_price, t.captured_at AS t_at,
          t.volume_5m AS t_vol_5m, t.volume_1h AS t_vol_1h, t.volume_6h AS t_vol_6h, t.volume_24h AS t_vol_24h,
          t.change_5m AS t_chg_5m, t.change_1h AS t_chg_1h, t.change_6h AS t_chg_6h, t.change_24h AS t_chg_24h`;
 }

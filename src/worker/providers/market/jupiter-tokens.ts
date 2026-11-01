@@ -28,6 +28,10 @@ export interface TokenMarketStats {
   priceChange: Record<Timeframe, number | null>;
   /** Token icon Jupiter lists (https only); a logo fallback for assets whose catalogue has none. */
   iconUrl?: string | null;
+  /** Windows withheld (volume null) because Jupiter's nested figures contradict each other (see inconsistentWindows). */
+  volumeInconsistent?: Timeframe[];
+  /** Windows withheld because Jupiter last updated the token longer ago than the window: their trades have left it (see staleWindows). */
+  volumeStale?: Timeframe[];
 }
 
 const windowSchema = z
@@ -57,27 +61,79 @@ const WINDOW_KEYS: Record<Timeframe, 'stats5m' | 'stats1h' | 'stats6h' | 'stats2
   '24h': 'stats24h',
 };
 
+/**
+ * Nested rolling windows: every trade in the last 5 minutes is also in the last hour, 6 hours and 24 hours, so
+ * 5M ≤ 1H ≤ 6H ≤ 24H. Jupiter refreshes its windows asynchronously, so a shorter window may briefly exceed a longer one
+ * by a little; beyond this tolerance the figures contradict each other.
+ */
+export const NESTED_VOLUME_TOLERANCE = { ratio: 1.1, usd: 100 } as const;
+const NESTED: readonly Timeframe[] = ['5m', '1h', '6h', '24h'];
+
+/**
+ * Windows involved in a gross contradiction (a shorter window's volume above a longer one's beyond the tolerance):
+ * both sides, since which one is wrong cannot be told from the figures. Compares Jupiter's windows with each other
+ * only — never with Solume's tracked DEX volume (untracked venues legitimately make token volume larger).
+ */
+export function inconsistentWindows(volume: Readonly<Record<Timeframe, number | null>>): Timeframe[] {
+  const bad = new Set<Timeframe>();
+  for (let i = 0; i < NESTED.length; i++) {
+    for (let j = i + 1; j < NESTED.length; j++) {
+      const short = volume[NESTED[i]!];
+      const long = volume[NESTED[j]!];
+      if (short === null || long === null) continue;
+      if (short > long * NESTED_VOLUME_TOLERANCE.ratio + NESTED_VOLUME_TOLERANCE.usd) {
+        bad.add(NESTED[i]!);
+        bad.add(NESTED[j]!);
+      }
+    }
+  }
+  return NESTED.filter((tf) => bad.has(tf));
+}
+
+const WINDOW_MS: Record<Timeframe, number> = { '5m': 5 * 60_000, '1h': 3_600_000, '6h': 6 * 3_600_000, '24h': 24 * 3_600_000 };
+
+/**
+ * Jupiter computes a token's windows when it updates the token (`updatedAt`). A window reporting volume from an update
+ * older than the window itself no longer describes it — those trades have since left it — so it is withheld. (An
+ * empty window from an old update stays 0: Jupiter updates a token when it trades, so no update means no new trades.
+ * Sampled 2026-11-01: every non-zero 5M figure came from an update under 5 minutes old.)
+ */
+export function staleWindows(volume: Readonly<Record<Timeframe, number | null>>, providerUpdatedAt: number | null, capturedAt: number): Timeframe[] {
+  if (providerUpdatedAt === null) return [];
+  return NESTED.filter((tf) => (volume[tf] ?? 0) > 0 && capturedAt - providerUpdatedAt > WINDOW_MS[tf]);
+}
+
 export function normalizeJupiterStats(raw: unknown, capturedAt: number): TokenMarketStats | null {
   const parsed = tokenSchema.safeParse(raw);
   if (!parsed.success || !isSolanaAddress(parsed.data.id)) return null;
   const t = parsed.data;
   const volume = {} as Record<Timeframe, number | null>;
   const priceChange = {} as Record<Timeframe, number | null>;
+  // Each timeframe reads only its own window (5M stats5m, 1H stats1h, 6H stats6h, 24H stats24h): buy + sell volume,
+  // never volumeChange, liquidity or another window — and no window ever stands in for a missing one.
   for (const tf of Object.keys(WINDOW_KEYS) as Timeframe[]) {
     const w = t[WINDOW_KEYS[tf]];
-    // A missing window means "no trades in that window" for Jupiter; 0 volume.
+    // A missing window means "no trades in that window" for Jupiter (sampled: never absent while a shorter window traded); 0 volume.
     volume[tf] = w ? (num(w.buyVolume) ?? 0) + (num(w.sellVolume) ?? 0) : 0;
     priceChange[tf] = w ? num(w.priceChange) : null;
   }
+  // Windows that no longer describe themselves, then contradictory nested windows, are withheld (—): never corrected or interpolated.
+  const providerUpdatedAt = parseTime(t.updatedAt);
+  const stale = staleWindows(volume, providerUpdatedAt, capturedAt);
+  for (const tf of stale) volume[tf] = null;
+  const inconsistent = inconsistentWindows(volume);
+  for (const tf of inconsistent) volume[tf] = null;
   return {
     mint: t.id,
     capturedAt,
-    providerUpdatedAt: parseTime(t.updatedAt),
+    providerUpdatedAt,
     priceUsd: num(t.usdPrice),
     liquidityUsd: num(t.liquidity),
     volume,
     priceChange,
     iconUrl: t.icon && /^https:\/\/\S+$/.test(t.icon) ? t.icon : null,
+    ...(inconsistent.length > 0 ? { volumeInconsistent: inconsistent } : {}),
+    ...(stale.length > 0 ? { volumeStale: stale } : {}),
   };
 }
 

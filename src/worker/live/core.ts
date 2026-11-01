@@ -558,6 +558,14 @@ export class LiveMarketCore {
     return p;
   }
 
+  /** Per mint: when a contradictory Jupiter volume was last logged (at most once per 10 minutes per mint). */
+  private readonly inconsistentLogged = new Map<string, number>();
+  private noteInconsistent(r: TokenMarketStats, at: number) {
+    if (at - (this.inconsistentLogged.get(r.mint) ?? 0) < 10 * 60_000) return;
+    this.inconsistentLogged.set(r.mint, at);
+    this.deps.log.warn('live.token_volume_inconsistent', { mint: r.mint, withheld: r.volumeInconsistent });
+  }
+
   /** Fetch headline stats (batched by 100); waits for batches already in flight for these mints. */
   refreshTokens(mints: string[]): Promise<void> {
     const waits = new Set<Promise<void>>();
@@ -571,8 +579,10 @@ export class LiveMarketCore {
       const run = (async () => {
         const at = this.deps.now();
         const rows = await this.deps.jupiter.getTokenStats(batch);
+        // Attributed by the exact mint Jupiter returns (never by position or symbol); a mint it did not return has no stats.
         const byMint = new Map(rows.map((r) => [r.mint, r]));
         for (const m of batch) this.tokens.set(m, { at, stats: byMint.get(m) ?? null });
+        for (const r of rows) if (r.volumeInconsistent) this.noteInconsistent(r, at);
       })()
         .catch((err: unknown) => this.deps.log.warn('live.tokens_failed', { mints: batch.length, error: errorMessage(err) }))
         .finally(() => batch.forEach((m) => this.tokenInflight.delete(m)));
