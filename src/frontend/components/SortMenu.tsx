@@ -1,5 +1,5 @@
 import { useCallback, useEffect, useRef, useState, type KeyboardEvent } from 'react';
-import { TIMEFRAME_LABEL_SHORT, parseVenueSort, venueSortKey, type SortDirection, type Timeframe, type VenueSortKind } from '../../shared/domain';
+import { TIMEFRAME_LABEL_SHORT, overallSortKey, parseOverallSort, parseVenueSort, venueSortKey, type SortDirection, type Timeframe, type VenueSortKind } from '../../shared/domain';
 import { dexFamilyName } from '../../shared/eligibility';
 import { QUOTE_KINDS, TRACKED_FAMILIES, type QuoteKind, type TrackedFamily } from '../../shared/venues';
 import { Icon } from './Icon';
@@ -31,12 +31,19 @@ const VENUE_KINDS: readonly { kind: VenueSortKind; label: string }[] = [
 ];
 
 /**
- * The sorts that make sense for the current selection: the asset sorts always, then one group per selected DEX with
- * its four pool sorts for each selected quote. Nothing cross-DEX: every venue sort reads one DEX's own figure.
+ * The sorts that make sense for the current selection: the asset sorts always; the All-DEXes pool sorts (defined over
+ * Meteora + Raydium + Orca: the cross-DEX LP Score ranking, and the highest single pool's LP fees, volume and Vol/TVL)
+ * only while all three DEXes are selected; then one group per selected DEX with its four pool sorts for each selected
+ * quote, each reading that DEX's own figure.
  */
 export function sortOptions(timeframe: Timeframe, dexes: readonly TrackedFamily[], quotes: readonly QuoteKind[]): SortOption[] {
   const tf = TIMEFRAME_LABEL_SHORT[timeframe];
   const out: SortOption[] = ASSET_SORTS.map((s) => ({ key: s.key, label: s.label(tf), group: 'Asset', naturalDirection: s.naturalDirection }));
+  if (TRACKED_FAMILIES.every((f) => dexes.includes(f))) {
+    for (const quote of QUOTE_KINDS.filter((q) => quotes.includes(q))) {
+      for (const k of VENUE_KINDS) out.push({ key: overallSortKey({ kind: k.kind, quote }), label: `${quote} ${k.label}`, group: `All DEXes · ${tf}`, naturalDirection: 'desc' });
+    }
+  }
   for (const family of TRACKED_FAMILIES.filter((f) => dexes.includes(f))) {
     const name = dexFamilyName(family);
     for (const quote of QUOTE_KINDS.filter((q) => quotes.includes(q))) {
@@ -60,6 +67,8 @@ export function sortLabel(sort: string, timeframe: Timeframe): string {
   const tf = TIMEFRAME_LABEL_SHORT[timeframe];
   const asset = ASSET_SORTS.find((s) => s.key === sort);
   if (asset) return asset.label(tf);
+  const overall = parseOverallSort(sort);
+  if (overall) return `${tf} Overall ${overall.quote} ${VENUE_KINDS.find((k) => k.kind === overall.kind)?.label ?? overall.kind}`;
   const vs = parseVenueSort(sort);
   if (vs) return `${dexFamilyName(vs.family)} ${vs.quote} ${VENUE_KINDS.find((k) => k.kind === vs.kind)?.label ?? vs.kind}`;
   if (sort === 'vol_tvl') return `${tf} Vol/TVL (Meteora)`;

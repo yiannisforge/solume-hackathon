@@ -289,6 +289,8 @@ interface PoolRowProps {
   transferFee?: TransferFeeView | null;
   /** The venue's top row of its quote (a violet edge, no chip). */
   primary?: boolean;
+  /** Overall scores are shown (all three DEXes selected): the LP tooltip also gives the pool's Overall score. */
+  overall?: boolean;
 }
 
 /** The pair cell's label: venue mark + quote + pool type and base fee; bin step, tick spacing and the address live in the tooltip. */
@@ -303,7 +305,7 @@ export function poolLabel(p: PoolView): { quote: string; detail: string | null; 
 }
 
 /** One tracked pool (Meteora, Raydium or Orca): venue and quote, selected-timeframe volume, LP fees, TVL, its venue-relative LP Score and ratios; only live (≤ 60 s) values. */
-export const PoolRow = memo(function PoolRow({ pool, timeframe, now, lpReady = true, transferFee, primary = false }: PoolRowProps) {
+export const PoolRow = memo(function PoolRow({ pool, timeframe, now, lpReady = true, transferFee, primary = false, overall = false }: PoolRowProps) {
   const tf = TIMEFRAME_LABEL_SHORT[timeframe];
   const p = liveOnly(pool, now);
   const r = poolRatios(p, timeframe);
@@ -350,7 +352,7 @@ export const PoolRow = memo(function PoolRow({ pool, timeframe, now, lpReady = t
         {formatUsdCompact(p.liquidityUsd)}
       </span>
       <span className="num" role="cell" data-label="LP Score">
-        <LpScoreCell lp={p.lp} timeframe={timeframe} ready={p.family === 'meteora' ? lpReady : true} transferFee={transferFee} liquidityUsd={p.liquidityUsd} reason={p.lpReason} />
+        <LpScoreCell lp={p.lp} timeframe={timeframe} ready={p.family === 'meteora' ? lpReady : true} transferFee={transferFee} liquidityUsd={p.liquidityUsd} reason={p.lpReason} overall={overall ? (p.lpOverall ?? null) : null} quote={p.quoteKind} />
       </span>
       <span className="num" role="cell" data-label="Yield">
         {r.yieldPct === null ? <span className="muted">—</span> : <span title={`${tf} LP fees / current liquidity (TVL), not annualised`}>{`${r.estimated ? '≈' : ''}${formatYield(r.yieldPct)}`}</span>}

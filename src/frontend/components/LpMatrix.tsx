@@ -1,9 +1,9 @@
-import type { BestLpView, LpVenueView, TransferFeeView } from '../../shared/api-types';
+import type { BestLpView, LpOverallQuoteView, LpOverallView, LpVenueView, OverallMetricView, TransferFeeView } from '../../shared/api-types';
 import { TIMEFRAME_LABEL_SHORT, type Timeframe } from '../../shared/domain';
 import { LP_MIN_UNIVERSE_POOLS } from '../../shared/lp-score';
 import { QUOTE_KINDS, type QuoteKind } from '../../shared/venues';
 import { formatUsdCompact } from '../lib/format';
-import { lpTier, lpTitle, scoreText } from './LpScore';
+import { OVERALL_VENUES_TEXT, formatTurnover, lpTier, lpTitle, scoreText } from './LpScore';
 
 /** Why a venue has nothing to score right now, in the card's own words (one line per venue, never a grid of dashes). */
 export interface VenueState {
@@ -35,6 +35,8 @@ interface LpMatrixProps {
   states?: Readonly<Record<string, VenueState | undefined>>;
   /** Client clock for "last ranked … ago" (the card's live clock; without it, no age is shown). */
   now?: number;
+  /** Overall (cross-DEX) scores: a row above the venues; passed only while all three DEXes are selected. */
+  overall?: LpOverallView | null;
 }
 
 /**
@@ -43,7 +45,7 @@ interface LpMatrixProps {
  * and TVL" is answered in one glance. Scores are venue-relative; the block never names a cross-DEX winner. A venue
  * with nothing to score shows one state line (warming, insufficient universe, not monitored), not a row of dashes.
  */
-export function LpMatrix({ venues, quotes, timeframe, transferFee, states = {}, now }: LpMatrixProps) {
+export function LpMatrix({ venues, quotes, timeframe, transferFee, states = {}, now, overall = null }: LpMatrixProps) {
   const tf = TIMEFRAME_LABEL_SHORT[timeframe];
   const shownQuotes = QUOTE_KINDS.filter((q) => quotes.includes(q));
   const cols = shownQuotes.length;
@@ -60,6 +62,7 @@ export function LpMatrix({ venues, quotes, timeframe, transferFee, states = {}, 
           </span>
         ))}
       </div>
+      {overall ? <OverallRow overall={overall} quotes={shownQuotes} timeframe={timeframe} transferFee={transferFee} now={now} /> : null}
       {venues.map((v) => {
         const cells = shownQuotes.map((q) => (q === 'SOL' ? v.sol : v.usdc));
         const state = states[v.family];
@@ -97,6 +100,101 @@ export function LpMatrix({ venues, quotes, timeframe, transferFee, states = {}, 
       })}
     </div>
   );
+}
+
+/**
+ * OVERALL: per quote, the asset's best pool in that quote's cross-DEX universe (Meteora, Raydium and Orca ranked
+ * together). Its own ranking — not the highest venue score below it. The tooltip names the winning DEX and pool.
+ */
+function OverallRow({ overall, quotes, timeframe, transferFee, now }: { overall: LpOverallView; quotes: readonly QuoteKind[]; timeframe: Timeframe; transferFee?: TransferFeeView | null; now?: number }) {
+  const tf = TIMEFRAME_LABEL_SHORT[timeframe];
+  const parts = quotes.map((q) => (q === 'SOL' ? overall.sol : overall.usdc));
+  const rankedAt = Math.max(0, ...parts.map((p) => p.rankedAt ?? 0)) || null;
+  const ranked = rankedAt && now !== undefined ? `Overall LP Score last ranked ${rankedAgo(rankedAt, now)} ago` : null;
+  const ready = parts.some((p) => p.ready);
+  const refreshing = parts.some((p) => p.ready && p.status === 'refreshing');
+  const nothing = parts.every((p) => !p.best);
+  // Warming only when Overall was never ranked; a ranking past its lifetime says so (and when it was ranked).
+  const why = !ready
+    ? parts.some((p) => p.status === 'expired')
+      ? { kind: 'expired', text: rankedAt && now !== undefined ? `Overall scores expired · last ranked ${rankedAgo(rankedAt, now)} ago` : 'Overall scores expired · no current ranking' }
+      : { kind: 'warming', text: 'Overall scores warming up' }
+    : parts.every((p) => p.universe < LP_MIN_UNIVERSE_POOLS)
+      ? { kind: 'insufficient', text: `insufficient universe · ${Math.max(...parts.map((p) => p.universe))} of ${LP_MIN_UNIVERSE_POOLS} pools traded` }
+      : null;
+  return (
+    <div className={`lpm-row is-overall ${nothing ? 'is-empty' : ''}`.trim()} role="row">
+      <span
+        className="lpm-venue"
+        role="rowheader"
+        title={`${tf} Overall LP Scores: each quote's eligible pools on ${OVERALL_VENUES_TEXT} ranked together with the same formula. A separate ranking from the venue scores below — not their maximum.${ranked ? `\n\n${ranked}${refreshing ? ' — a new ranking is being prepared; these scores stay until it replaces them.' : '.'}` : ''}`}
+      >
+        OVERALL
+        {refreshing ? <span className="lpm-refresh">refreshing</span> : null}
+      </span>
+      {nothing && why ? (
+        <span className={`lpm-state state-${why.kind}`} role="cell" title={why.text} style={{ gridColumn: `span ${quotes.length}` }}>
+          {why.text}
+        </span>
+      ) : (
+        parts.map((p, i) => <OverallCell key={quotes[i]} part={p} quote={quotes[i]!} timeframe={timeframe} transferFee={transferFee} ranked={ranked} />)
+      )}
+    </div>
+  );
+}
+
+function OverallCell({ part, quote, timeframe, transferFee, ranked }: { part: LpOverallQuoteView; quote: QuoteKind; timeframe: Timeframe; transferFee?: TransferFeeView | null; ranked: string | null }) {
+  const tf = TIMEFRAME_LABEL_SHORT[timeframe];
+  const best = part.best;
+  if (!best) {
+    const why = !part.ready
+      ? `Overall ${quote} LP Scores are ${part.status === 'expired' ? 'expired' : 'warming up'}`
+      : part.universe < LP_MIN_UNIVERSE_POOLS
+        ? `Insufficient active pool universe: only ${part.universe} ${quote} ${part.universe === 1 ? 'pool' : 'pools'} traded across ${OVERALL_VENUES_TEXT} in the last ${tf} (${LP_MIN_UNIVERSE_POOLS} needed), so no Overall ${quote} ${tf} LP Score is published`
+        : `No ${quote}-quoted pool of this asset can be scored for ${tf} right now`;
+    return (
+      <span className="lpm-cell is-none" role="cell" title={why}>
+        <span className="lpm-score muted">—</span>
+      </span>
+    );
+  }
+  const title = [
+    `Overall ${quote} LP Score · ${scoreText(best.lp)}`,
+    `Best pool: ${best.dexName}${best.pair ? ` · ${best.pair}` : ''}${best.info ? ` (${best.info})` : ''}`,
+    `Ranked against ${part.universe} traded ${quote} pools across ${OVERALL_VENUES_TEXT}`,
+    part.venueScore !== null ? `That pool's ${best.dexName} venue LP Score: ${part.venueScore} (ranked within ${best.dexName} only)` : null,
+    ...metricLines(part, tf),
+    '',
+    lpTitle(best.lp, timeframe, transferFee),
+    ranked ? `\n${ranked}` : null,
+  ]
+    .filter((l): l is string => l !== null)
+    .join('\n');
+  return (
+    <span className="lpm-cell" role="cell" title={title}>
+      <span className={`lpm-score lp-score ${lpTier(best.lp.score)} ${best.lp.estimated ? 'is-est' : ''}`}>{scoreText(best.lp)}</span>
+      <span className="lpm-sub">
+        <span className={`lpm-src dex-${best.family}`} title={`Best pool on ${best.dexName}`}>
+          {best.dexName}
+        </span>
+        <span className="lpm-fees" title={`${tf} LP-attributable fees of that pool`}>
+          {best.lp.estimated ? '≈' : ''}
+          {formatUsdCompact(best.lp.lpFeesUsd)}
+        </span>
+      </span>
+    </span>
+  );
+}
+
+/** The highest single-pool LP fees, volume and Vol/TVL of the quote across the three DEXes, each with its pool. */
+function metricLines(part: LpOverallQuoteView, tf: string): string[] {
+  const where = (m: OverallMetricView) => `${m.dexName}${m.pair ? ` · ${m.pair}` : ''}`;
+  const out: string[] = [];
+  if (part.lpFees || part.poolVolume || part.volTvl) out.push('', `Highest single pool across ${OVERALL_VENUES_TEXT}:`);
+  if (part.lpFees) out.push(`${tf} LP fees ${formatUsdCompact(part.lpFees.value)} — ${where(part.lpFees)}`);
+  if (part.poolVolume) out.push(`${tf} pool volume ${formatUsdCompact(part.poolVolume.value)} — ${where(part.poolVolume)}`);
+  if (part.volTvl) out.push(`${tf} Vol/TVL ${formatTurnover(part.volTvl.value)} — ${where(part.volTvl)}`);
+  return out;
 }
 
 function MatrixCell({ best, venue, quote, timeframe, transferFee, ranked }: { best: BestLpView | null; venue: LpVenueView; quote: QuoteKind; timeframe: Timeframe; transferFee?: TransferFeeView | null; ranked: string | null }) {

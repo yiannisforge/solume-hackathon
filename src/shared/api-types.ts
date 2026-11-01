@@ -107,6 +107,12 @@ export interface AssetListItem {
    * Meteora's entries equal bestLpSol / bestLpUsdc. Empty while nothing is scoreable or outside scope.
    */
   lpVenues: LpVenueView[];
+  /**
+   * Overall LP Score per quote: the asset's best pool in that quote's cross-DEX universe (every eligible pool of
+   * Meteora, Raydium and Orca ranked together) — its own ranking, never the maximum of the venue scores. null outside
+   * the three-DEX scope (and from older responses).
+   */
+  lpOverall?: LpOverallView | null;
   /** Token links (explorers, GMGN). */
   links: ExternalLink[];
   isNew: boolean;
@@ -134,6 +140,44 @@ export interface AssetListResponse {
   lpUniverseByVenue: Record<string, number>;
   /** Per DEX family: ranking state (ranked / refreshing with the previous ranking / warming / expired) and when it was ranked. */
   lpStateByVenue?: Record<string, LpRankingState>;
+  /** Per quote: Overall (cross-DEX) ranking state and its traded-pool population. */
+  lpOverallState?: Partial<Record<'SOL' | 'USDC', LpRankingState>>;
+  lpOverallUniverse?: Partial<Record<'SOL' | 'USDC', number>>;
+}
+
+/** One quote's Overall LP Score for an asset. */
+export interface LpOverallQuoteView {
+  /** An Overall ranking is served: current, or the previous one while it refreshes. */
+  ready: boolean;
+  status: LpRankingStatus;
+  /** When the served (expired: the last) Overall ranking was computed; null = never ranked. */
+  rankedAt: number | null;
+  /** Scoreable pools of this quote across Meteora, Raydium and Orca that traded in the timeframe (the percentile population). */
+  universe: number;
+  /** The asset's highest-scoring pool in the Overall universe (family = its DEX; lp.family = 'overall'); null = none scored. */
+  best: BestLpView | null;
+  /** That pool's venue-relative score (ranked within its own DEX), for comparison; null when its DEX has no score for it. */
+  venueScore: number | null;
+  /** The single pool with the highest selected-timeframe LP fees / pool volume / Vol/TVL of this quote across the three DEXes (never a sum); null = none. */
+  lpFees?: OverallMetricView | null;
+  poolVolume?: OverallMetricView | null;
+  volTvl?: OverallMetricView | null;
+}
+
+/** One All-DEXes pool metric: its value and the pool it comes from. */
+export interface OverallMetricView {
+  value: number;
+  address: string;
+  /** DEX family of the winning pool, and its display name. */
+  family: string;
+  dexName: string;
+  /** "TTWO / USDC". */
+  pair: string | null;
+}
+
+export interface LpOverallView {
+  sol: LpOverallQuoteView;
+  usdc: LpOverallQuoteView;
 }
 
 /** An asset's best scoreable SOL and USDC pool on one DEX (scores are relative to that DEX's pools only). */
@@ -215,6 +259,8 @@ export interface PoolView {
   feeModel: FeeModel | null;
   /** LP Opportunity Score for the selected timeframe, relative to the scoreable pools of this pool's own DEX; null = not scoreable now. */
   lp: LpScore | null;
+  /** The same pool's Overall LP Score: ranked among every eligible pool of its quote on Meteora, Raydium and Orca; null = none served. */
+  lpOverall?: LpScore | null;
   /** Why there is no score right now (null when `lp` is set). */
   lpReason: string | null;
   /** On-chain timeframes still warming up: milliseconds of the window observed so far ("warming up · 38m / 1h"). */
@@ -292,6 +338,9 @@ export interface AssetPoolsResponse {
   lpUniverseByVenue: Record<string, number>;
   /** Per DEX family: ranking state and when it was ranked. */
   lpStateByVenue?: Record<string, LpRankingState>;
+  /** Per quote: Overall (cross-DEX) ranking state and its traded-pool population. */
+  lpOverallState?: Partial<Record<'SOL' | 'USDC', LpRankingState>>;
+  lpOverallUniverse?: Partial<Record<'SOL' | 'USDC', number>>;
 }
 
 export interface CandidateView {

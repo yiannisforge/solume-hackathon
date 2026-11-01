@@ -18,7 +18,7 @@ import { quoteTurnover, type TrackedPool } from '../src/worker/onchain/turnover'
 import accounts from './fixtures/onchain-pool-accounts.json';
 import expected from './fixtures/onchain-expected.json';
 import notes from './fixtures/onchain-notifications.json';
-import { USDC, WSOL, dexApis, liveCore, raydiumPoolJson } from './helpers';
+import { USDC, WSOL, addr, dexApis, liveCore, meteoraPoolJson, orcaPoolJson, raydiumPoolJson } from './helpers';
 
 type Note = (typeof notes)[number];
 type Account = { owner: string; data: string };
@@ -883,6 +883,56 @@ describe('on-chain collector under a constrained free RPC (scheduling)', () => {
     expect(h.c.stats.audits).toBe(audits);
     expect(h.c.stats.backfillSteps).toBe(backfills);
     expect(h.c.diagnostics([]).gapsQueued).toBe(gaps);
+  });
+
+  it('Overall (cross-DEX) LP Score ranking adds no RPC, audit or backfill: it ranks the same in-memory inputs as the venue rankings', async () => {
+    const h = harness();
+    const ps = many(10, 1);
+    h.c.setPools(ps, new Map(), new Map(ps.map((p) => [p.address, 120_000])));
+    await settle(h, 30);
+    const sent = h.rpc.calls.length;
+    const audits = h.c.stats.audits;
+    const backfills = h.c.stats.backfillSteps;
+    const gaps = h.c.diagnostics([]).gapsQueued;
+    const M = addr('overall-meteora');
+    const O = addr('overall-orca');
+    const calls: string[] = [];
+    const core = liveCore({
+      now: h.now,
+      windows: (a, n) => h.c.windows(a, n),
+      awaitBackground: true,
+      fetchFn: dexApis(
+        {
+          raydium: ps.map((p) => raydiumPoolJson({ id: p.address, mintA: p.assetMint, symA: 'TTWO', mintB: USDC, symB: 'USDC', feeRate: 0.0025, dayVolume: 50_000, tvl: 100_000 })),
+          dlmm: { [pool.assetMint]: [meteoraPoolJson({ address: M, x: pool.assetMint, xSymbol: 'TTWO', y: USDC, ySymbol: 'USDC', volume: { '1h': 9_000, '24h': 90_000 }, tvl: 80_000 })] },
+          orca: [orcaPoolJson({ address: O, mintA: pool.assetMint, symA: 'TTWO', mintB: USDC, symB: 'USDC', feeRate: 3000, adaptive: false, tvl: 40_000, volume24h: 30_000, fees24h: 90 })],
+        },
+        calls,
+      ),
+    });
+    const ref = (address: string, dexId: string) => ({ address, dexId, baseMint: pool.assetMint, quoteMint: USDC, poolCreatedAt: null });
+    core.setUniverse([{ mint: pool.assetMint, pools: [...ps.map((p) => ref(p.address, 'raydium-clmm')), ref(M, 'meteora'), ref(O, 'orca')] }]);
+    for (let i = 0; i < 12; i++) {
+      h.advance(60_000);
+      await core.tick();
+    }
+    // Overall published from the three DEXes (on the background cadence) …
+    expect(core.lpUniverse('1h', h.now()).overallState.USDC!.status).toBe('ranked');
+    const u = core.lpUniverse('24h', h.now()); // 24H: every DEX's native figures, so all three contribute scored pools
+    expect(u.overallState.USDC!.status).toBe('ranked');
+    expect([M, O, ...ps.map((p) => p.address)].filter((a) => u.overallScores.has(a)).length).toBe(12);
+    expect(u.overallUniverse.USDC).toBe(12);
+    // … with the collector untouched: no RPC request, audit, backfill step or gap.
+    expect(h.rpc.calls.length).toBe(sent);
+    expect(h.c.stats.audits).toBe(audits);
+    expect(h.c.stats.backfillSteps).toBe(backfills);
+    expect(h.c.diagnostics([]).gapsQueued).toBe(gaps);
+    // Re-ranking (venues + Overall) from memory sends nothing at all, HTTP included.
+    const n = calls.length;
+    core.rankNow('1h', h.now());
+    core.rankNow('24h', h.now());
+    expect(calls.length).toBe(n);
+    expect(h.rpc.calls.length).toBe(sent);
   });
 
   it('a gap that can no longer affect any served window is dropped without spending a request', async () => {

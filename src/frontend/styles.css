@@ -2852,6 +2852,22 @@ main {
 .lpm-row.dex-orca .lpm-venue::before {
   background: #ffd36e;
 }
+/* Overall (cross-DEX): the same row, an accent ring for a dot and the label in the stronger text tone. */
+.lpm-row.is-overall .lpm-venue {
+  color: var(--text-2);
+}
+.lpm-row.is-overall .lpm-venue::before {
+  background: transparent;
+  box-shadow: inset 0 0 0 1.5px var(--accent);
+}
+.lpm-src {
+  font-family: var(--sans);
+  color: var(--muted);
+}
+.lpm-src::after {
+  content: ' ·';
+  color: var(--faint);
+}
 .lpm-cell {
   display: grid;
   justify-items: end;

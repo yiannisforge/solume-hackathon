@@ -15,9 +15,12 @@
  *   6H   3 h    — half the window: a deploy, an idle evening or a slow source pass without serving a mostly-past ranking.
  *   24H  6 h    — a quarter of the window: the native 24 h figures move slowly; beyond that the ranking is history.
  * Past it the ranking is expired: no score (LP SCORE —) and an honest "last ranked …" reason.
+ *
+ * Scopes: one ranking per DEX family (venue-relative) and, per quote, the cross-DEX Overall ranking (OVERALL_SCOPES):
+ * the same lifetimes, publication rule and storage.
  */
 import type { Timeframe } from '../../shared/domain';
-import { bestByAssetVenueQuote, type BestPool, type LpFeeSource, type LpInput, type LpScore } from '../../shared/lp-score';
+import { LP_OVERALL, bestByAssetQuote, type BestPool, type LpFeeSource, type LpInput, type LpScore } from '../../shared/lp-score';
 export type { LpRankingState, LpRankingStatus } from '../../shared/lp-score';
 import type { QuoteKind } from '../../shared/eligibility';
 
@@ -35,6 +38,10 @@ export const LP_RETAIN_MS: Record<Timeframe, number> = {
  */
 export const LP_PENDING_MAX = 0.1;
 
+/** Ranking scope of the Overall SOL / USDC universes (all of Meteora, Raydium and Orca, one quote each). */
+export const OVERALL_SCOPES: Readonly<Record<QuoteKind, string>> = { SOL: 'overall-sol', USDC: 'overall-usdc' };
+const isOverallScope = (scope: string) => scope === OVERALL_SCOPES.SOL || scope === OVERALL_SCOPES.USDC;
+
 export interface RankedPool {
   address: string;
   dexId: string;
@@ -45,6 +52,7 @@ export interface RankedPool {
 
 export interface LpRanking {
   tf: Timeframe;
+  /** Scope: a DEX family (meteora | raydium | orca) or an Overall quote universe (OVERALL_SCOPES). */
   family: string;
   at: number;
   /** Percentile population (scoreable pools that traded); below the minimum no pool is scored. */
@@ -55,19 +63,14 @@ export interface LpRanking {
 /** A ranking with its lookups (built once per publish / restore, not per request). */
 export interface PublishedRanking extends LpRanking {
   scores: Map<string, LpScore>;
-  /** Best pool per asset and quote within this family. */
+  /** Best pool per asset and quote within this scope (a family's own pools, or the Overall quote universe across DEXes). */
   best: Map<string, Partial<Record<QuoteKind, BestPool>>>;
 }
 
 export function publishRanking(r: LpRanking): PublishedRanking {
   const scores = new Map(r.pools.map((p) => [p.address, p.score]));
   const inputs = r.pools.map((p) => ({ address: p.address, dexId: p.dexId, assetMint: p.assetMint, quote: p.quote }) as LpInput);
-  const best = new Map<string, Partial<Record<QuoteKind, BestPool>>>();
-  for (const [mint, byFamily] of bestByAssetVenueQuote(inputs, scores)) {
-    const b = byFamily[r.family];
-    if (b) best.set(mint, b);
-  }
-  return { ...r, scores, best };
+  return { ...r, scores, best: bestByAssetQuote(inputs, scores) };
 }
 
 export function rankingFrom(tf: Timeframe, family: string, at: number, universe: number, inputs: readonly LpInput[], scores: ReadonlyMap<string, LpScore>): PublishedRanking {
@@ -158,7 +161,7 @@ export function decodeRankings(stored: ReadonlyMap<string, unknown>): LpRanking[
             liquidityUsd: row[11],
             percentiles: { feeYield: row[12], turnover: row[13], fees: row[14], volume: row[15] },
             universe: h.universe ?? 0,
-            family: h.family,
+            family: isOverallScope(h.family) ? LP_OVERALL : h.family,
             thin: row[16] === 1,
             window: row[17] ?? null,
           },

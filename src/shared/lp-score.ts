@@ -16,9 +16,16 @@ import { dexFamily } from './eligibility';
 
 export type LpFeeSource = 'onchain' | 'native' | 'estimate';
 
-/** DEX families scored, each in its own percentile universe (never one cross-DEX distribution). */
+/** DEX families scored, each in its own percentile universe (venue-relative scores). */
 export const LP_VENUES = ['meteora', 'raydium', 'orca'] as const;
 export type LpVenue = (typeof LP_VENUES)[number];
+
+/**
+ * Overall LP Score: one cross-DEX percentile universe per quote — every eligible SOL-quoted (or USDC-quoted) pool of
+ * Meteora, Raydium AND Orca ranked together with the same formula, so its percentiles compare pool metrics directly
+ * across DEXes (never a maximum of venue scores, which rank different populations). LpScore.family is 'overall'.
+ */
+export const LP_OVERALL = 'overall';
 
 export interface LpInput {
   address: string;
@@ -180,6 +187,19 @@ export function scoreUniverse(inputs: readonly LpInput[], family = 'meteora', mi
   active.forEach((p, i) => out.set(p.address, entry(p, pf[i]!, pt[i]!, pa[i]!, pv[i]!, feeYield[i]!, turnover[i]!)));
   for (const p of scoreable) if (p.volumeUsd === 0) out.set(p.address, entry(p, 0, 0, 0, 0, p.lpFees!.usd / p.liquidityUsd!, 0));
   return out;
+}
+
+/**
+ * Score one quote's cross-DEX universe: every input of that quote (Meteora, Raydium and Orca pools together), with the
+ * same formula and the same minimum population applied to the COMBINED universe — a DEX below its own venue minimum
+ * still contributes its pools. Pool identity stays DEX + exact address; pools are never merged per asset.
+ */
+export function scoreOverall(inputs: readonly LpInput[], quote: 'USDC' | 'SOL', minUniverse = LP_MIN_UNIVERSE_POOLS): Map<string, LpScore> {
+  return scoreUniverse(
+    inputs.filter((p) => p.quote === quote),
+    LP_OVERALL,
+    minUniverse,
+  );
 }
 
 /** How many scoreable pools traded in the timeframe: the percentile population a score would rank within. */

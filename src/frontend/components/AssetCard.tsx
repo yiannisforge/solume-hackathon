@@ -112,7 +112,7 @@ function OtherPools({ a, timeframe, lpReady, onCount, dexes, quotes, minFees }: 
         ))}
       </div>
       {others.map((p) => (
-        <PoolRow key={p.address} pool={p} timeframe={timeframe} now={now} lpReady={lpReady && data.lpReady} transferFee={a.transferFee} />
+        <PoolRow key={p.address} pool={p} timeframe={timeframe} now={now} lpReady={lpReady && data.lpReady} transferFee={a.transferFee} overall={TRACKED_FAMILIES.every((f) => dexes.includes(f))} />
       ))}
     </div>
   );
@@ -198,6 +198,8 @@ export const AssetCard = memo(function AssetCard({ a, timeframe, lpReady, others
   const live = isLiveAt(a.headlineAt, now);
   const change = live ? changeClass(a.priceChange) : 'flat';
   const scores = venueScores(a, dexes, lpReady);
+  // Overall is defined over Meteora + Raydium + Orca: shown only while all three are selected (never re-ranked per filter).
+  const allDexes = TRACKED_FAMILIES.every((f) => dexes.includes(f));
   // One state per venue whose rows have nothing for the timeframe (warming, verifying, not monitored): shown in the
   // matrix in place of its scores and in the pools block in place of its rows.
   const states: Record<string, VenueState | undefined> = {};
@@ -258,7 +260,7 @@ export const AssetCard = memo(function AssetCard({ a, timeframe, lpReady, others
           <TrendBox points={a.sparkline} timeframeLabel={tf} {...(live ? { trend: change } : {})} />
         </div>
         <div className="card-lp">
-          <LpMatrix venues={scores} quotes={quotes} timeframe={timeframe} transferFee={a.transferFee} states={states} now={now} />
+          <LpMatrix venues={scores} overall={allDexes ? (a.lpOverall ?? null) : null} quotes={quotes} timeframe={timeframe} transferFee={a.transferFee} states={states} now={now} />
         </div>
         <div className="card-meta">
           <dl className="card-details">
@@ -314,7 +316,7 @@ export const AssetCard = memo(function AssetCard({ a, timeframe, lpReady, others
                 const pools = [v.usdc, v.sol].filter((p): p is PoolView => p !== null);
                 if (pools.length === 0) return null;
                 if (st) return <VenueStateRow key={v.family} family={v.family} name={v.name} state={st} count={pools.length} />;
-                return pools.map((p) => <PoolRow key={p.address} pool={p} timeframe={timeframe} now={now} lpReady={lpReady} transferFee={a.transferFee} primary />);
+                return pools.map((p) => <PoolRow key={p.address} pool={p} timeframe={timeframe} now={now} lpReady={lpReady} transferFee={a.transferFee} primary overall={allDexes} />);
               })}
             </>
           ) : (

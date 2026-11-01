@@ -100,8 +100,27 @@ export function parseVenueSort(value: string | null | undefined): VenueSort | nu
   const m = VENUE_SORT_RE.exec(value);
   return m ? { kind: m[1] as VenueSortKind, quote: m[2]!.toUpperCase() as 'SOL' | 'USDC', family: m[3] as VenueSort['family'] } : null;
 }
+/**
+ * All-DEXes pool sorts (`lp:usdc:overall`, `lp_fees:sol:overall`, `pool_volume:…:overall`, `vol_tvl:…:overall`), offered
+ * only while all three DEXes are selected. lp = the asset's best pool in that quote's cross-DEX LP Score universe
+ * (Meteora, Raydium and Orca ranked together — never the maximum of venue scores); the other three = the highest
+ * single eligible pool's figure across the three DEXes (never a sum or an average).
+ */
+export interface OverallSort {
+  kind: VenueSortKind;
+  quote: 'SOL' | 'USDC';
+}
+const OVERALL_SORT_RE = /^(lp|pool_volume|vol_tvl|lp_fees):(sol|usdc):overall$/;
+export function overallSortKey(s: OverallSort): string {
+  return `${s.kind}:${s.quote.toLowerCase()}:overall`;
+}
+/** The All-DEXes sort a key names, or null. */
+export function parseOverallSort(value: string | null | undefined): OverallSort | null {
+  const m = value ? OVERALL_SORT_RE.exec(value) : null;
+  return m ? { kind: m[1] as VenueSortKind, quote: m[2]!.toUpperCase() as 'SOL' | 'USDC' } : null;
+}
 export function isValidSort(value: string | null | undefined): value is string {
-  return !!value && ((SORT_FIELDS as readonly string[]).includes(value) || VENUE_SORT_RE.test(value));
+  return !!value && ((SORT_FIELDS as readonly string[]).includes(value) || VENUE_SORT_RE.test(value) || OVERALL_SORT_RE.test(value));
 }
 
 export type SortDirection = 'asc' | 'desc';
