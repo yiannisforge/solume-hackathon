@@ -2,6 +2,7 @@ import type { BestLpView, LpVenueView, TransferFeeView } from '../../shared/api-
 import { TIMEFRAME_LABEL_SHORT, type Timeframe } from '../../shared/domain';
 import { QUOTE_KINDS, type QuoteKind } from '../../shared/venues';
 import { LP_MIN_UNIVERSE_POOLS } from '../../shared/lp-score';
+import { useDexes } from '../lib/dexes';
 import { lpTier, lpTitle, scoreText } from './LpScore';
 
 /**
@@ -61,6 +62,7 @@ export function insufficientUniverseText(venueName: string, tf: string, universe
 }
 
 function VenueScore({ best, venue, quote, timeframe, transferFee }: { best: BestLpView | null; venue: LpVenueView; quote: QuoteKind; timeframe: Timeframe; transferFee?: TransferFeeView | null }) {
+  const multiDex = useDexes().length > 1;
   const tf = TIMEFRAME_LABEL_SHORT[timeframe];
   if (!best) {
     const why = !venue.ready
@@ -76,7 +78,7 @@ function VenueScore({ best, venue, quote, timeframe, transferFee }: { best: Best
   }
   const where = best.pair ? `${best.pair} · ${best.dexName}` : best.dexName;
   return (
-    <span className={`lp-score ${lpTier(best.lp.score)} ${best.lp.estimated ? 'is-est' : ''}`} title={`${where}\n\n${lpTitle(best.lp, timeframe, transferFee)}`}>
+    <span className={`lp-score ${lpTier(best.lp.score)} ${best.lp.estimated ? 'is-est' : ''}`} title={`${where}\n\n${lpTitle(best.lp, timeframe, transferFee, multiDex)}`}>
       {scoreText(best.lp)}
     </span>
   );

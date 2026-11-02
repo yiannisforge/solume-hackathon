@@ -246,6 +246,11 @@ export interface LiveDeps {
   lpPendingMax?: number;
   /** Checkpoint a complete ranking (Durable Object storage); restored with restoreRankings() after a restart. */
   saveRanking?: (r: LpRanking) => Promise<void>;
+  /**
+   * The DEX families switched on (feature flags; default every LP venue). Only these are ranked, checkpointed, restored
+   * and reported: a DEX switched off is never ranked from an empty universe, so its stored rankings stay untouched.
+   */
+  venues?: readonly string[];
 }
 
 interface Source {
@@ -353,6 +358,12 @@ export class LiveMarketCore {
   private universePass = { assets: 0, ms: 0, at: 0 };
 
   constructor(private readonly deps: LiveDeps) {}
+
+  /** LP venues switched on, in LP_VENUES order. */
+  private get venues(): readonly string[] {
+    const on = this.deps.venues;
+    return on ? LP_VENUES.filter((f) => on.includes(f)) : LP_VENUES;
+  }
 
   /** Serve a request: register interest, refresh what must be refreshed, return snapshots. */
   async request(req: LiveRequest): Promise<LiveResponse> {
@@ -817,8 +828,8 @@ export class LiveMarketCore {
     }
     // The selected DEXes' pool metrics: each asset's highest single-pool figures among them (the other DEXes' pools never
     // enter). LP Score has no cross-DEX ranking: the API takes the highest venue score among the selected DEXes.
-    const scope = canonicalVenues(req.dexes ?? LP_VENUES);
-    const selected = scope.length > 0 ? scope : [...LP_VENUES];
+    const scope = canonicalVenues((req.dexes ?? this.venues).filter((f) => this.venues.includes(f)));
+    const selected = scope.length > 0 ? scope : [...this.venues];
     // Every scoreable pool's LP fee for the timeframe (independent of whether its DEX's score is published).
     const feesByPool = universe.feesByPool;
     // Pool-level filter (MIN LP FEES): winners are chosen among the pools that reach it — filter, then the highest
@@ -906,7 +917,7 @@ export class LiveMarketCore {
     for (const r of list) {
       // DEX families only (a cross-DEX checkpoint of an earlier version is never served). An empty ranking (no pool
       // traded; or one an earlier version published while the on-chain stream was down) carries no score: not restored.
-      if (!(r.tf in LP_RETAIN_MS) || !(LP_VENUES as readonly string[]).includes(r.family)) continue;
+      if (!(r.tf in LP_RETAIN_MS) || !this.venues.includes(r.family)) continue;
       if (r.universe === 0 && r.pools.length === 0) continue;
       const key = `${r.tf}:${r.family}`;
       const cur = this.published.get(key);
@@ -1011,13 +1022,13 @@ export class LiveMarketCore {
   rankNow(tf: Timeframe, now = this.deps.now()): void {
     const min = this.deps.lpMinUniverse ?? LP_MIN_UNIVERSE_POOLS;
     const complete: Record<string, boolean> = {};
-    for (const family of LP_VENUES) complete[family] = this.universeCoverage(tf, now, family) >= LIVE_TIMING.universeReadyShare && this.pendingShare(tf, now, family) <= (this.deps.lpPendingMax ?? LP_PENDING_MAX);
+    for (const family of this.venues) complete[family] = this.universeCoverage(tf, now, family) >= LIVE_TIMING.universeReadyShare && this.pendingShare(tf, now, family) <= (this.deps.lpPendingMax ?? LP_PENDING_MAX);
     const { inputsByFamily } = this.liveInputs(tf, now, complete);
     const publish = (key: string, ranking: PublishedRanking) => {
       this.published.set(key, ranking);
       this.persistRanking(ranking, now);
     };
-    for (const family of LP_VENUES) {
+    for (const family of this.venues) {
       const key = `${tf}:${family}`;
       this.attempts.set(key, { at: now, complete: complete[family]! });
       if (!complete[family]) continue;
@@ -1038,7 +1049,7 @@ export class LiveMarketCore {
    */
   private bestByVenueWhere(tf: Timeframe, now: number, keep: (address: string) => boolean): Record<string, Record<string, Partial<Record<QuoteKind, BestPool>>>> {
     const out: Record<string, Record<string, Partial<Record<QuoteKind, BestPool>>>> = {};
-    for (const family of LP_VENUES) {
+    for (const family of this.venues) {
       const { ranking } = this.served(tf, family, now);
       if (!ranking) continue;
       for (const p of ranking.pools) {
@@ -1067,7 +1078,7 @@ export class LiveMarketCore {
     for (const p of this.pools.values()) {
       if (p.missing || now - p.at > LIVE_MAX_AGE_MS) continue;
       const family = dexFamily(p.dexId);
-      if (!(LP_VENUES as readonly string[]).includes(family) || !liveByVenue[family]) continue;
+      if (!this.venues.includes(family) || !liveByVenue[family]) continue;
       // Same rule as the pool list: dust with no volume is not displayed, so not ranked.
       if ((p.liquidityUsd ?? 0) < 100 && !((p.volume['24h'] ?? 0) > 0) && !((p.volume[tf] ?? 0) > 0)) continue;
       // Current TVL per asset (the liquidity sort key): the same ≤ 60 s pool state the rows show — Meteora pools, as before.
@@ -1094,7 +1105,7 @@ export class LiveMarketCore {
     if (hit && now - hit.at < 1_000) return hit;
     // Per DEX family: is its pool data live (hysteresis), for the pool-data maps — independent of the ranking.
     const liveByVenue: Record<string, boolean> = {};
-    for (const family of LP_VENUES) {
+    for (const family of this.venues) {
       const key = `${tf}:${family}`;
       const cov = this.universeCoverage(tf, now, family);
       const r = cov >= LIVE_TIMING.universeReadyShare || ((this.lpServing.get(key) ?? false) && cov >= LIVE_TIMING.universeHoldShare);
@@ -1127,7 +1138,7 @@ export class LiveMarketCore {
     for (const p of this.pools.values()) {
       if (p.missing || now - p.at > LIVE_MAX_AGE_MS) continue;
       const family = dexFamily(p.dexId);
-      if (!(LP_VENUES as readonly string[]).includes(family)) continue;
+      if (!this.venues.includes(family)) continue;
       if ((p.liquidityUsd ?? 0) < 100 && !((p.volume['24h'] ?? 0) > 0) && !((p.volume[tf] ?? 0) > 0)) continue;
       const quoteMint = QUOTES.has(p.baseMint) ? p.baseMint : p.quoteMint;
       const quote: QuoteKind | null = quoteMint === USDC_MINT ? 'USDC' : quoteMint === WSOL_MINT ? 'SOL' : null;
@@ -1169,7 +1180,7 @@ export class LiveMarketCore {
     const universeByVenue: Record<string, number> = {};
     const bestByVenue: Record<string, Record<string, Partial<Record<QuoteKind, BestPool>>>> = {};
     let best: Record<string, Partial<Record<QuoteKind, BestPool>>> = {};
-    for (const family of LP_VENUES) {
+    for (const family of this.venues) {
       const { ranking, state } = this.served(tf, family, now);
       const shortWindows = this.shortWindows(tf, now, family);
       stateByVenue[family] = shortWindows ? { ...state, shortWindows } : state;
@@ -1274,7 +1285,7 @@ export class LiveMarketCore {
       // Published LP Score rankings: age and population per timeframe and DEX (and whether the last attempt was complete).
       rankings: Object.fromEntries([...this.published].map(([k, r]) => [k, { ageSec: Math.round((this.deps.now() - r.at) / 1000), universe: r.universe, scored: r.pools.length, lastAttempt: this.attempts.get(k)?.complete ?? null }])),
       // Raydium / Orca on-chain windows per timeframe: tracked live pools, pending (incl. down) and down (stream).
-      windows: Object.fromEntries((['5m', '1h', '6h'] as const).flatMap((tf) => LP_VENUES.filter((f) => f !== LP_UNIVERSE_FAMILY).map((f) => [`${tf}:${f}`, this.windowHealth(tf, this.deps.now(), f)]))),
+      windows: Object.fromEntries((['5m', '1h', '6h'] as const).flatMap((tf) => this.venues.filter((f) => f !== LP_UNIVERSE_FAMILY).map((f) => [`${tf}:${f}`, this.windowHealth(tf, this.deps.now(), f)]))),
       rankingPass: this.rankingPass,
       inflight: this.inflight.size + this.tokenInflight.size,
     };

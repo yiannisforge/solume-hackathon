@@ -1,17 +1,25 @@
 import type { VolumeSplitView } from '../../shared/api-types';
 import { TIMEFRAME_LABEL_SHORT, type Timeframe } from '../../shared/domain';
-import { volumeAttribution } from '../../shared/venues';
+import { dexFamilyName } from '../../shared/eligibility';
+import { TRACKED_FAMILIES, familiesText, volumeAttribution } from '../../shared/venues';
+import { useDexes } from '../lib/dexes';
 import { formatUsdCompact } from '../lib/format';
 import { Tip } from './Underlying';
 
-/** What the DEX shares cover: tracked venues only, never all of Solana. */
-export const TRACKED_COVERAGE_TEXT = 'DEX share represents Solume-tracked venues (Meteora, Raydium and Orca) only. Trading may also occur on other Solana venues.';
+/** What the DEX shares cover: the tracked venues switched on, never all of Solana. */
+export function trackedCoverageText(families: readonly string[]): string {
+  return `DEX share represents Solume-tracked venues (${familiesText(families)}) only. Trading may also occur on other Solana venues.`;
+}
 
 /** A Raydium / Orca pool outside the live observation set (same wording as the pool rows). */
 const NOT_MONITORED_TIP = "This pool is outside Solume's current live observation set. Protocol-level 24H data may still be available.";
 
-export const TOKEN_VOLUME_TEXT =
-  'TOKEN VOLUME is asset-level trading activity from Solume’s token-market source (Jupiter), across every venue it indexes. DEX / POOL VOLUME is activity observed in specific Solume-tracked pools on Meteora, Raydium and Orca. The two are not expected to sum exactly: coverage and measurement differ, so Solume shows tracked DEX volume and token volume side by side rather than inventing a residual.';
+/** Token volume vs pool volume, naming the tracked DEXes switched on (one DEX: its pools, no DEX shares). */
+export function tokenVolumeText(families: readonly string[] = TRACKED_FAMILIES): string {
+  const head = 'TOKEN VOLUME is asset-level trading activity from Solume’s token-market source (Jupiter), across every venue it indexes.';
+  if (families.length <= 1) return `${head} POOL VOLUME is activity observed in specific Solume-tracked ${familiesText(families)} pools. The two are not expected to sum exactly: coverage and measurement differ.`;
+  return `${head} DEX / POOL VOLUME is activity observed in specific Solume-tracked pools on ${familiesText(families)}. The two are not expected to sum exactly: coverage and measurement differ, so Solume shows tracked DEX volume and token volume side by side rather than inventing a residual.`;
+}
 
 /**
  * Why no "Other / unattributed" residual is shown: Solume has not established that the token-level
@@ -26,6 +34,9 @@ export const TOKEN_SOURCE_COMPATIBLE = false;
  * is never used as the denominator.
  */
 export function DexVolume({ split, tokenVolume, timeframe, tokenLive }: { split: VolumeSplitView | null; tokenVolume: number | null; timeframe: Timeframe; tokenLive: boolean }) {
+  const families = useDexes();
+  const TRACKED_COVERAGE_TEXT = trackedCoverageText(families);
+  const TOKEN_VOLUME_TEXT = tokenVolumeText(families);
   const tf = TIMEFRAME_LABEL_SHORT[timeframe];
   // Meteora 5M is the last complete five-minute bucket, not a rolling window: never comparable with a rolling token figure.
   const attribution = volumeAttribution({ split, tokenVolume: tokenLive ? tokenVolume : null, timeframe, tokenTimeframe: timeframe, poolWindowsRolling: timeframe !== '5m', tokenSourceCompatible: TOKEN_SOURCE_COMPATIBLE });
@@ -64,7 +75,7 @@ export function DexVolume({ split, tokenVolume, timeframe, tokenLive }: { split:
           <span className="num dexvol-share">{Math.round(attribution.residual.share * 100)}%</span>
         </span>
       ) : (
-        <span className="dexvol-row dexvol-total" title={`Σ live ${tf} volume over the asset's tracked Meteora / Raydium / Orca pools. ${TRACKED_COVERAGE_TEXT} ${TOKEN_VOLUME_TEXT}`}>
+        <span className="dexvol-row dexvol-total" title={`Σ live ${tf} volume over the asset's tracked ${families.map(dexFamilyName).join(' / ')} pools. ${TRACKED_COVERAGE_TEXT} ${TOKEN_VOLUME_TEXT}`}>
           <span className="dexvol-name">Tracked DEX volume</span>
           <span className="num">{formatUsdCompact(attribution.trackedTotal)}</span>
         </span>

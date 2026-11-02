@@ -5,6 +5,7 @@ declare global {
     interface Env {
       TEST_MIGRATIONS: D1Migration[];
       TEST_STYLES: string;
+      TEST_WRANGLER: string;
     }
   }
 }

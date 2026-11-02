@@ -1,4 +1,5 @@
 import { z } from 'zod';
+import { TRACKED_FAMILIES, type TrackedFamily } from '../shared/venues';
 import type { Env } from './env';
 
 export interface AppConfig {
@@ -20,6 +21,12 @@ export interface AppConfig {
    * Raydium, Orca; the product since the multi-DEX restoration); all = every free source and every stored DEX.
    */
   liveDexScope: 'meteora' | 'tracked' | 'all';
+  /**
+   * The tracked DEXes switched on (DEX_METEORA / DEX_RAYDIUM / DEX_ORCA; LIVE_DEX_SCOPE=meteora narrows to Meteora),
+   * in Meteora, Raydium, Orca order. Everything customer-facing and every scheduled / live job covers only these; a
+   * DEX switched off keeps its code, tables and stored rankings untouched.
+   */
+  dexes: TrackedFamily[];
   /** Public support configuration (no secrets): null = not configured, the UI shows a "not set up yet" state. */
   support: { stripeUrl: string | null; solanaAddress: string | null };
   /** Alpaca Market Data credentials (Basic plan); null = underlying market intelligence unavailable (Markets still work). */
@@ -47,6 +54,20 @@ const varsSchema = z.object({
 
 const nonEmpty = (v: string | undefined): string | null => (v && v.trim() !== '' ? v.trim() : null);
 
+/** What a request may serve: the live scope and the DEXes switched on. */
+export type DexScope = Pick<AppConfig, 'liveDexScope' | 'dexes'>;
+
+const DEX_FLAGS: Record<TrackedFamily, keyof Env> = { meteora: 'DEX_METEORA', raydium: 'DEX_RAYDIUM', orca: 'DEX_ORCA' };
+
+/**
+ * The DEXes switched on: each flag is on unless set to "off"; LIVE_DEX_SCOPE=meteora keeps only Meteora. Meteora is
+ * the product's base (asset universe, "has markets"): with every flag off it stays on rather than serving nothing.
+ */
+export function enabledDexes(env: Partial<Record<keyof Env, unknown>>, scope: AppConfig['liveDexScope']): TrackedFamily[] {
+  const on = TRACKED_FAMILIES.filter((f) => String(env[DEX_FLAGS[f]] ?? 'on').trim().toLowerCase() !== 'off' && (scope !== 'meteora' || f === 'meteora'));
+  return on.length > 0 ? on : ['meteora'];
+}
+
 export function loadConfig(env: Env): AppConfig {
   const vars = varsSchema.parse({
     ENVIRONMENT: env.ENVIRONMENT,
@@ -56,6 +77,10 @@ export function loadConfig(env: Env): AppConfig {
   });
   const alpacaKey = nonEmpty(env.ALPACA_API_KEY_ID);
   const alpacaSecret = nonEmpty(env.ALPACA_API_SECRET_KEY);
+  const liveDexScope: AppConfig['liveDexScope'] = env.LIVE_DEX_SCOPE === 'meteora' ? 'meteora' : env.LIVE_DEX_SCOPE === 'tracked' ? 'tracked' : 'all';
+  const dexes = enabledDexes(env, liveDexScope);
+  // The on-chain layer serves Raydium / Orca only: with both asleep there is nothing to stream, audit or backfill.
+  const onchainWanted = dexes.includes('raydium') || dexes.includes('orca');
 
   return {
     environment: vars.ENVIRONMENT,
@@ -75,8 +100,9 @@ export function loadConfig(env: Env): AppConfig {
       { url: 'https://solana-rpc.publicnode.com', batchSize: 10 },
     ],
     jupiterCallsPerMinute: nonEmpty(env.JUPITER_API_KEY) ? 50 : 20,
-    onchainWindows: env.ONCHAIN_WINDOWS === 'on' || env.ONCHAIN_WINDOWS === 'shadow' ? env.ONCHAIN_WINDOWS : 'off',
-    liveDexScope: env.LIVE_DEX_SCOPE === 'meteora' ? 'meteora' : env.LIVE_DEX_SCOPE === 'tracked' ? 'tracked' : 'all',
+    onchainWindows: onchainWanted && (env.ONCHAIN_WINDOWS === 'on' || env.ONCHAIN_WINDOWS === 'shadow') ? env.ONCHAIN_WINDOWS : 'off',
+    liveDexScope,
+    dexes,
     support: {
       stripeUrl: STRIPE_PAYMENT_LINK.test(nonEmpty(env.SUPPORT_STRIPE_URL) ?? '') ? nonEmpty(env.SUPPORT_STRIPE_URL) : null,
       solanaAddress: SOLANA_ADDRESS.test(nonEmpty(env.SUPPORT_SOLANA_ADDRESS) ?? '') ? nonEmpty(env.SUPPORT_SOLANA_ADDRESS) : null,

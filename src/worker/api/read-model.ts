@@ -6,7 +6,8 @@
 import type { CandidateListResponse, DexPresence, EvidenceView, FiltersResponse, SourceStatusView, SparkPoint, TransferFeeView } from '../../shared/api-types';
 import { ASSET_TYPES, type AssetType, type Timeframe } from '../../shared/domain';
 import { dexDisplayName, dexFamily, dexFamilySql } from '../../shared/eligibility';
-import { QUOTE_KINDS, TRACKED_FAMILIES, parseDexParam, parseQuoteParam, type QuoteKind, type TrackedFamily } from '../../shared/venues';
+import { QUOTE_KINDS, TRACKED_FAMILIES, isTrackedFamily, parseDexParam, parseQuoteParam, type QuoteKind, type TrackedFamily } from '../../shared/venues';
+import type { DexScope } from '../config';
 import type { AssetRow, CandidateRow, EvidenceRow } from '../db/assets';
 import type { PoolWithStateRow } from '../db/pools';
 import { listSyncStates, type SyncStateRow } from '../db/sync-state';
@@ -101,29 +102,33 @@ export function hasMeteoraPoolSql(assetMintExpr: string, quote?: 'USDC' | 'SOL')
 /** Upper bound on rows ranked per request ("include assets without pools" covers ~3,100). */
 const MAX_RANKED_ROWS = 5_000;
 
-/** The DEX families whose pools count as markets under a live scope (Raydium / Orca pools are structure only under `meteora`). */
-export function scopeFamilies(scope: 'meteora' | 'tracked' | 'all'): TrackedFamily[] {
-  return scope === 'meteora' ? ['meteora'] : [...TRACKED_FAMILIES];
+/** The DEX families whose pools count as markets: the DEXes switched on (a sleeping DEX's pools are structure only). */
+export function scopeFamilies(scope: DexScope): TrackedFamily[] {
+  return [...scope.dexes];
 }
+
+/** Meteora only (the default for callers that pass no scope). */
+export const METEORA_SCOPE: DexScope = { liveDexScope: 'meteora', dexes: ['meteora'] };
 
 /**
  * "Has markets" for the product scope and the reader's selection: an eligible, displayable pool on a selected tracked
  * DEX quoted in a selected currency. With every DEX and both quotes selected (the default) that is Solume's full
  * tracked universe; LIVE_DEX_SCOPE=all additionally counts any eligible pool when nothing is narrowed.
  */
-export function hasMarketsSql(scope: 'meteora' | 'tracked' | 'all', assetMintExpr: string, summaryAlias = 's', dexes?: readonly TrackedFamily[], quotes?: readonly QuoteKind[]): string {
+export function hasMarketsSql(scope: DexScope, assetMintExpr: string, summaryAlias = 's', dexes?: readonly TrackedFamily[], quotes?: readonly QuoteKind[]): string {
   const allowed = scopeFamilies(scope);
   const families = dexes ? allowed.filter((f) => dexes.includes(f)) : allowed;
   const qs = quotes ?? QUOTE_KINDS;
   const narrowed = (dexes !== undefined && families.length < allowed.length) || qs.length < QUOTE_KINDS.length;
-  if (scope === 'all' && !narrowed) return `COALESCE(${summaryAlias}.pool_count, 0) > 0`;
+  // Every DEX counted only while every tracked DEX is switched on (a sleeping DEX's pools never make an asset "active").
+  if (scope.liveDexScope === 'all' && !narrowed && allowed.length === TRACKED_FAMILIES.length) return `COALESCE(${summaryAlias}.pool_count, 0) > 0`;
   // A selection outside the scope (e.g. Raydium under LIVE_DEX_SCOPE=meteora) can match nothing rather than everything.
   if (families.length === 0) return '0';
   return hasTrackedPoolSql(assetMintExpr, families, qs);
 }
 
 /** All assets matching the filters (unsorted; ranking happens with live values). */
-export async function matchingAssets(db: D1Database, q: AssetListQuery, now: number, scope: 'meteora' | 'tracked' | 'all' = 'meteora'): Promise<AssetWithRanking[]> {
+export async function matchingAssets(db: D1Database, q: AssetListQuery, now: number, scope: DexScope = METEORA_SCOPE): Promise<AssetWithRanking[]> {
   const where: string[] = [];
   const binds: (string | number)[] = [];
   const bind = (v: string | number) => {
@@ -134,7 +139,7 @@ export async function matchingAssets(db: D1Database, q: AssetListQuery, now: num
   where.push(`a.verification_status IN (${statuses.map(bind).join(',')})`);
   // Default ("Include assets without matching pools" off): only assets with at least one eligible pool on a selected
   // tracked DEX in a selected quote, so counts and pages describe exactly what the cards can show.
-  const dexes = parseDexParam(q.dex.join(','));
+  const dexes = parseDexParam(q.dex.join(','), scope.dexes);
   const quotes = parseQuoteParam(q.quote.join(','));
   if (q.markets === 'active') where.push(hasMarketsSql(scope, 'a.mint', 's', dexes, quotes));
   if (q.type.length > 0) where.push(`a.asset_type IN (${q.type.map(bind).join(',')})`);
@@ -240,7 +245,7 @@ export async function listCandidates(
   };
 }
 
-export async function getFilters(db: D1Database, scope: 'meteora' | 'tracked' | 'all' = 'meteora'): Promise<FiltersResponse> {
+export async function getFilters(db: D1Database, scope: DexScope = METEORA_SCOPE): Promise<FiltersResponse> {
   const has = hasMarketsSql(scope, 'a.mint');
   const [issuers, types, dexes] = await db.batch([
     db.prepare(
@@ -265,7 +270,9 @@ export async function getFilters(db: D1Database, scope: 'meteora' | 'tracked' | 
     assetTypes: ((types?.results ?? []) as { id: string; count: number }[]).filter((t): t is { id: AssetType; count: number } =>
       (ASSET_TYPES as readonly string[]).includes(t.id),
     ),
-    dexes: ((dexes?.results ?? []) as { id: string; name: string | null; poolCount: number }[]).map((d) => ({ ...d, name: dexDisplayName(d.id, d.name) })),
+    dexes: ((dexes?.results ?? []) as { id: string; name: string | null; poolCount: number }[])
+      .filter((d) => !isTrackedFamily(dexFamily(d.id)) || (scope.dexes as readonly string[]).includes(dexFamily(d.id)))
+      .map((d) => ({ ...d, name: dexDisplayName(d.id, d.name) })),
   };
 }
 

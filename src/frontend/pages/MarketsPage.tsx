@@ -2,8 +2,8 @@ import { useCallback, useEffect, useMemo, useState } from 'react';
 import type { FiltersResponse } from '../../shared/api-types';
 import { DEFAULT_TIMEFRAME, TIMEFRAMES, isValidSort, poolSortKey, poolSortOf, type SortDirection, type Timeframe } from '../../shared/domain';
 import { dexFamilyName } from '../../shared/eligibility';
-import { TRACKED_FAMILIES, dexParam, parseDexParam, parseQuoteParam, quoteParam, selectionLabel, type QuoteKind, type TrackedFamily } from '../../shared/venues';
-import { TOKEN_VOLUME_TEXT } from '../components/DexVolume';
+import { TRACKED_FAMILIES, dexParam, familiesText, parseDexParam, parseQuoteParam, quoteParam, selectionLabel, type QuoteKind, type TrackedFamily } from '../../shared/venues';
+import { tokenVolumeText } from '../components/DexVolume';
 import { AssetBatch } from '../components/AssetBatch';
 import { EmptyState, ErrorBanner } from '../components/common';
 import { MultiSeg, type SegOption } from '../components/FilterSeg';
@@ -16,6 +16,7 @@ import { SortMenu, resolveSort, sortOptions } from '../components/SortMenu';
 import { TIMEFRAME_SHORT, TimeframeSelect } from '../components/TimeframeSelect';
 import { useApi } from '../hooks/useApi';
 import { useQueryState } from '../hooks/useRouter';
+import { useDexes } from '../lib/dexes';
 import { formatUsdCompact } from '../lib/format';
 import { BATCH, excludedBefore, hasMore, lastBatch, loadedCount, type BatchSummary, type Summaries } from '../lib/paging';
 
@@ -27,7 +28,7 @@ function pick<T extends string>(value: string | null, allowed: readonly T[], fal
 
 /** Self-hosted venue marks on the DEX buttons (the same assets the pool rows use). */
 const VENUE_MARK: Record<TrackedFamily, string> = { meteora: '/icons/meteora.svg', raydium: '/icons/raydium.png', orca: '/icons/orca.png' };
-const DEX_OPTIONS: SegOption<TrackedFamily>[] = TRACKED_FAMILIES.map((f) => ({
+const ALL_DEX_OPTIONS: SegOption<TrackedFamily>[] = TRACKED_FAMILIES.map((f) => ({
   value: f,
   label: dexFamilyName(f).toUpperCase(),
   title: `${dexFamilyName(f)} pools`,
@@ -71,9 +72,11 @@ export function MarketStats({
   includeAll: boolean;
   minFees: number;
 }) {
+  const families = useDexes();
+  const venues = families.length > 1 ? `a tracked DEX (${familiesText(families, 'or')})` : familiesText(families);
   const scope = narrowed
     ? `Assets with at least one eligible pool matching the selection (${narrowed})${includeAll ? ', plus assets without a matching pool' : ''}`
-    : `Assets with at least one eligible pool on a tracked DEX (Meteora, Raydium or Orca) quoted in SOL or USDC${includeAll ? ', plus assets without one' : ''}`;
+    : `Assets with at least one eligible pool on ${venues} quoted in SOL or USDC${includeAll ? ', plus assets without one' : ''}`;
   return (
     <div className="market-stats">
       {refreshing ? <span className="spinner" aria-label="Updating" title="Updating in the background; current values stay visible" /> : null}
@@ -83,7 +86,7 @@ export function MarketStats({
             <b>{stats.total}</b>
             <span className="stat-label">{stats.total === 1 ? 'asset' : 'assets'}</span>
           </span>
-          <span className="stat stat-vol" title={`Sum of live (≤ 60 s) token-level volume for the selected timeframe over ${stats.liveCount} assets with live data. ${TOKEN_VOLUME_TEXT}`}>
+          <span className="stat stat-vol" title={`Sum of live (≤ 60 s) token-level volume for the selected timeframe over ${stats.liveCount} assets with live data. ${tokenVolumeText(families)}`}>
             <b>{formatUsdCompact(stats.totalVolume)}</b>
             <span className="stat-label">{TIMEFRAME_SHORT[timeframe]} token volume</span>
           </span>
@@ -106,9 +109,13 @@ export function MarketsPage() {
   // legacy `dex=all`, `quote=all`, `quote=both` read as everything). Never changes an LP Score: scores stay relative to their own DEX.
   const dexRaw = qs.get('dex');
   const quoteRaw = qs.get('quote');
-  const dexes = useMemo(() => parseDexParam(dexRaw), [dexRaw]);
+  // Only the DEXes switched on exist here: a sleeping DEX gets no button, and in an old URL it selects nothing.
+  const families = useDexes();
+  const multiDex = families.length > 1;
+  const dexOptions = useMemo(() => ALL_DEX_OPTIONS.filter((o) => families.includes(o.value)), [families]);
+  const dexes = useMemo(() => parseDexParam(dexRaw, families), [dexRaw, families]);
   const quotes = useMemo(() => parseQuoteParam(quoteRaw), [quoteRaw]);
-  const dexQ = dexParam(dexes) ?? '';
+  const dexQ = dexParam(dexes, families) ?? '';
   const quoteQ = quoteParam(quotes) ?? '';
   const newOnly = qs.get('new') === '1';
   const includeAll = qs.get('all') === '1';
@@ -180,7 +187,7 @@ export function MarketsPage() {
   const openMint = qs.get('open');
   // Stable, so memoised cards do not re-render when the page does.
   const onToggleOthers = useCallback((mint: string, open: boolean) => setQs({ open: open ? mint : null }), [setQs]);
-  const narrowed = selectionLabel(dexes, quotes);
+  const narrowed = selectionLabel(dexes, quotes, families);
   const filterValues: FilterValues = { type, issuer, status, fee, minFees, newOnly, includeAll };
   const activeFilters = activeFilterCount(filterValues);
   const filtered = activeFilters > 0 || narrowed !== null || Boolean(debounced);
@@ -196,9 +203,13 @@ export function MarketsPage() {
     });
   const clearSecondary = () => setFilter({ type: null, issuer: null, status: null, fee: null, minFees: null, new: null, all: null });
   const clearAll = () => setFilter({ type: null, issuer: null, status: null, fee: null, quote: null, minFees: null, new: null, all: null, dex: null, q: null, sort: null, dir: null });
-  const selectionSummary = `${TRACKED_FAMILIES.filter((f) => dexes.includes(f))
-    .map((f) => dexFamilyName(f))
-    .join(' + ')} · ${quotes.join(' + ')}`;
+  const selectionSummary = multiDex
+    ? `${families
+        .filter((f) => dexes.includes(f))
+        .map((f) => dexFamilyName(f))
+        .join(' + ')} · ${quotes.join(' + ')}`
+    : quotes.join(' + ');
+  const setDexes = (next: TrackedFamily[]) => setFilter({ dex: dexParam(next, families) });
 
   return (
     <div className="page markets">
@@ -211,34 +222,38 @@ export function MarketsPage() {
             <TimeframeSelect value={timeframe} onChange={(v) => setFilter({ tf: v === DEFAULT_TIMEFRAME ? null : v })} />
           </div>
           {/* Wide screens: the two multi-selects inline. Phones: one chip summarising them, opening a sheet (CSS switches). */}
-          <MultiSeg label="DEX" options={DEX_OPTIONS} selected={dexes} onChange={(next) => setFilter({ dex: dexParam(next) })} className="filter-dex inline-only" />
+          {multiDex ? <MultiSeg label="DEX" options={dexOptions} selected={dexes} onChange={setDexes} className="filter-dex inline-only" /> : null}
           <MultiSeg label="Pool quote" options={QUOTE_OPTIONS} selected={quotes} onChange={(next) => setFilter({ quote: quoteParam(next) })} className="filter-quote inline-only" />
           <Popover
             open={selOpen}
             onOpenChange={setSelOpen}
-            label="DEX and pool quote"
+            label={multiDex ? 'DEX and pool quote' : 'Pool quote'}
             className="selection-menu phone-only"
             trigger={(attrs) => (
               <button type="button" className={`selection-chip ${narrowed ? 'is-set' : ''}`.trim()} {...attrs}>
                 <span className="ctl-label" aria-hidden="true">
-                  DEX · Quote
+                  {multiDex ? 'DEX · Quote' : 'Quote'}
                 </span>
-                <span className="selection-text">{narrowed ?? 'All DEXes · SOL + USDC'}</span>
+                <span className="selection-text">{narrowed ?? (multiDex ? 'All DEXes · SOL + USDC' : 'SOL + USDC')}</span>
                 <Icon name="chevron-down" size={12} />
               </button>
             )}
           >
             <div className="fp">
               <div className="fp-head">
-                <span className="fp-title">DEX and pool quote</span>
+                <span className="fp-title">{multiDex ? 'DEX and pool quote' : 'Pool quote'}</span>
                 <span className="fp-count">{selectionSummary}</span>
                 <button type="button" className="fp-close" aria-label="Close" onClick={() => setSelOpen(false)}>
                   <Icon name="x" size={14} />
                 </button>
               </div>
-              <MultiSeg label="DEX" options={DEX_OPTIONS} selected={dexes} onChange={(next) => setFilter({ dex: dexParam(next) })} className="filter-dex" />
+              {multiDex ? <MultiSeg label="DEX" options={dexOptions} selected={dexes} onChange={setDexes} className="filter-dex" /> : null}
               <MultiSeg label="Pool quote" options={QUOTE_OPTIONS} selected={quotes} onChange={(next) => setFilter({ quote: quoteParam(next) })} className="filter-quote" />
-              <p className="fp-help">Three lit DEX buttons mean every DEX; a lit quote means its pools are shown. At least one of each stays selected.</p>
+              <p className="fp-help">
+                {multiDex
+                  ? `${families.length === 3 ? 'Three' : 'Both'} lit DEX buttons mean every DEX; a lit quote means its pools are shown. At least one of each stays selected.`
+                  : 'A lit quote means its pools are shown. At least one stays selected.'}
+              </p>
               <div className="fp-foot">
                 <button type="button" className="link-button fp-done" onClick={() => setSelOpen(false)}>
                   Done
@@ -296,7 +311,7 @@ export function MarketsPage() {
               Clear filters
             </button>
           ) : (
-            <p>Solume is synchronising issuer catalogues and scanning Meteora, Raydium and Orca pools. Markets appear here as soon as they are found.</p>
+            <p>Solume is synchronising issuer catalogues and scanning {familiesText(families)} pools. Markets appear here as soon as they are found.</p>
           )}
         </EmptyState>
       ) : null}

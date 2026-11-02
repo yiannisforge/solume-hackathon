@@ -2,7 +2,10 @@ import { memo } from 'react';
 import type { ExternalLink, PoolView, TransferFeeView } from '../../shared/api-types';
 import { TIMEFRAME_LABEL_SHORT, type Timeframe } from '../../shared/domain';
 import { formatFeePct, type FeeValue } from '../../shared/pools';
+import { dexFamilyName } from '../../shared/eligibility';
+import { familiesText } from '../../shared/venues';
 import { useSecond } from '../hooks/useNow';
+import { useDexes } from '../lib/dexes';
 import { formatDate, formatUsdCompact } from '../lib/format';
 import { liveOnly } from '../lib/live';
 import { Badge, ServiceLink } from './common';
@@ -248,32 +251,44 @@ export function VenueStateRow({ family, name, state, count }: { family: string; 
 /** Column labels, once per pool block (the grid is shared, so every card's pools line up). */
 export function PoolHead({ timeframe, pools = [] }: { timeframe: Timeframe; pools?: readonly PoolView[] }) {
   const tf = TIMEFRAME_LABEL_SHORT[timeframe];
+  // Only the DEXes switched on are explained (Raydium / Orca methodology only while one of them is on).
+  const families = useDexes();
+  const onchainNames = families.filter((f) => f === 'raydium' || f === 'orca').map(dexFamilyName).join(' / ');
   const meteoraWindow =
     timeframe === '5m'
       ? 'the last complete 5-minute interval (whole 5-minute buckets; the interval ended 0–5 min before the fetch — not a rolling 5 minutes ending now)'
       : timeframe === '6h'
         ? 'the last 6 hours to the fetch (72 complete five-minute buckets plus the in-progress one)'
         : `the last ${tf} (rolling, to the fetch)`;
-  const others = timeframe === '24h' ? `Raydium / Orca: the DEX API's own rolling 24 h figure at the last refresh` : `Raydium / Orca: a true rolling ${tf} from the pool's on-chain swap events (shown once the whole window has been observed and verified; the last verified window is kept while the next one is checked)`;
+  const others = !onchainNames
+    ? ''
+    : timeframe === '24h'
+      ? ` ${onchainNames}: the DEX API's own rolling 24 h figure at the last refresh.`
+      : ` ${onchainNames}: a true rolling ${tf} from the pool's on-chain swap events (shown once the whole window has been observed and verified; the last verified window is kept while the next one is checked).`;
+  const onchainFees = onchainNames ? ` ${onchainNames}: total swap fees × the pool's LP share (on-chain events for 5M / 1H / 6H, the DEX API for 24H).` : '';
+  const scoreScope =
+    families.length > 1
+      ? `every scoreable pool on the same DEX for that timeframe (${familiesText(families)} are ranked separately; a score is not comparable across DEXes)`
+      : `every scoreable ${familiesText(families)} pool for that timeframe`;
   return (
     <div className="pool-row pool-head" role="row">
       <span role="columnheader" title="Venue · quote · pool type and base fee. Hover a row for bin step / tick spacing and the pool address.">
         Pool
       </span>
-      <span role="columnheader" className="num" title={`Pool volume for the selected timeframe. Meteora: ${meteoraWindow}. ${others}.`}>
+      <span role="columnheader" className="num" title={`Pool volume for the selected timeframe. Meteora: ${meteoraWindow}.${others}`}>
         Volume
       </span>
       <span
         role="columnheader"
         className="num"
-        title={`LP-attributable fees for the selected timeframe. Meteora: LP fees as reported (protocol share separate; 5M / 6H from its 5-minute history). Raydium / Orca: total swap fees × the pool's LP share (on-chain events for 5M / 1H / 6H, the DEX API for 24H). ≈ estimated (fixed fee only); — not available`}
+        title={`LP-attributable fees for the selected timeframe. Meteora: LP fees as reported (protocol share separate; 5M / 6H from its 5-minute history).${onchainFees} ≈ estimated (fixed fee only); — not available`}
       >
         Fees
       </span>
       <span role="columnheader" className="num" title="Current total liquidity in the pool (TVL): the DEX's current pool state at this row's last refresh, the same for every timeframe — never a 5M / 1H / 6H / 24H figure">
         TVL
       </span>
-      <span role="columnheader" className="num" title={`LP Opportunity Score over the last ${tf}, relative to every scoreable pool on the same DEX for that timeframe (Meteora, Raydium and Orca are ranked separately; a score is not comparable across DEXes)`}>
+      <span role="columnheader" className="num" title={`LP Opportunity Score over the last ${tf}, relative to ${scoreScope}`}>
         LP Score
       </span>
       <span role="columnheader" className="num" title={`${tf} LP fees / current liquidity (TVL), not annualised`}>

@@ -21,6 +21,13 @@ export interface Env {
   /** meteora | tracked | all — which DEXes the live service, the pools endpoint and the scheduled discovery / refresh cover. */
   LIVE_DEX_SCOPE?: string;
   /**
+   * DEX feature flags: on | off (unset = on). A DEX switched off is asleep — not discovered, refreshed, streamed,
+   * ranked or shown — while its code, data and stored rankings stay intact; switching it back on and deploying wakes it.
+   */
+  DEX_METEORA?: string;
+  DEX_RAYDIUM?: string;
+  DEX_ORCA?: string;
+  /**
    * Support ("buy me a coffee") — intentionally PUBLIC values, returned by GET /api/support:
    * a Stripe hosted Payment Link and a receiving Solana wallet address. Never a key.
    */

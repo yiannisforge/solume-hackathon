@@ -230,11 +230,16 @@ describe('Markets API after eligibility rules', () => {
     const page = await tracked<AssetListResponse>('/api/assets?timeframe=1h&quote=usdc&sort=symbol&direction=asc&limit=1&offset=1');
     expect(page.items.map((a) => a.symbol)).toEqual(['TTWO']);
     expect(page.total).toBe(2);
-    // Under LIVE_DEX_SCOPE=meteora only Meteora pools are markets: a Raydium selection matches nothing rather than everything.
-    const meteoraOnly = testApp(core, { LIVE_DEX_SCOPE: 'meteora' });
-    expect(await symbols('quote=sol', meteoraOnly)).toEqual(['FEE']);
-    expect(await symbols('dex=raydium', meteoraOnly)).toEqual([]);
-    expect(await symbols('', meteoraOnly)).toEqual(['FEE', 'TTWO']);
+    // Under LIVE_DEX_SCOPE=meteora (or DEX_RAYDIUM / DEX_ORCA off) only Meteora pools are markets. A DEX that is not
+    // switched on is read like any unknown `dex` value — every enabled DEX — so an old `dex=raydium` URL shows the
+    // Meteora universe (never a Raydium-only selection, never an empty page naming a DEX the product does not offer).
+    for (const vars of [{ LIVE_DEX_SCOPE: 'meteora' }, { DEX_RAYDIUM: 'off', DEX_ORCA: 'off' }] as Record<string, string>[]) {
+      const meteoraOnly = testApp(core, vars);
+      expect(await symbols('quote=sol', meteoraOnly)).toEqual(['FEE']);
+      expect(await symbols('dex=raydium', meteoraOnly)).toEqual(['FEE', 'TTWO']);
+      expect(await symbols('dex=raydium&quote=sol', meteoraOnly)).toEqual(['FEE']);
+      expect(await symbols('', meteoraOnly)).toEqual(['FEE', 'TTWO']);
+    }
   });
 });
 

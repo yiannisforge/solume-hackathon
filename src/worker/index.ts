@@ -7,6 +7,7 @@
  *  - LiveMarket: Durable Object serving current (≤ 60 s) market values
  */
 import { createApp } from './api/app';
+import { loadConfig } from './config';
 import type { Env } from './env';
 import { runResearchJob } from './jobs/research';
 import { runScheduled } from './jobs/runner';
@@ -37,7 +38,8 @@ export default {
       ctx.waitUntil(runResearchJob(env).catch(() => undefined));
     }
     // Keep the on-chain collector (inside LiveMarket) running after deploys / evictions.
-    if (controller.cron === '* * * * *' && env.ONCHAIN_WINDOWS && env.ONCHAIN_WINDOWS !== 'off') {
+    // (Not while Raydium and Orca are both switched off: loadConfig then turns the layer off.)
+    if (controller.cron === '* * * * *' && loadConfig(env).onchainWindows !== 'off') {
       ctx.waitUntil(
         env.LIVE.get(env.LIVE.idFromName(LIVE_OBJECT_NAME))
           .ensureCollector()

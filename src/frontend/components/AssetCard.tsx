@@ -6,6 +6,7 @@ import { dexFamilyName } from '../../shared/eligibility';
 import { useApi } from '../hooks/useApi';
 import { useLiveExpiry } from '../hooks/useNow';
 import { changeClass, formatDate, formatPct, formatPrice, formatUsdCompact, timeAgo } from '../lib/format';
+import { useDexes } from '../lib/dexes';
 import { isLiveAt } from '../lib/live';
 import { Address, Badge, ErrorBanner, Links, TokenIcon } from './common';
 import { Icon } from './Icon';
@@ -13,7 +14,7 @@ import { LpMatrix, type VenueState } from './LpMatrix';
 import { PoolHead, PoolRow, VenueStateRow, venueState } from './PoolRows';
 import { TrendBox } from './Sparkline';
 import { TransferFeeText } from './TransferFee';
-import { DexVolume, TOKEN_VOLUME_TEXT } from './DexVolume';
+import { DexVolume, tokenVolumeText } from './DexVolume';
 
 /** Why a live headline shows no token volume: the source's figure is not trustworthy for this window, so none is shown. */
 const VOLUME_ISSUE_TEXT: Record<NonNullable<AssetListItem['volumeIssue']>, (tf: string) => string> = {
@@ -82,7 +83,8 @@ export function venueScores(a: Pick<AssetListItem, 'lpVenues' | 'bestLpSol' | 'b
  * them also discovers pools newer than the last scheduled discovery, so the loaded count is reported back.
  */
 function OtherPools({ a, timeframe, lpReady, onCount, dexes, quotes, minFees }: { a: AssetListItem; timeframe: Timeframe; lpReady: boolean; onCount: (n: number | null) => void; dexes: readonly TrackedFamily[]; quotes: readonly QuoteKind[]; minFees: number }) {
-  const res = useApi<AssetPoolsResponse>(`/api/assets/${a.mint}/pools`, { timeframe, dex: dexParam(dexes) ?? '', ...(minFees > 0 ? { minFees: String(minFees) } : {}) }, POLL_MS);
+  const families = useDexes();
+  const res = useApi<AssetPoolsResponse>(`/api/assets/${a.mint}/pools`, { timeframe, dex: dexParam(dexes, families) ?? '', ...(minFees > 0 ? { minFees: String(minFees) } : {}) }, POLL_MS);
   const [sort, setSort] = useState<PoolSort>('volume');
   const data = res.data && res.data.timeframe === timeframe ? res.data : null;
   const byAddress = new Map((data?.pools ?? []).map((p) => [p.address, p]));
@@ -188,6 +190,8 @@ interface CardProps {
  * Memoised: re-renders only when its data changes or one of its values reaches the 60 s live limit.
  */
 export const AssetCard = memo(function AssetCard({ a, timeframe, lpReady, othersOpen, onToggleOthers, dexes = TRACKED_FAMILIES, quotes = QUOTE_KINDS, includeAll = false, minFees = 0 }: CardProps) {
+  // The DEXes switched on: with one, there is no DEX share to attribute (its pools are the whole tracked volume).
+  const families = useDexes();
   const [verOpen, setVerOpen] = useState(false);
   // Other pools as loaded (null until open); the list's count may trail a pool discovered on opening.
   const [loadedOthers, setLoadedOthers] = useState<number | null>(null);
@@ -261,7 +265,7 @@ export const AssetCard = memo(function AssetCard({ a, timeframe, lpReady, others
             <dd className={`num ${change}`}>{live ? formatPct(a.priceChange) : '—'}</dd>
           </div>
           <div>
-            <dt title={`${tf} token volume: ${TOKEN_VOLUME_TEXT}`}>
+            <dt title={`${tf} token volume: ${tokenVolumeText(families)}`}>
               {tf} token volume
             </dt>
             <dd className="num strong" title={live && a.volumeIssue ? VOLUME_ISSUE_TEXT[a.volumeIssue](tf) : undefined}>
@@ -322,7 +326,7 @@ export const AssetCard = memo(function AssetCard({ a, timeframe, lpReady, others
 
       {a.meteora || (a.venues?.length ?? 0) > 0 || includeAll ? (
         <div className="card-pools" role="table" aria-label={`${a.symbol} tracked pools`}>
-          <DexVolume split={a.split} tokenVolume={a.volume} timeframe={timeframe} tokenLive={live} />
+          {families.length > 1 ? <DexVolume split={a.split} tokenVolume={a.volume} timeframe={timeframe} tokenLive={live} /> : null}
           {topPools.length > 0 ? (
             <>
               <PoolHead timeframe={timeframe} pools={topPools} />

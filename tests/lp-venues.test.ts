@@ -8,7 +8,8 @@ import { env } from 'cloudflare:workers';
 import { createElement } from 'react';
 import { renderToStaticMarkup } from 'react-dom/server';
 import { beforeEach, describe, expect, it, vi } from 'vitest';
-import type { AssetListItem, AssetListResponse, AssetPoolsResponse } from '../src/shared/api-types';
+import type { AssetListItem, AssetListResponse, AssetPoolsResponse, FiltersResponse } from '../src/shared/api-types';
+import { DexesProvider } from '../src/frontend/lib/dexes';
 import { LP_MIN_UNIVERSE_POOLS, LP_WEIGHTS, bestAmongVenues, bestByAssetVenueQuote, isScoreable, scoreByVenue as scoreByVenueStrict, scoreUniverse as scoreUniverseStrict, type LpInput, type LpScore } from '../src/shared/lp-score';
 
 /** Small fixtures: the production minimum percentile population (LP_MIN_UNIVERSE_POOLS) is tested separately. */
@@ -19,6 +20,8 @@ import { LpVenues } from '../src/frontend/components/LpVenues';
 import { LpMatrix } from '../src/frontend/components/LpMatrix';
 import { lpTitle } from '../src/frontend/components/LpScore';
 import { silentLogger } from '../src/worker/lib/log';
+import { loadConfig } from '../src/worker/config';
+import type { Env } from '../src/worker/env';
 import { lpInputFor, type LiveDeps, type LivePool } from '../src/worker/live/core';
 import { LP_RETAIN_MS, RANKING_PREFIX, decodeRankings, encodeRanking, staleRankingKeys, type LpRanking } from '../src/worker/live/lp-rankings';
 import { normalizeRaydiumPool } from '../src/worker/providers/pools/raydium-pools';
@@ -362,8 +365,9 @@ async function seed(opts: { windows?: Windows; script?: Partial<DexApiScript>; v
     ...opts.script,
   };
   const calls: string[] = [];
-  const core = liveCore({ tokens, fetchFn: dexApis(script, calls), awaitBackground: true, ...(opts.windows ? { windows: opts.windows } : {}), ...(opts.now ? { now: opts.now } : {}), ...(opts.minUniverse ? { lpMinUniverse: opts.minUniverse } : {}), ...(opts.pendingMax !== undefined ? { lpPendingMax: opts.pendingMax } : {}), ...(opts.saveRanking ? { saveRanking: opts.saveRanking } : {}), ...(opts.tracked ? { windowTracked: opts.tracked } : {}) });
-  const families = opts.vars?.LIVE_DEX_SCOPE === 'meteora' ? ['meteora'] : undefined;
+  // As the Durable Object wires it: the DEXes switched on (scope + DEX_* flags) form the universe and are ranked.
+  const families = loadConfig({ DB: env.DB, LIVE_DEX_SCOPE: 'tracked', ...opts.vars } as unknown as Env).dexes;
+  const core = liveCore({ tokens, fetchFn: dexApis(script, calls), awaitBackground: true, venues: families, ...(opts.windows ? { windows: opts.windows } : {}), ...(opts.now ? { now: opts.now } : {}), ...(opts.minUniverse ? { lpMinUniverse: opts.minUniverse } : {}), ...(opts.pendingMax !== undefined ? { lpPendingMax: opts.pendingMax } : {}), ...(opts.saveRanking ? { saveRanking: opts.saveRanking } : {}), ...(opts.tracked ? { windowTracked: opts.tracked } : {}) });
   core.setUniverse(await loadLiveUniverse(env.DB, families));
   const api = testApp(core, { LIVE_DEX_SCOPE: 'tracked', ...opts.vars });
   // First use activates the universes (request: false — no user session at all); one background pass ranks them.
@@ -1529,5 +1533,104 @@ describe('Raydium / Orca "0 of 20" regression: a stream outage or an asset witho
     // With a floor no pool reaches, every cell is empty, but no venue claims an insufficient universe.
     const none = (await api<AssetListResponse>('/api/assets?timeframe=1h&dex=raydium,orca&minFees=100000')).items;
     for (const a of none) for (const f of ['raydium', 'orca']) expect(rowOf(card(a, '1h'), f)).not.toContain('insufficient universe');
+  });
+});
+
+describe('DEX feature flags: Raydium and Orca asleep (Meteora-only product)', () => {
+  const OFF = { DEX_RAYDIUM: 'off', DEX_ORCA: 'off' };
+  const SLEEPING = [R_USDC, R_SOL, R_SOL_SMALL, O_USDC, T_R_USDC, T_O_SOL];
+  const meteoraView = (p: AssetPoolsResponse['pools'][number]) => ({ address: p.address, volumes: p.volumes, fees: p.fees, liquidityUsd: p.liquidityUsd, score: p.lp?.score ?? null, universe: p.lp?.universe ?? null });
+
+  it('the API serves Meteora only — pools, venues, scores, DEX split, readiness and filters — and never asks Raydium or Orca for anything', async () => {
+    const { api, calls } = await seed({ windows: complete(ALL_WINDOWS), vars: OFF });
+    const list = await api<AssetListResponse>('/api/assets?timeframe=1h');
+    expect(list.items.map((a) => a.mint).sort()).toEqual([NVDAX, TTWO].sort());
+    for (const a of list.items) {
+      expect(a.lpVenues.map((v) => v.family)).toEqual(['meteora']);
+      expect(a.venues.map((v) => v.family)).toEqual(['meteora']);
+      expect(a.lpBest).toBeNull();
+      expect(a.split!.shares.map((s) => s.family)).toEqual(['meteora']);
+      expect(a.split!.unmeasured).toEqual([]);
+      expect(a.dexes.map((d) => d.dexId).filter((id) => /raydium|orca/.test(id))).toEqual([]);
+    }
+    // Per-DEX readiness / universe / state maps describe Meteora alone (no "Raydium warming" anywhere).
+    for (const m of [list.lpReadyByVenue, list.lpUniverseByVenue, list.lpStateByVenue!]) expect(Object.keys(m)).toEqual(['meteora']);
+    const text = JSON.stringify(list);
+    for (const addr of SLEEPING) expect(text).not.toContain(addr);
+    // An old URL naming a sleeping DEX selects nothing extra: the same Meteora universe.
+    const viaUrl = await api<AssetListResponse>('/api/assets?timeframe=1h&dex=raydium,orca');
+    expect(viaUrl.total).toBe(list.total);
+    expect(viaUrl.items.flatMap((a) => a.venues.map((v) => v.family))).toEqual(['meteora', 'meteora']);
+    for (const mint of [NVDAX, TTWO]) {
+      const pools = await api<AssetPoolsResponse>(`/api/assets/${mint}/pools?timeframe=1h&dex=raydium`);
+      expect(pools.pools.length).toBeGreaterThan(0);
+      expect(new Set(pools.pools.map((p) => p.family))).toEqual(new Set(['meteora']));
+      expect(pools.venues.map((v) => v.family)).toEqual(['meteora']);
+      expect(Object.keys(pools.lpReadyByVenue)).toEqual(['meteora']);
+      for (const addr of SLEEPING) expect(JSON.stringify(pools)).not.toContain(addr);
+    }
+    expect(await api<{ dexes: string[] }>('/api/config')).toEqual({ dexes: ['meteora'] });
+    const filters = await api<FiltersResponse>('/api/filters');
+    expect(filters.dexes.map((d) => d.id).filter((id) => /raydium|orca/.test(id))).toEqual([]);
+    // No refresh, discovery or listing call ever went to a sleeping DEX's API.
+    expect(calls.filter((u) => /raydium|orca/i.test(u))).toEqual([]);
+  });
+
+  it('Meteora is unchanged: the same Meteora pools, figures and LP Scores as with every DEX on', async () => {
+    const on = await seed({ windows: complete(ALL_WINDOWS) });
+    const onPools = (await on.api<AssetPoolsResponse>(`/api/assets/${NVDAX}/pools?timeframe=1h`)).pools.filter((p) => p.family === 'meteora').map(meteoraView);
+    const onList = await on.api<AssetListResponse>('/api/assets?timeframe=1h');
+    const off = await seed({ windows: complete(ALL_WINDOWS), vars: OFF });
+    const offPools = (await off.api<AssetPoolsResponse>(`/api/assets/${NVDAX}/pools?timeframe=1h`)).pools.map(meteoraView);
+    const offList = await off.api<AssetListResponse>('/api/assets?timeframe=1h');
+    expect(offPools).toEqual(onPools);
+    expect(onPools.every((p) => p.score !== null)).toBe(true);
+    const meteoraCell = (l: AssetListResponse, mint: string) => l.items.find((a) => a.mint === mint)!.lpVenues.find((v) => v.family === 'meteora');
+    const sansTime = (v: ReturnType<typeof meteoraCell>) => ({ ...v, rankedAt: undefined });
+    for (const mint of [NVDAX, TTWO]) expect(sansTime(meteoraCell(offList, mint))).toEqual(sansTime(meteoraCell(onList, mint)));
+    expect(offList.lpUniverseByVenue.meteora).toBe(onList.lpUniverseByVenue.meteora);
+    expect(offList.items.map((a) => a.volume)).toEqual(onList.items.map((a) => a.volume));
+  });
+
+  it('a sleeping DEX is never ranked or checkpointed; its stored rankings stay and are served again once it wakes', async () => {
+    // Checkpoints from when every DEX was awake (real rankings of this fixture).
+    const awake: LpRanking[] = [];
+    await seed({ windows: complete(ALL_WINDOWS), saveRanking: async (r) => void awake.push(r) });
+    const families = new Set(awake.map((r) => r.family));
+    expect(families).toEqual(new Set(['meteora', 'raydium', 'orca']));
+    const stored = new Map<string, unknown>();
+    for (const r of awake) for (const [k, v] of Object.entries(encodeRanking(r))) stored.set(k, v);
+    // Raydium and Orca asleep: only Meteora is ranked and checkpointed (nothing empty overwrites their checkpoints)…
+    const asleep: LpRanking[] = [];
+    await seed({ windows: complete(ALL_WINDOWS), vars: OFF, saveRanking: async (r) => void asleep.push(r) });
+    expect(asleep.length).toBeGreaterThan(0);
+    expect(new Set(asleep.map((r) => r.family))).toEqual(new Set(['meteora']));
+    // …cleanup after a restart never deletes a sleeping DEX's keys…
+    expect(staleRankingKeys(stored.keys())).toEqual([]);
+    // …the Meteora-only object restores Meteora alone, and the same checkpoints come back whole once they wake.
+    const decoded = decodeRankings(stored);
+    const meteoraOnly = decoded.filter((r) => r.family === 'meteora').length;
+    expect(meteoraOnly).toBeGreaterThan(0);
+    expect(liveCore({ venues: ['meteora'] }).restoreRankings(decoded)).toBe(meteoraOnly);
+    expect(liveCore({ venues: ['meteora', 'raydium', 'orca'] }).restoreRankings(decoded)).toBe(decoded.length);
+  });
+
+  it('the card is a Meteora-only card: no Raydium / Orca rows, labels, DEX volume shares or BEST', async () => {
+    const { api } = await seed({ windows: complete(ALL_WINDOWS), vars: OFF });
+    const list = await api<AssetListResponse>('/api/assets?timeframe=1h');
+    for (const a of list.items) {
+      const html = renderToStaticMarkup(
+        createElement(DexesProvider, { value: ['meteora'] }, createElement(AssetCard, { a, timeframe: '1h', lpReady: list.lpReady, othersOpen: false, onToggleOthers: () => undefined, dexes: ['meteora'] })),
+      );
+      expect(html).not.toMatch(/raydium|orca/i);
+      expect(html).not.toContain('DEX volume');
+      expect(html).not.toContain('BEST');
+      expect(html).not.toContain('on another DEX');
+      expect(html).toContain('METEORA');
+    }
+    // With every DEX on, the same card shows the DEX volume shares again (nothing was removed).
+    const all = await seed({ windows: complete(ALL_WINDOWS) });
+    const a = (await all.api<AssetListResponse>('/api/assets?timeframe=1h')).items.find((x) => x.mint === NVDAX)!;
+    expect(renderToStaticMarkup(createElement(AssetCard, { a, timeframe: '1h', lpReady: true, othersOpen: false, onToggleOthers: () => undefined }))).toContain('DEX volume');
   });
 });

@@ -145,6 +145,8 @@ export class LiveMarket extends DurableObject<Env> {
       ...(collector && this.config.onchainWindows === 'on' ? { windows: (address: string, t: number) => collector.windows(address, t), windowTracked: (address: string) => collector.tracks(address) } : {}),
       // The last complete LP Score ranking per DEX and timeframe survives restarts (served at once after a deploy).
       saveRanking: (r) => ctx.storage.put(encodeRanking(r)),
+      // Only the DEXes switched on are ranked and restored; a sleeping DEX's stored rankings are left as they are.
+      venues: this.config.dexes,
     });
     const core = this.core;
     void ctx.blockConcurrencyWhile(async () => {
@@ -266,9 +268,9 @@ export class LiveMarket extends DurableObject<Env> {
     return { ok: true, bucket, assets: assets.length, mapped: mappings.filter((m) => m.priced).length, rows: stored, withReference: withRef, withDivergence: withDiv, lpReady: live.lpReady, session: this.underlying.session()?.session ?? null, refreshed: refreshed ?? 'timeout', durationMs: Date.now() - t0 };
   }
 
-  /** DEX families whose pools form the scoring universes: Meteora only under LIVE_DEX_SCOPE=meteora, else Meteora, Raydium and Orca. */
+  /** DEX families whose pools form the live universe and the scoring universes: the DEXes switched on. */
   private universeFamilies(): readonly string[] {
-    return this.config.liveDexScope === 'meteora' ? ['meteora'] : LP_UNIVERSE_FAMILIES;
+    return LP_UNIVERSE_FAMILIES.filter((f) => (this.config.dexes as readonly string[]).includes(f));
   }
 
   async stats() {
@@ -497,7 +499,9 @@ export class LiveMarket extends DurableObject<Env> {
     if (interestChanged) this.lastPriorityCheck = now;
     if (due) {
       this.lastRegistryAttempt = now;
-      this.candidates = await loadCandidates(this.env.DB);
+      const loaded = await loadCandidates(this.env.DB);
+      // Only the on-chain DEXes switched on are observed (a sleeping DEX gets no subscription, audit or backfill).
+      this.candidates = { ...loaded, onchain: loaded.onchain.filter((c) => (this.config.dexes as readonly string[]).includes(dexFamily(c.dexId))) };
     }
     const selection = selectPools(this.candidates!.onchain, this.candidates!.marketsRank, interest);
     let resolveError: string | null = null;

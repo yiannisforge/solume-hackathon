@@ -13,6 +13,8 @@ import { dexEnrichmentProviders } from '../providers/dex/registry';
 import { createRwaSources } from '../providers/rwa/registry';
 import { createJupiterMarketProvider, JUPITER_MARKET_ID } from '../providers/market/jupiter-tokens';
 import { freePoolSources } from '../providers/pools/registry';
+import { dexFamilyName } from '../../shared/eligibility';
+import { TRACKED_FAMILIES } from '../../shared/venues';
 import type { PoolSource } from '../providers/pools/types';
 import { inspectTransferFees } from '../services/transfer-fees';
 import { enrichPools } from '../services/enrichment';
@@ -32,16 +34,22 @@ export const JOB_LABELS: Record<JobName, string> = {
   housekeeping: 'Housekeeping',
 };
 
-/** The label describes the job's actual scope: Meteora only under LIVE_DEX_SCOPE=meteora. */
-export function jobLabel(name: JobName, config: Pick<AppConfig, 'liveDexScope'>): string {
-  if (name === 'reconcile' && config.liveDexScope === 'meteora') return 'Pool discovery (Meteora DLMM / DAMM v2)';
-  if (name === 'market-tick' && config.liveDexScope === 'meteora') return 'Jupiter ranking refresh + background Meteora pool state';
+const DISCOVERY_NAMES: Record<string, string> = { meteora: 'Meteora DLMM / DAMM v2', raydium: 'Raydium', orca: 'Orca' };
+
+/** The label describes the job's actual scope: the DEXes switched on (e.g. Meteora only). */
+export function jobLabel(name: JobName, config: Pick<AppConfig, 'dexes'>): string {
+  if (config.dexes.length === TRACKED_FAMILIES.length) return JOB_LABELS[name];
+  if (name === 'reconcile') return `Pool discovery (${config.dexes.map((f) => DISCOVERY_NAMES[f]).join(', ')})`;
+  if (name === 'market-tick' && config.dexes.length === 1) return `Jupiter ranking refresh + background ${dexFamilyName(config.dexes[0]!)} pool state`;
   return JOB_LABELS[name];
 }
 
-/** Scheduled pool sources: with LIVE_DEX_SCOPE=meteora nothing customer-facing uses Raydium / Orca, so they are neither scanned nor refreshed; tracked / all scan every free source. */
-export function scheduledPoolSources(config: Pick<AppConfig, 'liveDexScope'>): PoolSource[] {
-  return config.liveDexScope === 'meteora' ? freePoolSources.filter((s) => s.family === 'meteora') : freePoolSources;
+/**
+ * Scheduled pool sources: only the DEXes switched on. A DEX switched off is neither scanned (discovery), refreshed
+ * (background pool state) nor enriched; its source code stays registered in freePoolSources.
+ */
+export function scheduledPoolSources(config: Pick<AppConfig, 'dexes'>): PoolSource[] {
+  return freePoolSources.filter((s) => (config.dexes as readonly string[]).includes(s.family));
 }
 
 /** Must match wrangler.jsonc triggers.crons. */

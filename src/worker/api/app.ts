@@ -13,7 +13,7 @@
  */
 import { Hono, type Context } from 'hono';
 import type { z } from 'zod';
-import type { ApiErrorBody, AssetDetailResponse, StatusResponse, SupportConfigResponse } from '../../shared/api-types';
+import type { ApiErrorBody, AppConfigResponse, AssetDetailResponse, StatusResponse, SupportConfigResponse } from '../../shared/api-types';
 import type { MarketStatusResponse } from '../../shared/underlying';
 import { LIVE_MAX_AGE_MS } from '../../shared/domain';
 import { USDC_MINT } from '../../shared/eligibility';
@@ -130,7 +130,8 @@ export function createApp(opts: AppOptions = {}) {
     const asset = await c.env.DB.prepare(`SELECT symbol FROM assets WHERE mint = ?1`).bind(mint).first<{ symbol: string }>();
     if (!asset) throw new ApiError(404, 'not_found', 'Asset not found');
     const minFees = Math.min(10_000_000, Math.max(0, Number(c.req.query('minFees') ?? 0) || 0));
-    return c.json(await assetPoolsLive(c.env.DB, liveFor(c.env), mint, asset.symbol, tf, persister(c), c.get('config').liveDexScope, parseDexParam(c.req.query('dex')), minFees));
+    const config = c.get('config');
+    return c.json(await assetPoolsLive(c.env.DB, liveFor(c.env), mint, asset.symbol, tf, persister(c), config, parseDexParam(c.req.query('dex'), config.dexes), minFees));
   });
 
   /** Public support configuration: intentionally public values only (Payment Link, receiving address, USDC mint). */
@@ -172,7 +173,13 @@ export function createApp(opts: AppOptions = {}) {
     return c.json(await c.env.LIVE.get(c.env.LIVE.idFromName(LIVE_OBJECT_NAME)).onchain(pools, series, watch));
   });
 
-  app.get('/api/filters', async (c) => c.json(await getFilters(c.env.DB, c.get('config').liveDexScope)));
+  app.get('/api/filters', async (c) => c.json(await getFilters(c.env.DB, c.get('config'))));
+
+  // Product configuration the browser needs before rendering: the DEXes switched on (public, no secrets).
+  app.get('/api/config', (c) => {
+    const body: AppConfigResponse = { dexes: c.get('config').dexes };
+    return c.json(body, 200, { 'cache-control': 'no-store' });
+  });
 
   /** Global market-status strip: no secrets, no per-user data; a short shared cache keeps it cheap. */
   app.get('/api/markets/status', async (c) => {

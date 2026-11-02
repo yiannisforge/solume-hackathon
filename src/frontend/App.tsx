@@ -1,7 +1,9 @@
 import type { MouseEvent, ReactNode } from 'react';
+import { familiesText } from '../shared/venues';
 import { Icon } from './components/Icon';
 import { navigate, usePathname } from './hooks/useRouter';
 import { useNow } from './hooks/useNow';
+import { DexesProvider, useEnabledDexes } from './lib/dexes';
 import { liveLabel, useLiveParts, windowLabel } from './lib/live';
 import { AboutPage } from './pages/AboutPage';
 import { MarketsPage } from './pages/MarketsPage';
@@ -51,6 +53,8 @@ function StatusPill() {
 
 export function App() {
   const path = usePathname();
+  // The DEXes switched on (server feature flags): known before any page renders, so a DEX switched off never flashes.
+  const dexes = useEnabledDexes();
   let page: ReactNode;
   switch (path) {
     case '/':
@@ -82,7 +86,7 @@ export function App() {
             <img className="brand-mark" src="/brand/solume-mark.png" alt="" width={18} height={26} />
             <img className="brand-word" src="/brand/solume-wordmark.svg" alt="Solume" width={115} height={13} />
           </a>
-          <span className="tagline">Tokenized markets on Meteora, Raydium and Orca</span>
+          <span className="tagline">{dexes ? `Tokenized markets on ${familiesText(dexes)}` : null}</span>
         </div>
         <nav className="nav" aria-label="Main">
           {NAV.map((n) => (
@@ -97,7 +101,7 @@ export function App() {
         </nav>
         <StatusPill />
       </header>
-      <main>{page}</main>
+      <main>{dexes ? <DexesProvider value={dexes}>{page}</DexesProvider> : null}</main>
     </div>
   );
 }

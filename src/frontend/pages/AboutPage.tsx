@@ -1,5 +1,8 @@
-import type { ReactNode } from "react";
+import { Fragment, type ReactNode } from "react";
+import { dexFamilyName } from "../../shared/eligibility";
+import { familiesText } from "../../shared/venues";
 import { navigate } from "../hooks/useRouter";
+import { useDexes } from "../lib/dexes";
 
 function Section({
   id,
@@ -38,7 +41,7 @@ const TOC: { id: string; title: string }[] = [
   { id: "lp", title: "LP Score" },
   { id: "timeframes", title: "Timeframes" },
   { id: "volume", title: "Token volume vs pool volume" },
-  { id: "venues", title: "Tracked DEX pools" },
+  { id: "venues", title: "Tracked pools" },
   { id: "liquidity", title: "Liquidity (TVL)" },
   { id: "verification", title: "Verification" },
   { id: "fees", title: "Transfer fees" },
@@ -59,7 +62,34 @@ function Ext({ href, children }: { href: string; children: ReactNode }) {
   );
 }
 
+/** What Solume measures on each DEX (only the DEXes switched on are described). */
+const DEX_POOL_TYPES: Record<string, string> = {
+  meteora: "DLMM and DAMM v2",
+  raydium: "CLMM, CPMM and the classic AMM",
+  orca: "Whirlpools and Splash pools",
+};
+
+/** "<b>Meteora</b>, <b>Raydium</b> and <b>Orca</b>" with each DEX in bold. */
+function DexNames({ dexes, detail = false }: { dexes: readonly string[]; detail?: boolean }) {
+  return (
+    <>
+      {dexes.map((f, i) => (
+        <Fragment key={f}>
+          {i > 0 ? (i === dexes.length - 1 ? " and " : ", ") : null}
+          <strong>{dexFamilyName(f)}</strong>
+          {detail ? ` (${DEX_POOL_TYPES[f]})` : null}
+        </Fragment>
+      ))}
+    </>
+  );
+}
+
 export function AboutPage() {
+  // Only the DEXes switched on are explained; with one, nothing cross-DEX is described.
+  const dexes = useDexes();
+  const multi = dexes.length > 1;
+  const onchain = dexes.filter((f) => f === "raydium" || f === "orca");
+  const toc = TOC.map((t) => (t.id === "venues" && multi ? { ...t, title: "Tracked DEX pools" } : t));
   return (
     <div className="page about">
       <div className="page-head">
@@ -69,7 +99,7 @@ export function AboutPage() {
       <div className="about-layout">
       <nav className="about-toc" aria-label="On this page">
         <ul>
-          {TOC.map((t) => (
+          {toc.map((t) => (
             <li key={t.id} className="about-toc-item">
               <a href={`#about-${t.id}`}>{t.title}</a>
             </li>
@@ -81,10 +111,17 @@ export function AboutPage() {
       <Section id="what" title="What is Solume?">
         <p>
           Solume is a live scanner for tokenized assets on Solana, focused on
-          finding and comparing liquidity-pool opportunities on{" "}
-          <strong>Meteora</strong>, <strong>Raydium</strong> and{" "}
-          <strong>Orca</strong>. It is read-only: no wallet, no sign-in, no paid
-          data.
+          finding and comparing{" "}
+          {multi ? (
+            <>
+              liquidity-pool opportunities on <DexNames dexes={dexes} />
+            </>
+          ) : (
+            <>
+              <DexNames dexes={dexes} /> liquidity-pool opportunities
+            </>
+          )}
+          . It is read-only: no wallet, no sign-in, no paid data.
         </p>
         <p>
           It covers genuine tokenized assets — stocks, ETFs, private and pre-IPO
@@ -137,22 +174,34 @@ export function AboutPage() {
       <Section id="lp" title="LP Score">
         <p>
           The LP Score is a <strong>relative opportunity ranking</strong>, not a
-          predicted return. It compares each eligible pool with the other
-          scoreable pools <strong>on the same DEX</strong> for the selected
-          timeframe: pools that generate more LP fees and trading activity
-          relative to the liquidity competing for those fees generally rank
-          more highly. The same methodology is used on Meteora, Raydium and
-          Orca, but each DEX is its own percentile universe, so a score is
-          venue-relative: a 90 on one DEX is not claimed to be equivalent to a
-          90 on another.
+          predicted return.{" "}
+          {multi ? (
+            <>
+              It compares each eligible pool with the other scoreable pools{" "}
+              <strong>on the same DEX</strong> for the selected timeframe: pools
+              that generate more LP fees and trading activity relative to the
+              liquidity competing for those fees generally rank more highly. The
+              same methodology is used on {familiesText(dexes)}, but each DEX is
+              its own percentile universe, so a score is venue-relative: a 90 on
+              one DEX is not claimed to be equivalent to a 90 on another.
+            </>
+          ) : (
+            <>
+              It compares each eligible {familiesText(dexes)} pool with the other
+              scoreable {familiesText(dexes)} pools for the selected timeframe:
+              pools that generate more LP fees and trading activity relative to
+              the liquidity competing for those fees generally rank more highly.
+            </>
+          )}
         </p>
         <p>
           It weighs fee efficiency (45 %), trading volume relative to liquidity
           (20 %), absolute LP fees earned (25 %) and absolute volume (10 %), so
           a tiny pool with one trade
           cannot top the list on ratios alone. A score is published only when
-          at least 20 pools of that DEX traded in the selected timeframe; with
-          fewer, every pool of that DEX shows — for the timeframe, because a
+          at least 20 {multi ? "pools of that DEX" : `${familiesText(dexes)} pools`}{" "}
+          traded in the selected timeframe; with fewer, every pool
+          {multi ? " of that DEX" : ""} shows — for the timeframe, because a
           percentile among a handful of pools is not a ranking.
         </p>
         <dl className="about-rows">
@@ -169,19 +218,23 @@ export function AboutPage() {
             pools quoted in that currency; the card names the pool each one
             comes from.
           </Row>
-          <Row term="Per DEX">
-            The card lists the best SOL and USDC score on each selected DEX; a
-            Raydium score ranks only against Raydium pools and an Orca score
-            only against Orca pools. Each DEX’s best-scoring pool of a quote is
-            the one shown in the card’s top rows.
-          </Row>
-          <Row term="BEST">
-            With two or three DEXes selected, BEST is the single pool with the
-            highest of those venue scores, per quote — a real pool, shown in the
-            top rows with its own score and DEX. It is not a separate ranking
-            across DEXes, and the LP Score sort orders assets by exactly that
-            score.
-          </Row>
+          {multi ? (
+            <>
+              <Row term="Per DEX">
+                The card lists the best SOL and USDC score on each selected DEX;
+                each DEX’s scores rank only against that DEX’s own pools. Each
+                DEX’s best-scoring pool of a quote is the one shown in the card’s
+                top rows.
+              </Row>
+              <Row term="BEST">
+                With more than one DEX selected, BEST is the single pool with the
+                highest of those venue scores, per quote — a real pool, shown in
+                the top rows with its own score and DEX. It is not a separate
+                ranking across DEXes, and the LP Score sort orders assets by
+                exactly that score.
+              </Row>
+            </>
+          ) : null}
           <Row term="Transfer fees">
             Shown separately beside the score, never hidden inside it.
           </Row>
@@ -227,15 +280,14 @@ export function AboutPage() {
         </dl>
       </Section>
 
-      <Section id="venues" title="Tracked DEX pools">
+      <Section id="venues" title={multi ? "Tracked DEX pools" : "Tracked pools"}>
         <p>
-          Solume tracks liquidity-pool activity for each verified asset on three
-          DEXes: <strong>Meteora</strong> (DLMM and DAMM v2),{" "}
-          <strong>Raydium</strong> (CLMM, CPMM and the classic AMM) and{" "}
-          <strong>Orca</strong> (Whirlpools and Splash pools). A pool is tracked only
+          Solume tracks liquidity-pool activity for each verified asset on{" "}
+          {multi ? `${dexes.length === 3 ? "three" : "two"} DEXes: ` : null}
+          <DexNames dexes={dexes} detail />. A pool is tracked only
           when it pairs the exact asset mint with canonical USDC or SOL; pools are
           never matched by ticker, so an unrelated token with the same symbol never
-          appears under an asset. Each pool row names its venue and pool type.
+          appears under an asset. Each pool row names its {multi ? "venue and " : ""}pool type.
         </p>
         <dl className="about-rows">
           <Row term="Token volume">
@@ -244,30 +296,36 @@ export function AboutPage() {
             aggregators, venues Solume does not measure). It is shown separately from
             pool volume and the two are not expected to sum exactly.
           </Row>
-          <Row term="DEX volume">
-            The per-asset <em>DEX volume</em> line attributes live pool volume to
-            Meteora, Raydium and Orca for the selected timeframe; percentages are
-            shares of the <strong>tracked</strong> total, not of all on-chain activity.
-            Solume shows a residual “other / unattributed” share only when the two
-            measurements are known to be comparable; otherwise it shows the tracked
-            total and the token volume side by side.
-          </Row>
-          <Row term="Methodology by DEX">
-            Meteora figures come from Meteora’s data API (5M is the last complete
-            five-minute bucket, 6H the last 72 buckets plus the in-progress one).
-            Raydium and Orca 5M, 1H and 6H figures are measured by Solume from the
-            pools’ own on-chain swap events as true rolling windows, shown only once
-            the whole window has been observed and verified; their 24H figure is the
-            DEX’s own. Fees are always the LP-attributable part: the protocol’s share
+          {multi ? (
+            <Row term="DEX volume">
+              The per-asset <em>DEX volume</em> line attributes live pool volume to{" "}
+              {familiesText(dexes)} for the selected timeframe; percentages are
+              shares of the <strong>tracked</strong> total, not of all on-chain activity.
+              Solume shows a residual “other / unattributed” share only when the two
+              measurements are known to be comparable; otherwise it shows the tracked
+              total and the token volume side by side.
+            </Row>
+          ) : null}
+          <Row term={multi ? "Methodology by DEX" : "Methodology"}>
+            {dexes.includes("meteora")
+              ? "Meteora figures come from Meteora’s data API (5M is the last complete five-minute bucket, 6H the last 72 buckets plus the in-progress one). "
+              : null}
+            {onchain.length > 0
+              ? `${familiesText(onchain)} 5M, 1H and 6H figures are measured by Solume from the pools’ own on-chain swap events as true rolling windows, shown only once the whole window has been observed and verified; their 24H figure is the DEX’s own. `
+              : null}
+            Fees are always the LP-attributable part: the protocol’s share
             is excluded, and where a pool’s LP share is unknown the fee is left blank.
           </Row>
-          <Row term="LP Score">
-            Every tracked DEX is scored with the same formula, but each DEX is its
-            own comparison universe: a Raydium pool ranks against Raydium pools and
-            an Orca pool against Orca pools. A short-window score needs the pool’s
-            on-chain window to be complete and verified; 24H scores use the
-            protocol’s own figures.
-          </Row>
+          {multi ? (
+            <Row term="LP Score">
+              Every tracked DEX is scored with the same formula, but each DEX is its
+              own comparison universe: a pool ranks only against pools on the same
+              DEX.
+              {onchain.length > 0
+                ? ` A ${familiesText(onchain, "or")} short-window score needs the pool’s on-chain window to be complete and verified; 24H scores use the protocol’s own figures.`
+                : null}
+            </Row>
+          ) : null}
           <Row term="Unavailable values">
             Where a venue’s data is stale, unverified or not published for a
             timeframe, Solume shows — with the reason rather than a substitute figure.

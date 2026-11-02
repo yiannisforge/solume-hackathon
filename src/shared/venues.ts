@@ -42,10 +42,13 @@ export function parseQuoteParam(value: string | null | undefined): QuoteKind[] {
   return picked.length > 0 ? picked : [...QUOTE_KINDS];
 }
 
-/** Query-string value for a selection: null when everything is selected (the default needs no parameter). */
-export function dexParam(dexes: readonly TrackedFamily[]): string | null {
-  const sel = TRACKED_FAMILIES.filter((f) => dexes.includes(f));
-  return sel.length === 0 || sel.length === TRACKED_FAMILIES.length ? null : sel.join(',');
+/**
+ * Query-string value for a selection: null when everything is selected (the default needs no parameter). `families`:
+ * the DEXes switched on (a selection of all of them is "everything").
+ */
+export function dexParam(dexes: readonly TrackedFamily[], families: readonly TrackedFamily[] = TRACKED_FAMILIES): string | null {
+  const sel = families.filter((f) => dexes.includes(f));
+  return sel.length === 0 || sel.length === families.length ? null : sel.join(',');
 }
 export function quoteParam(quotes: readonly QuoteKind[]): string | null {
   const sel = QUOTE_KINDS.filter((q) => quotes.includes(q));
@@ -60,12 +63,19 @@ export function toggleSelection<T>(selected: readonly T[], value: T, order: read
   return order.filter((v) => next.includes(v));
 }
 
-/** "Raydium + Orca · USDC": how the universe is narrowed; null when nothing is (every DEX, both quotes). */
-export function selectionLabel(dexes: readonly TrackedFamily[], quotes: readonly QuoteKind[]): string | null {
+/** "Raydium + Orca · USDC": how the universe is narrowed; null when nothing is (every DEX switched on, both quotes). */
+export function selectionLabel(dexes: readonly TrackedFamily[], quotes: readonly QuoteKind[], families: readonly TrackedFamily[] = TRACKED_FAMILIES): string | null {
   const parts: string[] = [];
-  if (dexes.length > 0 && dexes.length < TRACKED_FAMILIES.length) parts.push(TRACKED_FAMILIES.filter((f) => dexes.includes(f)).map(dexFamilyName).join(' + '));
+  const sel = families.filter((f) => dexes.includes(f));
+  if (sel.length > 0 && sel.length < families.length) parts.push(sel.map(dexFamilyName).join(' + '));
   if (quotes.length > 0 && quotes.length < QUOTE_KINDS.length) parts.push(quotes.join(' + '));
   return parts.length > 0 ? parts.join(' · ') : null;
+}
+
+/** "Meteora", "Meteora and Orca", "Meteora, Raydium and Orca" (`or` for a choice): the DEXes named in running text. */
+export function familiesText(families: readonly string[], conjunction: 'and' | 'or' = 'and'): string {
+  const names = TRACKED_FAMILIES.filter((f) => families.includes(f)).map(dexFamilyName);
+  return names.length <= 1 ? (names[0] ?? '') : `${names.slice(0, -1).join(', ')} ${conjunction} ${names[names.length - 1]}`;
 }
 
 /** Short venue label for a pool row: "RAYDIUM · CLMM", "ORCA · WHIRLPOOL", "METEORA · DLMM". */

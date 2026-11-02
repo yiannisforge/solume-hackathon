@@ -4,6 +4,7 @@ import { LP_MIN_UNIVERSE_POOLS } from '../../shared/lp-score';
 import { QUOTE_KINDS, type QuoteKind } from '../../shared/venues';
 import { formatUsdCompact } from '../lib/format';
 import { formatTurnover, lpTier, lpTitle, scoreText, venuesText } from './LpScore';
+import { useDexes } from '../lib/dexes';
 import { Tip } from './Underlying';
 
 /** Why a venue has nothing to score right now, in the card's own words (one line per venue, never a grid of dashes). */
@@ -83,8 +84,10 @@ export function LpMatrix({ venues, quotes, timeframe, transferFee, states = {}, 
   const tf = TIMEFRAME_LABEL_SHORT[timeframe];
   const shownQuotes = QUOTE_KINDS.filter((q) => quotes.includes(q));
   const cols = shownQuotes.length;
+  // One DEX switched on: its scores need no cross-DEX caveat.
+  const multiDex = useDexes().length > 1;
   return (
-    <div className={`lp-matrix cols-${cols}`} role="table" aria-label={`${tf} LP Score by DEX and quote`}>
+    <div className={`lp-matrix cols-${cols}`} role="table" aria-label={multiDex ? `${tf} LP Score by DEX and quote` : `${tf} LP Score by quote`}>
       <div className="lpm-head" role="row">
         <span className="lpm-venue" role="columnheader">
           {tf} LP Score
@@ -124,7 +127,7 @@ export function LpMatrix({ venues, quotes, timeframe, transferFee, states = {}, 
             <span
               className="lpm-venue"
               role="rowheader"
-              title={`${tf} ${v.name} LP Scores: each ranked against other scoreable ${v.name} pools only; a ${v.name} score is not claimed to be equivalent to the same score on another DEX.${ranked ? `\n\n${ranked}${refreshing ? ' — a new ranking is being prepared; these scores stay until it replaces them.' : '.'}` : ''}`}
+              title={`${tf} ${v.name} LP Scores: each ranked against other scoreable ${v.name} pools only${multiDex ? `; a ${v.name} score is not claimed to be equivalent to the same score on another DEX` : ''}.${ranked ? `\n\n${ranked}${refreshing ? ' — a new ranking is being prepared; these scores stay until it replaces them.' : '.'}` : ''}`}
             >
               {v.name.toUpperCase()}
               {refreshing ? <span className="lpm-refresh">refreshing</span> : null}
@@ -176,6 +179,7 @@ function BestRow({ best, quotes, timeframe, transferFee, minFees }: { best: LpBe
 }
 
 function BestCell({ part, quote, scope, timeframe, transferFee, minFees }: { part: LpBestQuoteView; quote: QuoteKind; scope: readonly string[]; timeframe: Timeframe; transferFee?: TransferFeeView | null; minFees: number }) {
+  const multiDex = useDexes().length > 1;
   const tf = TIMEFRAME_LABEL_SHORT[timeframe];
   const floor = feeFloorText(minFees, tf);
   const across = venuesText(scope);
@@ -196,7 +200,7 @@ function BestCell({ part, quote, scope, timeframe, transferFee, minFees }: { par
     unranked,
     ...metricLines(part, tf, across),
     '',
-    lpTitle(best.lp, timeframe, transferFee),
+    lpTitle(best.lp, timeframe, transferFee, multiDex),
   ]
     .filter((l): l is string => l !== null)
     .join('\n');
@@ -226,6 +230,7 @@ function metricLines(part: LpBestQuoteView, tf: string, across: string): string[
 }
 
 function MatrixCell({ best, venue, quote, timeframe, transferFee, ranked, minFees }: { best: BestLpView | null; venue: LpVenueView; quote: QuoteKind; timeframe: Timeframe; transferFee?: TransferFeeView | null; ranked: string | null; minFees: number }) {
+  const multiDex = useDexes().length > 1;
   const tf = TIMEFRAME_LABEL_SHORT[timeframe];
   const floor = feeFloorText(minFees, tf);
   if (!best) {
@@ -237,7 +242,7 @@ function MatrixCell({ best, venue, quote, timeframe, transferFee, ranked, minFee
   }
   const where = best.pair ? `${best.pair} · ${best.dexName}` : best.dexName;
   return (
-    <span className="lpm-cell" role="cell" title={`${where}${floor ? `\n${floor}` : ''}\n\n${lpTitle(best.lp, timeframe, transferFee)}${ranked ? `\n\n${ranked}` : ''}`}>
+    <span className="lpm-cell" role="cell" title={`${where}${floor ? `\n${floor}` : ''}\n\n${lpTitle(best.lp, timeframe, transferFee, multiDex)}${ranked ? `\n\n${ranked}` : ''}`}>
       <span className={`lpm-score lp-score ${lpTier(best.lp.score)} ${best.lp.estimated ? 'is-est' : ''}`}>{scoreText(best.lp)}</span>
       <span className="lpm-sub">
         <span className="lpm-fees" title={`${tf} LP-attributable fees of that pool`}>

@@ -13,20 +13,25 @@ import { count, resetDb, testContext } from './helpers';
 beforeEach(resetDb);
 
 describe('scheduled pool work follows the product scope', () => {
-  it('LIVE_DEX_SCOPE=meteora schedules only the Meteora sources; all = every free source (retained, not deleted)', () => {
-    const meteora = scheduledPoolSources({ liveDexScope: 'meteora' });
+  it('only the DEXes switched on are scheduled (LIVE_DEX_SCOPE=meteora or DEX_* flags); every source stays registered', () => {
+    const meteora = scheduledPoolSources({ dexes: ['meteora'] });
     expect(meteora.map((s) => s.id)).toEqual(['pools:meteora', 'pools:meteora-damm-v2']);
     expect(meteora.every((s) => s.family === 'meteora')).toBe(true);
-    const all = scheduledPoolSources({ liveDexScope: 'all' });
+    const all = scheduledPoolSources({ dexes: ['meteora', 'raydium', 'orca'] });
     expect(all.map((s) => s.family)).toEqual(['meteora', 'meteora', 'raydium', 'orca']);
-    const ctx = createJobContext({ DB: env.DB, LIVE_DEX_SCOPE: 'meteora' } as unknown as Env);
-    expect(ctx.poolSources.map((s) => s.family)).toEqual(['meteora', 'meteora']);
+    expect(scheduledPoolSources({ dexes: ['meteora', 'orca'] }).map((s) => s.family)).toEqual(['meteora', 'meteora', 'orca']);
+    const scoped = createJobContext({ DB: env.DB, LIVE_DEX_SCOPE: 'meteora' } as unknown as Env);
+    expect(scoped.poolSources.map((s) => s.family)).toEqual(['meteora', 'meteora']);
+    const flagged = createJobContext({ DB: env.DB, LIVE_DEX_SCOPE: 'tracked', DEX_RAYDIUM: 'off', DEX_ORCA: 'off' } as unknown as Env);
+    expect(flagged.poolSources.map((s) => s.family)).toEqual(['meteora', 'meteora']);
   });
 
   it('the job label describes its actual scope', () => {
-    expect(jobLabel('reconcile', { liveDexScope: 'meteora' })).toBe('Pool discovery (Meteora DLMM / DAMM v2)');
-    expect(jobLabel('reconcile', { liveDexScope: 'all' })).toBe('Pool discovery (Meteora DLMM / DAMM v2, Raydium, Orca)');
-    expect(jobLabel('housekeeping', { liveDexScope: 'meteora' })).toBe('Housekeeping');
+    expect(jobLabel('reconcile', { dexes: ['meteora'] })).toBe('Pool discovery (Meteora DLMM / DAMM v2)');
+    expect(jobLabel('market-tick', { dexes: ['meteora'] })).toBe('Jupiter ranking refresh + background Meteora pool state');
+    expect(jobLabel('reconcile', { dexes: ['meteora', 'raydium', 'orca'] })).toBe('Pool discovery (Meteora DLMM / DAMM v2, Raydium, Orca)');
+    expect(jobLabel('reconcile', { dexes: ['meteora', 'orca'] })).toBe('Pool discovery (Meteora DLMM / DAMM v2, Orca)');
+    expect(jobLabel('housekeeping', { dexes: ['meteora'] })).toBe('Housekeeping');
     expect(loadConfig({ DB: env.DB, LIVE_DEX_SCOPE: 'meteora' } as unknown as Env).liveDexScope).toBe('meteora');
   });
 });

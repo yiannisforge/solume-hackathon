@@ -13,6 +13,7 @@ import type { LpRankingState, LpRankingStatus, LpScore } from './lp-score';
 import type { VolumeSplit } from './markets';
 import type { FeeModel, FeeValue } from './pools';
 import type { UnderlyingView } from './underlying';
+import type { TrackedFamily } from './venues';
 
 export type TimeframeValues<T> = Record<Timeframe, T>;
 
@@ -125,6 +126,12 @@ export interface AssetListItem {
   hasNewPool: boolean;
   /** Underlying market intelligence: labelled reference price, session and token / underlying divergence (never a signal). */
   underlying: UnderlyingView;
+}
+
+/** GET /api/config: public product configuration the UI renders from. */
+export interface AppConfigResponse {
+  /** Tracked DEX families switched on (feature flags), in Meteora, Raydium, Orca order. */
+  dexes: TrackedFamily[];
 }
 
 export interface AssetListResponse {

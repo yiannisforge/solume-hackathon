@@ -62,6 +62,12 @@
     // Splash) for the verified asset universe: discovered, refreshed and served live; asset-level "has markets" and the
     // quote filters stay Meteora-based. meteora = Meteora only; all = every stored DEX, measured or not.
     "LIVE_DEX_SCOPE": "tracked",
+    // DEX feature flags (on | off). A DEX switched off sleeps: no discovery, refresh, enrichment, live requests,
+    // rankings, on-chain stream / audits / backfill (with Raydium and Orca both off the on-chain layer above is off),
+    // and nothing about it in the UI. Its code, D1 rows and stored rankings stay; set "on" and deploy to wake it.
+    "DEX_METEORA": "on",
+    "DEX_RAYDIUM": "off",
+    "DEX_ORCA": "off",
     // Support ("Buy me a coffee"): intentionally PUBLIC values served by GET /api/support — a Stripe hosted
     // Payment Link (https://buy.stripe.com/…) and the receiving Solana wallet address. Empty = not configured
     // (the Support page shows a "not set up yet" state). Never put a key or a private wallet here.
