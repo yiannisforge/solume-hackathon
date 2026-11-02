@@ -289,7 +289,7 @@ interface PoolRowProps {
   transferFee?: TransferFeeView | null;
   /** The venue's top row of its quote (a violet edge, no chip). */
   primary?: boolean;
-  /** Overall scores are shown (all three DEXes selected): the LP tooltip also gives the pool's Overall score. */
+  /** Selected-DEX scores are shown (two or three DEXes selected): the LP tooltip also gives the pool's selected-DEX score. */
   overall?: boolean;
 }
 
@@ -352,7 +352,7 @@ export const PoolRow = memo(function PoolRow({ pool, timeframe, now, lpReady = t
         {formatUsdCompact(p.liquidityUsd)}
       </span>
       <span className="num" role="cell" data-label="LP Score">
-        <LpScoreCell lp={p.lp} timeframe={timeframe} ready={p.family === 'meteora' ? lpReady : true} transferFee={transferFee} liquidityUsd={p.liquidityUsd} reason={p.lpReason} overall={overall ? (p.lpOverall ?? null) : null} quote={p.quoteKind} />
+        <LpScoreCell lp={p.lp} timeframe={timeframe} ready={p.family === 'meteora' ? lpReady : true} transferFee={transferFee} liquidityUsd={p.liquidityUsd} reason={p.lpReason} overall={overall ? (p.lpSelected ?? null) : null} quote={p.quoteKind} />
       </span>
       <span className="num" role="cell" data-label="Yield">
         {r.yieldPct === null ? <span className="muted">—</span> : <span title={`${tf} LP fees / current liquidity (TVL), not annualised`}>{`${r.estimated ? '≈' : ''}${formatYield(r.yieldPct)}`}</span>}

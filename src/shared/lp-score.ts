@@ -21,11 +21,29 @@ export const LP_VENUES = ['meteora', 'raydium', 'orca'] as const;
 export type LpVenue = (typeof LP_VENUES)[number];
 
 /**
- * Overall LP Score: one cross-DEX percentile universe per quote — every eligible SOL-quoted (or USDC-quoted) pool of
- * Meteora, Raydium AND Orca ranked together with the same formula, so its percentiles compare pool metrics directly
- * across DEXes (never a maximum of venue scores, which rank different populations). LpScore.family is 'overall'.
+ * Selected-DEX LP Score: for a selection of two or three DEXes, one percentile universe per quote — every eligible
+ * SOL-quoted (or USDC-quoted) pool of the selected DEXes ranked together with the same formula, so its percentiles
+ * compare pool metrics directly across those DEXes (never a maximum of venue scores, which rank different
+ * populations; an unselected DEX's pools are absent). A single DEX is its own venue universe. LpScore.family names
+ * the universe: 'overall' for all three, else the selected families joined by '+' in LP_VENUES order ('meteora+orca').
  */
 export const LP_OVERALL = 'overall';
+
+/** The selected families in LP_VENUES order (unknown names dropped). */
+export function canonicalVenues(families: readonly string[]): LpVenue[] {
+  return LP_VENUES.filter((f) => families.includes(f));
+}
+
+/** LpScore.family of a combined universe over these DEXes ('overall', 'meteora+orca', …); a single DEX is its own name. */
+export function combinedFamily(families: readonly string[]): string {
+  const f = canonicalVenues(families);
+  return f.length === LP_VENUES.length ? LP_OVERALL : f.join('+');
+}
+
+/** The DEX families an LpScore.family ranks across ('overall' → all three, 'meteora+orca' → both, 'orca' → itself). */
+export function venuesOfFamily(family: string): string[] {
+  return family === LP_OVERALL ? [...LP_VENUES] : family.split('+');
+}
 
 export interface LpInput {
   address: string;
@@ -190,16 +208,23 @@ export function scoreUniverse(inputs: readonly LpInput[], family = 'meteora', mi
 }
 
 /**
- * Score one quote's cross-DEX universe: every input of that quote (Meteora, Raydium and Orca pools together), with the
- * same formula and the same minimum population applied to the COMBINED universe — a DEX below its own venue minimum
- * still contributes its pools. Pool identity stays DEX + exact address; pools are never merged per asset.
+ * Score one quote's universe over the selected DEXes: every input of that quote on those DEXes ranked together (the
+ * other DEXes' pools are absent), with the same formula and the same minimum population applied to the COMBINED
+ * universe — a DEX below its own venue minimum still contributes its pools. Pool identity stays DEX + exact address;
+ * pools are never merged per asset.
  */
-export function scoreOverall(inputs: readonly LpInput[], quote: 'USDC' | 'SOL', minUniverse = LP_MIN_UNIVERSE_POOLS): Map<string, LpScore> {
+export function scoreCombined(inputs: readonly LpInput[], quote: 'USDC' | 'SOL', families: readonly string[], minUniverse = LP_MIN_UNIVERSE_POOLS): Map<string, LpScore> {
+  const selected = canonicalVenues(families) as readonly string[];
   return scoreUniverse(
-    inputs.filter((p) => p.quote === quote),
-    LP_OVERALL,
+    inputs.filter((p) => p.quote === quote && selected.includes(dexFamily(p.dexId))),
+    combinedFamily(families),
     minUniverse,
   );
+}
+
+/** The all-three-DEX universe of one quote (Overall). */
+export function scoreOverall(inputs: readonly LpInput[], quote: 'USDC' | 'SOL', minUniverse = LP_MIN_UNIVERSE_POOLS): Map<string, LpScore> {
+  return scoreCombined(inputs, quote, LP_VENUES, minUniverse);
 }
 
 /** How many scoreable pools traded in the timeframe: the percentile population a score would rank within. */

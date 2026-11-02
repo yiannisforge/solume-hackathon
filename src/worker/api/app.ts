@@ -18,6 +18,7 @@ import type { MarketStatusResponse } from '../../shared/underlying';
 import { LIVE_MAX_AGE_MS } from '../../shared/domain';
 import { USDC_MINT } from '../../shared/eligibility';
 import { SUPPORT_LABEL, SUPPORT_MESSAGE } from '../../shared/support';
+import { parseDexParam } from '../../shared/venues';
 import { loadConfig } from '../config';
 import type { Env } from '../env';
 import { createJobContext, JOB_NAMES, runJob, type JobName } from '../jobs/runner';
@@ -128,7 +129,7 @@ export function createApp(opts: AppOptions = {}) {
     const tf = parse(timeframeQuery, c.req.query('timeframe'));
     const asset = await c.env.DB.prepare(`SELECT symbol FROM assets WHERE mint = ?1`).bind(mint).first<{ symbol: string }>();
     if (!asset) throw new ApiError(404, 'not_found', 'Asset not found');
-    return c.json(await assetPoolsLive(c.env.DB, liveFor(c.env), mint, asset.symbol, tf, persister(c), c.get('config').liveDexScope));
+    return c.json(await assetPoolsLive(c.env.DB, liveFor(c.env), mint, asset.symbol, tf, persister(c), c.get('config').liveDexScope, parseDexParam(c.req.query('dex'))));
   });
 
   /** Public support configuration: intentionally public values only (Payment Link, receiving address, USDC mint). */

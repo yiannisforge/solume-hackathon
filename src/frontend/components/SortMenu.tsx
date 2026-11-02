@@ -1,5 +1,5 @@
 import { useCallback, useEffect, useRef, useState, type KeyboardEvent } from 'react';
-import { TIMEFRAME_LABEL_SHORT, overallSortKey, parseOverallSort, parseVenueSort, venueSortKey, type SortDirection, type Timeframe, type VenueSortKind } from '../../shared/domain';
+import { TIMEFRAME_LABEL_SHORT, poolSortKey, poolSortOf, type SortDirection, type Timeframe, type VenueSortKind } from '../../shared/domain';
 import { dexFamilyName } from '../../shared/eligibility';
 import { QUOTE_KINDS, TRACKED_FAMILIES, type QuoteKind, type TrackedFamily } from '../../shared/venues';
 import { Icon } from './Icon';
@@ -30,47 +30,47 @@ const VENUE_KINDS: readonly { kind: VenueSortKind; label: string }[] = [
   { kind: 'vol_tvl', label: 'Vol/TVL' },
 ];
 
+/** "3 DEXes", "Meteora + Orca", "Orca": the universe the pool metrics rank, named by the selected DEX buttons. */
+export function scopeText(dexes: readonly TrackedFamily[]): string {
+  const selected = TRACKED_FAMILIES.filter((f) => dexes.includes(f));
+  return selected.length === TRACKED_FAMILIES.length ? `${selected.length} DEXes` : selected.map(dexFamilyName).join(' + ');
+}
+
 /**
- * The sorts that make sense for the current selection: the asset sorts always; the All-DEXes pool sorts (defined over
- * Meteora + Raydium + Orca: the cross-DEX LP Score ranking, and the highest single pool's LP fees, volume and Vol/TVL)
- * only while all three DEXes are selected; then one group per selected DEX with its four pool sorts for each selected
- * quote, each reading that DEX's own figure.
+ * The sorts for the current selection: the asset sorts, then ONE pool-metrics group for the selected timeframe — the
+ * four pool metrics for each selected quote. The selected DEX buttons are the universe (no per-DEX groups): LP Score
+ * ranks the selected DEXes' pools together (a single DEX is its venue ranking), LP fees / Pool volume / Vol/TVL are the
+ * highest single pool among them.
  */
 export function sortOptions(timeframe: Timeframe, dexes: readonly TrackedFamily[], quotes: readonly QuoteKind[]): SortOption[] {
   const tf = TIMEFRAME_LABEL_SHORT[timeframe];
   const out: SortOption[] = ASSET_SORTS.map((s) => ({ key: s.key, label: s.label(tf), group: 'Asset', naturalDirection: s.naturalDirection }));
-  if (TRACKED_FAMILIES.every((f) => dexes.includes(f))) {
-    for (const quote of QUOTE_KINDS.filter((q) => quotes.includes(q))) {
-      for (const k of VENUE_KINDS) out.push({ key: overallSortKey({ kind: k.kind, quote }), label: `${quote} ${k.label}`, group: `All DEXes · ${tf}`, naturalDirection: 'desc' });
-    }
-  }
-  for (const family of TRACKED_FAMILIES.filter((f) => dexes.includes(f))) {
-    const name = dexFamilyName(family);
-    for (const quote of QUOTE_KINDS.filter((q) => quotes.includes(q))) {
-      for (const k of VENUE_KINDS) out.push({ key: venueSortKey({ kind: k.kind, quote, family }), label: `${quote} ${k.label}`, group: `${name} pools · ${tf}`, naturalDirection: 'desc' });
-    }
+  const group = `Pool metrics · ${tf} · ${scopeText(dexes)}`;
+  for (const quote of QUOTE_KINDS.filter((q) => quotes.includes(q))) {
+    for (const k of VENUE_KINDS) out.push({ key: poolSortKey({ kind: k.kind, quote }), label: `${quote} ${k.label}`, group, naturalDirection: 'desc' });
   }
   return out;
 }
 
-/** The option a (possibly legacy) sort key resolves to among the current options; null when it is not offered. */
+/**
+ * The option a sort key resolves to among the current options; null when it is not offered. Every pool sort — the
+ * current `lp:usdc`, the earlier All-DEXes `lp:usdc:overall` and the one-DEX keys (`lp:usdc:raydium`, `lp_usdc`) —
+ * resolves to the same metric and quote over the selected DEXes, so changing the DEX selection keeps the sort.
+ */
 export function resolveSort(sort: string, options: readonly SortOption[]): SortOption | null {
   const direct = options.find((o) => o.key === sort);
   if (direct) return direct;
-  const vs = parseVenueSort(sort);
-  if (vs) return options.find((o) => o.key === venueSortKey(vs)) ?? null;
-  return null;
+  const ps = poolSortOf(sort);
+  return ps ? (options.find((o) => o.key === poolSortKey(ps)) ?? null) : null;
 }
 
-/** Human label of a sort key for the trigger (legacy keys included); falls back to the key. */
+/** Human label of a sort key for the trigger ("5M USDC LP Score"; the DEX buttons beside it give the scope); falls back to the key. */
 export function sortLabel(sort: string, timeframe: Timeframe): string {
   const tf = TIMEFRAME_LABEL_SHORT[timeframe];
   const asset = ASSET_SORTS.find((s) => s.key === sort);
   if (asset) return asset.label(tf);
-  const overall = parseOverallSort(sort);
-  if (overall) return `${tf} Overall ${overall.quote} ${VENUE_KINDS.find((k) => k.kind === overall.kind)?.label ?? overall.kind}`;
-  const vs = parseVenueSort(sort);
-  if (vs) return `${dexFamilyName(vs.family)} ${vs.quote} ${VENUE_KINDS.find((k) => k.kind === vs.kind)?.label ?? vs.kind}`;
+  const ps = poolSortOf(sort);
+  if (ps) return `${tf} ${ps.quote} ${VENUE_KINDS.find((k) => k.kind === ps.kind)?.label ?? ps.kind}`;
   if (sort === 'vol_tvl') return `${tf} Vol/TVL (Meteora)`;
   if (sort === 'name') return 'Name';
   if (sort === 'pools') return 'Pool count';
@@ -89,8 +89,8 @@ interface SortMenuProps {
 }
 
 /**
- * Contextual sort: a trigger that states the active sort and direction, opening a listbox grouped by Asset and by
- * selected DEX (its pool sorts per selected quote). Arrow keys move, Enter / Space select, Escape closes; the direction
+ * Contextual sort: a trigger that states the active sort and direction, opening a listbox overlay grouped by Asset and
+ * Pool metrics (per selected quote, over the selected DEXes). Arrow keys move, Enter / Space select, Escape closes; the direction
  * toggle sits beside the active entry and in the trigger. Selecting an option again flips the direction.
  */
 export function SortMenu({ timeframe, dexes, quotes, sort, direction, onChange, initialOpen = false }: SortMenuProps) {
@@ -168,7 +168,7 @@ export function SortMenu({ timeframe, dexes, quotes, sort, direction, onChange, 
       )}
     >
       <div className="sort-list" ref={listRef} onKeyDown={onKey}>
-        {!active ? <p className="sort-note">The saved sort is not offered for the selected DEXes and quotes; pick one below (token volume applies meanwhile).</p> : null}
+        {!active ? <p className="sort-note">The saved sort is not offered for the selected quotes; pick one below (token volume applies meanwhile).</p> : null}
         {groups.map((g) => (
           <div key={g.name} className="sort-group" role="group" aria-label={g.name}>
             <div className="sort-group-name" aria-hidden="true">

@@ -815,10 +815,6 @@ main {
   opacity: 1;
   filter: none;
 }
-/* The asset count names the narrowed universe ("assets · Raydium + Orca · USDC"); nothing when every DEX and quote is selected. */
-.stat-sel {
-  color: var(--accent-text);
-}
 .lp-head-venue {
   color: var(--text-2);
   font-weight: 500;
@@ -2492,10 +2488,32 @@ main {
 .selection-chip .ctl-label {
   margin-right: 2px;
 }
+/*
+ * One trigger width whatever the sort (it fits the longest label, "24H USDC Pool volume"; anything longer truncates):
+ * choosing or opening a sort never changes the bar's width, so ASSETS / TOKEN VOLUME never move or wrap.
+ */
+.sort-menu {
+  flex: 0 0 auto;
+}
+.sort-trigger {
+  width: 244px;
+}
 .sort-current {
+  flex: 1 1 auto;
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  text-align: left;
   font-family: var(--mono);
   font-weight: 600;
   letter-spacing: 0.01em;
+}
+.market-stats {
+  flex-shrink: 0;
+}
+/* The fixed trigger's extra width comes out of the search field, so the bar fits one row at the same widths as before. */
+.scanner-bar .search input {
+  width: 212px;
 }
 .sort-dir {
   color: var(--accent-text);
@@ -2517,11 +2535,14 @@ main {
   font-size: 10.5px;
   font-weight: 600;
 }
-/* Sort listbox: groups by purpose; the active entry carries its direction. */
+/* Sort listbox: an overlay (never in the bar's flow), opening leftwards from the trigger so it stays inside the page; scrolls inside. */
 .sort-menu .popover {
+  left: auto;
+  right: 0;
   min-width: 300px;
   max-height: min(70vh, 520px);
-  overflow: auto;
+  overflow-x: hidden;
+  overflow-y: auto;
   padding: 6px;
 }
 .sort-note {
@@ -3297,9 +3318,6 @@ main {
     padding: 0 6px;
     font-size: 11.5px;
     letter-spacing: 0.01em;
-  }
-  .market-stats .stat-sel {
-    display: none;
   }
   /* Phones: the scanner bar sticks; DEX and quote fold into one chip that opens a sheet; search is an icon. */
   .scanner-bar {

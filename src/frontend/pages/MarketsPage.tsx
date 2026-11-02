@@ -1,6 +1,6 @@
 import { useCallback, useEffect, useMemo, useState } from 'react';
 import type { FiltersResponse } from '../../shared/api-types';
-import { DEFAULT_TIMEFRAME, TIMEFRAMES, isValidSort, type SortDirection, type Timeframe } from '../../shared/domain';
+import { DEFAULT_TIMEFRAME, TIMEFRAMES, isValidSort, poolSortKey, poolSortOf, type SortDirection, type Timeframe } from '../../shared/domain';
 import { dexFamilyName } from '../../shared/eligibility';
 import { TRACKED_FAMILIES, dexParam, parseDexParam, parseQuoteParam, quoteParam, selectionLabel, type QuoteKind, type TrackedFamily } from '../../shared/venues';
 import { TOKEN_VOLUME_TEXT } from '../components/DexVolume';
@@ -38,10 +38,59 @@ const QUOTE_OPTIONS: SegOption<QuoteKind>[] = [
   { value: 'USDC', label: 'USDC', title: 'Pools quoted in canonical USDC', icon: <img className="seg-mark" src="/icons/quote-usdc.svg" alt="" width={12} height={12} decoding="async" /> },
 ];
 
-/** The sort to send: the saved one when it is offered for the selection, else token volume (a clean fallback, nothing silently cross-DEX). */
+/**
+ * The sort to send: the saved one in its current form when it is offered, else token volume. A pool sort ranks over the
+ * selected DEXes, so a DEX change keeps it (older one-DEX / All-DEXes keys read as the same metric and quote); only a
+ * deselected quote falls back.
+ */
 export function effectiveSort(sort: string, timeframe: Timeframe, dexes: readonly TrackedFamily[], quotes: readonly QuoteKind[]): string {
   if (!isValidSort(sort)) return 'volume';
-  return resolveSort(sort, sortOptions(timeframe, dexes, quotes)) ? sort : 'volume';
+  const ps = poolSortOf(sort);
+  const key = ps ? poolSortKey(ps) : sort;
+  return resolveSort(key, sortOptions(timeframe, dexes, quotes)) ? key : 'volume';
+}
+
+/**
+ * The bar's summary: the asset count and its live token volume, always two compact figures. The selection (DEXes,
+ * quotes, fee floor) is named in the tooltip only — the DEX / quote buttons and the Filters badge already show it, and
+ * an inline suffix would widen the block and wrap the bar.
+ */
+export function MarketStats({
+  refreshing,
+  stats,
+  timeframe,
+  narrowed,
+  includeAll,
+  minFees,
+}: {
+  refreshing: boolean;
+  stats: { total: number; totalVolume: number; liveCount: number } | null;
+  timeframe: Timeframe;
+  /** selectionLabel(dexes, quotes): null when every DEX and quote is selected. */
+  narrowed: string | null;
+  includeAll: boolean;
+  minFees: number;
+}) {
+  const scope = narrowed
+    ? `Assets with at least one eligible pool matching the selection (${narrowed})${includeAll ? ', plus assets without a matching pool' : ''}`
+    : `Assets with at least one eligible pool on a tracked DEX (Meteora, Raydium or Orca) quoted in SOL or USDC${includeAll ? ', plus assets without one' : ''}`;
+  return (
+    <div className="market-stats">
+      {refreshing ? <span className="spinner" aria-label="Updating" title="Updating in the background; current values stay visible" /> : null}
+      {stats ? (
+        <>
+          <span className="stat" title={`${scope}${minFees > 0 ? `, with at least $${minFees} of ${TIMEFRAME_SHORT[timeframe]} LP fees` : ''}`}>
+            <b>{stats.total}</b>
+            <span className="stat-label">{stats.total === 1 ? 'asset' : 'assets'}</span>
+          </span>
+          <span className="stat stat-vol" title={`Sum of live (≤ 60 s) token-level volume for the selected timeframe over ${stats.liveCount} assets with live data. ${TOKEN_VOLUME_TEXT}`}>
+            <b>{formatUsdCompact(stats.totalVolume)}</b>
+            <span className="stat-label">{TIMEFRAME_SHORT[timeframe]} token volume</span>
+          </span>
+        </>
+      ) : null}
+    </div>
+  );
 }
 
 export function MarketsPage() {
@@ -64,8 +113,8 @@ export function MarketsPage() {
   const newOnly = qs.get('new') === '1';
   const includeAll = qs.get('all') === '1';
   const minFees = parseMinFees(qs.get('minFees'));
-  // A venue sort whose DEX or quote is no longer selected falls back to token volume (the URL keeps the saved sort,
-  // so re-selecting the DEX brings it back).
+  // A pool sort follows the DEX selection (it ranks over the selected DEXes); one whose quote is no longer selected falls
+  // back to token volume (the URL keeps the saved sort, so re-selecting the quote brings it back).
   const sort = effectiveSort(savedSort, timeframe, dexes, quotes);
   const [search, setSearch] = useState(qs.get('q') ?? '');
   const [debounced, setDebounced] = useState(search);
@@ -205,35 +254,14 @@ export function MarketsPage() {
           </label>
           <SortMenu timeframe={timeframe} dexes={dexes} quotes={quotes} sort={sort} direction={direction} onChange={onSort} />
           <FiltersPanel timeframe={timeframe} values={filterValues} options={filters.data ?? undefined} resultCount={total} onChange={onFilterChange} onClear={clearSecondary} />
-          <div className="market-stats">
-            {refreshing ? <span className="spinner" aria-label="Updating" title="Updating in the background; current values stay visible" /> : null}
-            {first?.status === 'ok' && first.stats ? (
-              <>
-                <span
-                  className="stat"
-                  title={
-                    narrowed
-                      ? `Assets with at least one eligible pool matching the selection (${narrowed})${includeAll ? ', plus assets without a matching pool' : ''}`
-                      : `Assets with at least one eligible pool on a tracked DEX (Meteora, Raydium or Orca) quoted in SOL or USDC${includeAll ? ', plus assets without one' : ''}`
-                  }
-                >
-                  <b>{first.total}</b>
-                  <span className="stat-label">
-                    {first.total === 1 ? 'asset' : 'assets'}
-                    {narrowed ? <span className="stat-sel"> · {narrowed}</span> : null}
-                    {minFees > 0 ? <span className="stat-sel"> · ≥ ${minFees} fees</span> : null}
-                  </span>
-                </span>
-                <span
-                  className="stat stat-vol"
-                  title={`Sum of live (≤ 60 s) token-level volume for the selected timeframe over ${first.stats.liveCount} assets with live data. ${TOKEN_VOLUME_TEXT}`}
-                >
-                  <b>{formatUsdCompact(first.stats.totalVolume)}</b>
-                  <span className="stat-label">{TIMEFRAME_SHORT[shownTf]} token volume</span>
-                </span>
-              </>
-            ) : null}
-          </div>
+          <MarketStats
+            refreshing={refreshing}
+            stats={first?.status === 'ok' && first.stats ? { total: first.total, totalVolume: first.stats.totalVolume, liveCount: first.stats.liveCount } : null}
+            timeframe={shownTf}
+            narrowed={narrowed}
+            includeAll={includeAll}
+            minFees={minFees}
+          />
         </div>
       </div>
 

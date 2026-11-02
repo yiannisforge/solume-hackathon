@@ -101,26 +101,32 @@ export function parseVenueSort(value: string | null | undefined): VenueSort | nu
   return m ? { kind: m[1] as VenueSortKind, quote: m[2]!.toUpperCase() as 'SOL' | 'USDC', family: m[3] as VenueSort['family'] } : null;
 }
 /**
- * All-DEXes pool sorts (`lp:usdc:overall`, `lp_fees:sol:overall`, `pool_volume:…:overall`, `vol_tvl:…:overall`), offered
- * only while all three DEXes are selected. lp = the asset's best pool in that quote's cross-DEX LP Score universe
- * (Meteora, Raydium and Orca ranked together — never the maximum of venue scores); the other three = the highest
- * single eligible pool's figure across the three DEXes (never a sum or an average).
+ * Pool-metric sorts (`lp:usdc`, `lp_fees:sol`, `pool_volume:usdc`, `vol_tvl:sol`): one quote's pool metric over the
+ * SELECTED DEXes — the scanner's DEX filter is the universe. lp = the asset's best pool in that selection's LP Score
+ * ranking (two or three DEXes ranked together, never the maximum of venue scores; a single DEX is its venue ranking);
+ * the other three = the highest single eligible pool's figure among the selected DEXes (never a sum or an average).
+ * The earlier All-DEXes keys (`lp:usdc:overall`, …) read the same way.
  */
-export interface OverallSort {
+export interface PoolSort {
   kind: VenueSortKind;
   quote: 'SOL' | 'USDC';
 }
-const OVERALL_SORT_RE = /^(lp|pool_volume|vol_tvl|lp_fees):(sol|usdc):overall$/;
-export function overallSortKey(s: OverallSort): string {
-  return `${s.kind}:${s.quote.toLowerCase()}:overall`;
+const POOL_SORT_RE = /^(lp|pool_volume|vol_tvl|lp_fees):(sol|usdc)(?::overall)?$/;
+export function poolSortKey(s: PoolSort): string {
+  return `${s.kind}:${s.quote.toLowerCase()}`;
 }
-/** The All-DEXes sort a key names, or null. */
-export function parseOverallSort(value: string | null | undefined): OverallSort | null {
-  const m = value ? OVERALL_SORT_RE.exec(value) : null;
+/** The selected-DEX pool sort a key names (`lp:usdc`, or the older `lp:usdc:overall`), or null. */
+export function parsePoolSort(value: string | null | undefined): PoolSort | null {
+  const m = value ? POOL_SORT_RE.exec(value) : null;
   return m ? { kind: m[1] as VenueSortKind, quote: m[2]!.toUpperCase() as 'SOL' | 'USDC' } : null;
 }
+/** The pool metric and quote any pool sort names — including a one-DEX venue key (`lp:usdc:raydium`, `lp_usdc`) — or null. */
+export function poolSortOf(value: string | null | undefined): PoolSort | null {
+  const vs = parseVenueSort(value);
+  return vs ? { kind: vs.kind, quote: vs.quote } : parsePoolSort(value);
+}
 export function isValidSort(value: string | null | undefined): value is string {
-  return !!value && ((SORT_FIELDS as readonly string[]).includes(value) || VENUE_SORT_RE.test(value) || OVERALL_SORT_RE.test(value));
+  return !!value && ((SORT_FIELDS as readonly string[]).includes(value) || VENUE_SORT_RE.test(value) || POOL_SORT_RE.test(value));
 }
 
 export type SortDirection = 'asc' | 'desc';

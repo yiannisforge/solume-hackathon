@@ -1,3 +1,4 @@
+import { readFile } from 'node:fs/promises';
 import { cloudflareTest, readD1Migrations } from '@cloudflare/vitest-plugin';
 import { defineConfig } from 'vitest/config';
 
@@ -5,12 +6,14 @@ import { defineConfig } from 'vitest/config';
 // that has the production migrations applied.
 export default defineConfig(async () => {
   const migrations = await readD1Migrations('./migrations');
+  // The stylesheet as text, for the layout-contract tests (CSS imports are not loaded inside workerd).
+  const styles = await readFile('./src/frontend/styles.css', 'utf8');
   return {
     plugins: [
       cloudflareTest({
         wrangler: { configPath: './wrangler.jsonc' },
         miniflare: {
-          bindings: { TEST_MIGRATIONS: migrations, ENVIRONMENT: 'test', LOG_LEVEL: 'error', ADMIN_TOKEN: '', COINGECKO_API_KEY: '', TOKENS_XYZ_API_KEY: '', JUPITER_API_KEY: '', ONCHAIN_WINDOWS: 'off', LIVE_DEX_SCOPE: 'all' },
+          bindings: { TEST_MIGRATIONS: migrations, TEST_STYLES: styles, ENVIRONMENT: 'test', LOG_LEVEL: 'error', ADMIN_TOKEN: '', COINGECKO_API_KEY: '', TOKENS_XYZ_API_KEY: '', JUPITER_API_KEY: '', ONCHAIN_WINDOWS: 'off', LIVE_DEX_SCOPE: 'all' },
         },
       }),
     ],

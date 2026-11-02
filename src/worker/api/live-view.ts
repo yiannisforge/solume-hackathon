@@ -9,12 +9,12 @@
  * figure. Structural data (pool identity, DEX, type, bin/tick, configured fee,
  * creation time) comes from D1 and is never erased by a missing live value.
  */
-import type { AssetListItem, AssetListResponse, AssetPoolsResponse, BestLpView, LpOverallQuoteView, LpOverallView, LpVenueView, OverallMetricView, PoolEnrichmentView, PoolView, VenueView, VolumeSplitView } from '../../shared/api-types';
+import type { AssetListItem, AssetListResponse, AssetPoolsResponse, BestLpView, LpSelectedQuoteView, LpSelectedView, LpVenueView, PoolMetricView, PoolEnrichmentView, PoolView, VenueView, VolumeSplitView } from '../../shared/api-types';
 import { LP_MIN_UNIVERSE_POOLS, LP_VENUES, MIN_SCORE_LIQUIDITY_USD, type BestPool, type LpRankingState, type LpScore } from '../../shared/lp-score';
 import { NOT_MONITORED_REASON } from '../../shared/venues';
 import type { UnderlyingUnavailable, UnderlyingView } from '../../shared/underlying';
 import { mapUnderlying, type UnderlyingMapping } from '../underlying/mapping';
-import { LIVE_MAX_AGE_MS, LP_SORT_ALIASES, TIMEFRAMES, TIMEFRAME_LABEL_SHORT, type Timeframe, parseOverallSort, parseVenueSort, type AssetSortField } from '../../shared/domain';
+import { LIVE_MAX_AGE_MS, LP_SORT_ALIASES, TIMEFRAMES, TIMEFRAME_LABEL_SHORT, type Timeframe, parsePoolSort, parseVenueSort, type AssetSortField } from '../../shared/domain';
 import { dexDisplayName, dexFamily, dexFamilyName, displayPair, isEligiblePool } from '../../shared/eligibility';
 import { computeVolumeSplit, selectMeteoraPools, type SplitPoolInput } from '../../shared/markets';
 import { isTrackedFamily, selectVenuePools, parseDexParam, parseQuoteParam } from '../../shared/venues';
@@ -25,7 +25,7 @@ import { poolsForMints, presentFeeInfo, sourceEnrichmentStatement, type PoolWith
 import { runBatched } from '../db/events';
 import type { JobContext } from '../jobs/context';
 import { safeJsonParse } from '../lib/util';
-import { liveSourceFor, type LiveAssetRequest, type LivePool, type LiveRequest, type LiveResponse, type OverallWinner } from '../live/core';
+import { liveSourceFor, type LiveAssetRequest, type LivePool, type LiveRequest, type LiveResponse, type PoolWinner } from '../live/core';
 import { isLiveMarket } from '../services/aggregation';
 import { isLivePool } from '../services/free-pools';
 import { ingestPools } from '../services/pool-ingest';
@@ -216,7 +216,7 @@ function poolView(r: PoolWithStateRow, mint: string, symbol: string, liveRaw: Li
     unverified: live ? TIMEFRAMES.filter((t) => live.windowStatus?.[t] === 'unverified') : [],
     feeModel: model,
     lp: live ? (lp[r.address] ?? null) : null,
-    lpOverall: live ? (overall[r.address] ?? null) : null,
+    lpSelected: live ? (overall[r.address] ?? null) : null,
     lpReason: live && lp[r.address] ? null : lpUnscoreableReason(live, tfOf(volumes, live), family, lpFeeShare, model, readyByVenue[family] ?? false, dexFamilyName(family), universeByVenue[family] ?? Number.POSITIVE_INFINITY, stateByVenue[family]),
     warmingObservedMs: live?.windowObserved ?? {},
     retained: live?.windowRetained ?? {},
@@ -294,7 +294,7 @@ export async function persistLiveStructure(ctx: JobContext, live: LiveResponse, 
 
 // ---- /api/assets ----------------------------------------------------------------
 
-function rankValue(r: AssetWithRanking, live: LiveResponse, q: AssetListQuery): number | string | null {
+function rankValue(r: AssetWithRanking, live: LiveResponse, q: AssetListQuery, dexes: readonly string[]): number | string | null {
   const t = live.tokens[r.mint]?.stats;
   const tf = q.timeframe;
   switch (q.sort) {
@@ -324,17 +324,21 @@ function rankValue(r: AssetWithRanking, live: LiveResponse, q: AssetListQuery): 
       // Venue sorts (`lp:usdc:raydium`, `pool_volume:sol:meteora`, `lp_fees:…`, `vol_tvl:…` and the legacy Meteora
       // names): one DEX's own figure for one quote, never compared across DEXes; null until that DEX's universe is ranked
       // (scores) or when the asset has no such pool. The Meteora slices equal the previous Meteora-only sort keys.
-      // All DEXes (`lp:usdc:overall`, `lp_fees:…:overall`, …): LP Score = the asset's best pool in that quote's cross-DEX
-      // ranking (null until it is ranked); the others = the highest single pool's figure across the three DEXes. LP fees,
-      // like the venue sort, only while every DEX's ranking is served (so no DEX's pools are silently missing).
-      const overall = parseOverallSort(q.sort);
-      if (overall) {
-        const { kind, quote } = overall;
-        if (kind === 'lp') return live.lpOverallReady?.[quote] ? (live.bestLpOverall?.[r.mint]?.[quote]?.score.score ?? null) : null;
-        const m = live.overallMetrics?.[r.mint]?.[quote];
+      // Pool metrics over the selected DEXes (`lp:usdc`, `lp_fees:sol`, …; the DEX filter is the universe): LP Score = the
+      // asset's best pool in the selection's ranking (two or three DEXes ranked together; a single DEX is its venue
+      // ranking; null until ranked); the others = the highest single pool's figure among the selected DEXes. LP fees,
+      // like the venue sort, only while every selected DEX's ranking is served (so no DEX's pools are silently missing).
+      const ps = parsePoolSort(q.sort);
+      if (ps) {
+        const { kind, quote } = ps;
+        if (kind === 'lp') {
+          if (dexes.length === 1) return live.lpReadyByVenue?.[dexes[0]!] ? (live.bestLpByVenue?.[r.mint]?.[dexes[0]!]?.[quote]?.score.score ?? null) : null;
+          return live.lpSelectedReady?.[quote] ? (live.bestLpSelected?.[r.mint]?.[quote]?.score.score ?? null) : null;
+        }
+        const m = live.selectedMetrics?.[r.mint]?.[quote];
         if (kind === 'pool_volume') return m?.poolVolume?.value ?? null;
         if (kind === 'vol_tvl') return m?.volTvl?.value ?? null;
-        return LP_VENUES.every((f) => live.lpReadyByVenue?.[f]) ? (m?.lpFees?.value ?? null) : null;
+        return dexes.every((f) => live.lpReadyByVenue?.[f]) ? (m?.lpFees?.value ?? null) : null;
       }
       const vs = parseVenueSort(q.sort);
       if (vs) {
@@ -399,34 +403,34 @@ function lpVenuesFor(r: AssetWithRanking, live: LiveResponse, rows: PoolWithStat
   });
 }
 
-function metricView(r: AssetWithRanking, rows: PoolWithStateRow[] | undefined, w: OverallWinner | undefined): OverallMetricView | null {
+function metricView(r: AssetWithRanking, rows: PoolWithStateRow[] | undefined, w: PoolWinner | undefined): PoolMetricView | null {
   if (!w) return null;
   const row = rows?.find((p) => p.address === w.address);
   const family = dexFamily(w.dexId);
   return { value: w.value, address: w.address, family, dexName: dexFamilyName(family), pair: row ? displayPair({ baseMint: row.base_mint, quoteMint: row.quote_mint, baseSymbol: row.base_symbol, quoteSymbol: row.quote_symbol }, r.mint, r.symbol) : null };
 }
 
-/** The asset's Overall SOL / USDC LP Score (each quote its own cross-DEX ranking) with the winning pool; null outside the three-DEX scope. */
-function lpOverallFor(r: AssetWithRanking, live: LiveResponse, rows: PoolWithStateRow[] | undefined, scope: AppConfig['liveDexScope']): LpOverallView | null {
-  if (scope === 'meteora') return null;
-  const one = (quote: 'SOL' | 'USDC'): LpOverallQuoteView => {
-    const ready = live.lpOverallReady?.[quote] ?? false;
-    const best = ready ? live.bestLpOverall?.[r.mint]?.[quote] : undefined;
-    const state = live.lpOverallState?.[quote];
-    const m = live.overallMetrics?.[r.mint]?.[quote];
+/** The asset's selected-DEX SOL / USDC LP Score (each quote ranked over the selected DEXes) with the winning pools; null for one DEX or outside the tracked scope. */
+function lpSelectedFor(r: AssetWithRanking, live: LiveResponse, rows: PoolWithStateRow[] | undefined, scope: AppConfig['liveDexScope'], dexes: readonly string[]): LpSelectedView | null {
+  if (scope === 'meteora' || dexes.length < 2) return null;
+  const one = (quote: 'SOL' | 'USDC'): LpSelectedQuoteView => {
+    const ready = live.lpSelectedReady?.[quote] ?? false;
+    const best = ready ? live.bestLpSelected?.[r.mint]?.[quote] : undefined;
+    const state = live.lpSelectedState?.[quote];
+    const m = live.selectedMetrics?.[r.mint]?.[quote];
     return {
       ready,
       status: state?.status ?? 'warming',
       rankedAt: state?.rankedAt ?? null,
-      universe: live.lpOverallUniverse?.[quote] ?? 0,
+      universe: live.lpSelectedUniverse?.[quote] ?? 0,
       best: best ? bestLpView(r, live, rows, best) : null,
-      venueScore: best ? (live.bestLpOverallVenue?.[r.mint]?.[quote] ?? null) : null,
+      venueScore: best ? (live.bestLpSelectedVenue?.[r.mint]?.[quote] ?? null) : null,
       lpFees: metricView(r, rows, m?.lpFees),
       poolVolume: metricView(r, rows, m?.poolVolume),
       volTvl: metricView(r, rows, m?.volTvl),
     };
   };
-  return { sol: one('SOL'), usdc: one('USDC') };
+  return { scope: [...dexes], sol: one('SOL'), usdc: one('USDC') };
 }
 
 function assetItem(
@@ -439,6 +443,7 @@ function assetItem(
   rows?: PoolWithStateRow[],
   meteora: AssetListItem['meteora'] = null,
   venues: VenueView[] = [],
+  dexes: readonly string[] = LP_VENUES,
 ): AssetListItem {
   const tok = live.tokens[r.mint];
   const stats = tok && isLive(tok.at, now) ? tok.stats : null;
@@ -469,7 +474,7 @@ function assetItem(
     bestLpSol: bestLpFor(r, live, rows, 'SOL'),
     bestLpUsdc: bestLpFor(r, live, rows, 'USDC'),
     lpVenues: lpVenuesFor(r, live, rows, config.liveDexScope),
-    lpOverall: lpOverallFor(r, live, rows, config.liveDexScope),
+    lpSelected: lpSelectedFor(r, live, rows, config.liveDexScope, dexes),
     volTvl: (live.poolDataReady ?? live.lpReady) ? (live.volTvl[r.mint] ?? null) : null,
     solPoolVolume: live.poolVolume?.[r.mint]?.SOL ?? null,
     usdcPoolVolume: live.poolVolume?.[r.mint]?.USDC ?? null,
@@ -501,7 +506,9 @@ export async function listAssetsLive(
   //    otherwise the assets trading on Jupiter (background 24 h volume) first.
   const byBackground = [...matched].sort((a, b) => (b.t_vol_24h ?? 0) - (a.t_vol_24h ?? 0));
   const tokenMints = byBackground.slice(0, MAX_LIVE_TOKENS).map((r) => r.mint);
-  const headline = await liveService.request({ tf, tokens: tokenMints, assets: [], mode: 'visible' });
+  // The pool-metric universe: the selected DEXes (in scope); the live service answers with that selection's rankings.
+  const scopeDexes: readonly string[] = config.liveDexScope === 'meteora' ? ['meteora'] : dexes;
+  const headline = await liveService.request({ tf, tokens: tokenMints, assets: [], mode: 'visible', dexes: [...scopeDexes] });
 
   // 1b. Minimum LP fees (selected timeframe, LP-attributable, live): an asset stays only with a matching pool (selected
   //     DEX and quote) whose fees reach the floor. Pools without a fee figure never qualify; nothing is estimated here.
@@ -522,7 +529,7 @@ export async function listAssetsLive(
 
   // 2. Rank with live values (background values only order assets that are not live).
   const ranked = rows
-    .map((r) => ({ r, v: rankValue(r, headline, q) }))
+    .map((r) => ({ r, v: rankValue(r, headline, q, scopeDexes) }))
     .sort((a, b) => compareRanked(a.v, b.v, q.direction) || a.r.symbol.localeCompare(b.r.symbol) || a.r.mint.localeCompare(b.r.mint))
     .map((x) => x.r);
   const page = ranked.slice(q.offset, q.offset + q.limit);
@@ -540,6 +547,7 @@ export async function listAssetsLive(
           assets: withPools.map((m) => liveRequestAsset(m, rowsByAsset.get(m)!, config.liveDexScope)),
           mode: 'visible',
           underlying,
+          dexes: [...scopeDexes],
         })
       : headline;
   persist(live, rowsByAsset);
@@ -555,12 +563,12 @@ export async function listAssetsLive(
     lpReadyByVenue: headline.lpReadyByVenue,
     lpStateByVenue: headline.lpStateByVenue,
     lpUniverseByVenue: headline.lpUniverseByVenue,
-    bestLpOverall: headline.bestLpOverall,
-    lpOverallReady: headline.lpOverallReady,
-    lpOverallState: headline.lpOverallState,
-    lpOverallUniverse: headline.lpOverallUniverse,
-    bestLpOverallVenue: headline.bestLpOverallVenue,
-    overallMetrics: headline.overallMetrics,
+    bestLpSelected: headline.bestLpSelected,
+    lpSelectedReady: headline.lpSelectedReady,
+    lpSelectedState: headline.lpSelectedState,
+    lpSelectedUniverse: headline.lpSelectedUniverse,
+    bestLpSelectedVenue: headline.bestLpSelectedVenue,
+    selectedMetrics: headline.selectedMetrics,
     volTvl: headline.volTvl,
     liquidity: headline.liquidity,
     poolVolume: headline.poolVolume,
@@ -601,6 +609,7 @@ export async function listAssetsLive(
         assetRows,
         assetRows ? meteoraTop(assetRows, r.mint, r.symbol, merged, tf, t, poolQualifies) : { usdc: null, sol: null, otherCount: 0 },
         assetRows ? venueTop(assetRows, r.mint, r.symbol, merged, tf, t, config.liveDexScope, poolQualifies) : [],
+        scopeDexes,
       );
     }),
     totalVolume,
@@ -609,7 +618,7 @@ export async function listAssetsLive(
     lpReadyByVenue: merged.lpReadyByVenue ?? {},
     lpUniverseByVenue: merged.lpUniverseByVenue ?? {},
     lpStateByVenue: merged.lpStateByVenue ?? {},
-    ...(config.liveDexScope === 'meteora' ? {} : { lpOverallState: merged.lpOverallState ?? {}, lpOverallUniverse: merged.lpOverallUniverse ?? {} }),
+    ...(scopeDexes.length < 2 ? {} : { lpSelectedState: merged.lpSelectedState ?? {}, lpSelectedUniverse: merged.lpSelectedUniverse ?? {} }),
   };
 }
 
@@ -618,7 +627,7 @@ function venueTop(rows: PoolWithStateRow[], mint: string, symbol: string, live: 
   // `qualifies`: the minimum-LP-fees rule, so a card's top rows are the top QUALIFYING pools, never a row that fails the floor.
   const shown = rows.filter((r) => inScope(r.dex_id, scope) && isTrackedFamily(dexFamily(r.dex_id)) && isDisplayable(r, live.pools[r.address], tf) && qualifies(r));
   const newPools = newPoolAddresses(rows, now);
-  const views = shown.map((r) => poolView(r, mint, symbol, live.pools[r.address], newPools, now, live.lp, live.lpReadyByVenue, live.lpUniverseByVenue ?? {}, live.lpStateByVenue ?? {}, live.lpOverall ?? {}));
+  const views = shown.map((r) => poolView(r, mint, symbol, live.pools[r.address], newPools, now, live.lp, live.lpReadyByVenue, live.lpUniverseByVenue ?? {}, live.lpStateByVenue ?? {}, live.lpSelected ?? {}));
   const byAddress = new Map(views.map((p) => [p.address, p]));
   return selectVenuePools(views.map((p) => ({ ...p, volume: p.volumes[tf] }))).map((v) => ({
     family: v.family,
@@ -634,7 +643,7 @@ function venueTop(rows: PoolWithStateRow[], mint: string, symbol: string, live: 
 function meteoraTop(rows: PoolWithStateRow[], mint: string, symbol: string, live: LiveResponse, tf: Timeframe, now: number, qualifies: (r: PoolWithStateRow) => boolean = () => true): NonNullable<AssetListItem['meteora']> {
   const met = rows.filter((r) => dexFamily(r.dex_id) === 'meteora' && isDisplayable(r, live.pools[r.address], tf) && qualifies(r));
   const newPools = newPoolAddresses(rows, now);
-  const views = met.map((r) => poolView(r, mint, symbol, live.pools[r.address], newPools, now, live.lp, live.lpReadyByVenue, live.lpUniverseByVenue ?? {}, live.lpStateByVenue ?? {}, live.lpOverall ?? {}));
+  const views = met.map((r) => poolView(r, mint, symbol, live.pools[r.address], newPools, now, live.lp, live.lpReadyByVenue, live.lpUniverseByVenue ?? {}, live.lpStateByVenue ?? {}, live.lpSelected ?? {}));
   const sel = selectMeteoraPools(views.map((p) => ({ ...p, volume: p.volumes[tf] })));
   const byAddress = new Map(views.map((p) => [p.address, p]));
   return { usdc: sel.usdc ? byAddress.get(sel.usdc.address)! : null, sol: sel.sol ? byAddress.get(sel.sol.address)! : null, otherCount: sel.others.length };
@@ -657,13 +666,15 @@ export async function assetPoolsLive(
   tf: Timeframe,
   persist: (live: LiveResponse, rows: Map<string, PoolWithStateRow[]>) => void,
   scope: AppConfig['liveDexScope'] = 'all',
+  dexes: readonly string[] = LP_VENUES,
 ): Promise<AssetPoolsResponse> {
   const rowsByAsset = await eligiblePoolsByAsset(db, [mint]);
   // Meteora-focused: other DEXes' pools are neither refreshed nor returned.
   const rows = rowsByAsset.get(mint)!.filter((r) => inScope(r.dex_id, scope));
   rowsByAsset.set(mint, rows);
   // Expanded: the live service refreshes this asset's pools now (Meteora first) before answering.
-  const live = await liveService.request({ tf, tokens: [mint], assets: [liveRequestAsset(mint, rows, scope)], mode: 'expanded' });
+  const scopeDexes: readonly string[] = scope === 'meteora' ? ['meteora'] : dexes;
+  const live = await liveService.request({ tf, tokens: [mint], assets: [liveRequestAsset(mint, rows, scope)], mode: 'expanded', dexes: [...scopeDexes] });
   persist(live, rowsByAsset);
   const now = live.now;
   currentTf = tf;
@@ -676,7 +687,7 @@ export async function assetPoolsLive(
   const all = [...rows, ...discoveredRows];
   const newPools = newPoolAddresses(all, now);
   const pools = sortPools(
-    all.filter((r) => isDisplayable(r, live.pools[r.address], tf)).map((r) => poolView(r, mint, symbol, live.pools[r.address], newPools, now, live.lp, live.lpReadyByVenue, live.lpUniverseByVenue ?? {}, live.lpStateByVenue ?? {}, live.lpOverall ?? {})),
+    all.filter((r) => isDisplayable(r, live.pools[r.address], tf)).map((r) => poolView(r, mint, symbol, live.pools[r.address], newPools, now, live.lp, live.lpReadyByVenue, live.lpUniverseByVenue ?? {}, live.lpStateByVenue ?? {}, live.lpSelected ?? {})),
     tf,
   );
   const meteora = selectMeteoraPools(pools.filter((p) => p.family === 'meteora').map((p) => ({ ...p, volume: p.volumes[tf] })));
@@ -694,7 +705,7 @@ export async function assetPoolsLive(
     lpReadyByVenue: live.lpReadyByVenue ?? {},
     lpUniverseByVenue: live.lpUniverseByVenue ?? {},
     lpStateByVenue: live.lpStateByVenue ?? {},
-    ...(scope === 'meteora' ? {} : { lpOverallState: live.lpOverallState ?? {}, lpOverallUniverse: live.lpOverallUniverse ?? {} }),
+    ...(scopeDexes.length < 2 ? {} : { lpSelectedState: live.lpSelectedState ?? {}, lpSelectedUniverse: live.lpSelectedUniverse ?? {} }),
   };
 }
 

@@ -16,11 +16,11 @@
  *   24H  6 h    — a quarter of the window: the native 24 h figures move slowly; beyond that the ranking is history.
  * Past it the ranking is expired: no score (LP SCORE —) and an honest "last ranked …" reason.
  *
- * Scopes: one ranking per DEX family (venue-relative) and, per quote, the cross-DEX Overall ranking (OVERALL_SCOPES):
- * the same lifetimes, publication rule and storage.
+ * Scopes: one ranking per DEX family (venue-relative) and, per quote, one per multi-DEX selection (LP_COMBOS: the
+ * three pairs and all three, `comboScope`): the same lifetimes, publication rule and storage.
  */
 import type { Timeframe } from '../../shared/domain';
-import { LP_OVERALL, bestByAssetQuote, type BestPool, type LpFeeSource, type LpInput, type LpScore } from '../../shared/lp-score';
+import { LP_VENUES, bestByAssetQuote, combinedFamily, type BestPool, type LpFeeSource, type LpInput, type LpScore, type LpVenue } from '../../shared/lp-score';
 export type { LpRankingState, LpRankingStatus } from '../../shared/lp-score';
 import type { QuoteKind } from '../../shared/eligibility';
 
@@ -38,9 +38,29 @@ export const LP_RETAIN_MS: Record<Timeframe, number> = {
  */
 export const LP_PENDING_MAX = 0.1;
 
-/** Ranking scope of the Overall SOL / USDC universes (all of Meteora, Raydium and Orca, one quote each). */
+/** Ranking scope of the all-three-DEX (Overall) SOL / USDC universes. */
 export const OVERALL_SCOPES: Readonly<Record<QuoteKind, string>> = { SOL: 'overall-sol', USDC: 'overall-usdc' };
-const isOverallScope = (scope: string) => scope === OVERALL_SCOPES.SOL || scope === OVERALL_SCOPES.USDC;
+
+/** The multi-DEX selections ranked in the background (a single DEX is its venue ranking): the three pairs and all three. */
+export const LP_COMBOS: readonly (readonly LpVenue[])[] = [
+  ['meteora', 'raydium'],
+  ['meteora', 'orca'],
+  ['raydium', 'orca'],
+  [...LP_VENUES],
+];
+
+/** Storage / ranking scope of a selection's quote universe: 'overall-usdc' for all three, else 'meteora+orca-usdc'. */
+export function comboScope(families: readonly string[], quote: QuoteKind): string {
+  const family = combinedFamily(families);
+  return family === combinedFamily(LP_VENUES) ? OVERALL_SCOPES[quote] : `${family}-${quote.toLowerCase()}`;
+}
+
+/** LpScore.family of a stored scope: a combined scope's universe ('overall', 'meteora+orca'), else the DEX family itself. */
+function scoreFamilyOf(scope: string): string {
+  if (scope === OVERALL_SCOPES.SOL || scope === OVERALL_SCOPES.USDC) return combinedFamily(LP_VENUES);
+  const m = /^([a-z]+(?:\+[a-z]+)+)-(?:sol|usdc)$/.exec(scope);
+  return m ? m[1]! : scope;
+}
 
 export interface RankedPool {
   address: string;
@@ -52,7 +72,7 @@ export interface RankedPool {
 
 export interface LpRanking {
   tf: Timeframe;
-  /** Scope: a DEX family (meteora | raydium | orca) or an Overall quote universe (OVERALL_SCOPES). */
+  /** Scope: a DEX family (meteora | raydium | orca) or a multi-DEX selection's quote universe (comboScope). */
   family: string;
   at: number;
   /** Percentile population (scoreable pools that traded); below the minimum no pool is scored. */
@@ -63,7 +83,7 @@ export interface LpRanking {
 /** A ranking with its lookups (built once per publish / restore, not per request). */
 export interface PublishedRanking extends LpRanking {
   scores: Map<string, LpScore>;
-  /** Best pool per asset and quote within this scope (a family's own pools, or the Overall quote universe across DEXes). */
+  /** Best pool per asset and quote within this scope (a family's own pools, or a selection's quote universe across DEXes). */
   best: Map<string, Partial<Record<QuoteKind, BestPool>>>;
 }
 
@@ -161,7 +181,7 @@ export function decodeRankings(stored: ReadonlyMap<string, unknown>): LpRanking[
             liquidityUsd: row[11],
             percentiles: { feeYield: row[12], turnover: row[13], fees: row[14], volume: row[15] },
             universe: h.universe ?? 0,
-            family: isOverallScope(h.family) ? LP_OVERALL : h.family,
+            family: scoreFamilyOf(h.family),
             thin: row[16] === 1,
             window: row[17] ?? null,
           },
