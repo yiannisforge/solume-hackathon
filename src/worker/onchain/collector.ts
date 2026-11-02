@@ -1600,6 +1600,11 @@ export class OnchainCollector {
 
   // ---- reads ------------------------------------------------------------------------
 
+  /** Is this pool in the observation set? (Tracked with no window view = its stream is down, not "outside the set".) */
+  tracks(address: string): boolean {
+    return this.pools.has(address);
+  }
+
   /** Healthy = subscription confirmed on a connection that showed life within 30 s. */
   private healthyAt(entry: PoolEntry, now: number): number | null {
     const c = entry.conn;

@@ -288,6 +288,7 @@ const basePool: PoolView = {
   fees: { '5m': { usd: 0.25, estimated: true }, '1h': null, '6h': null, '24h': { usd: 50, estimated: false } },
   onchain: [],
   warming: [],
+  windowsDown: false,
   unverified: [],
   feeModel: { kind: 'fixed', ratePct: 0.25 },
   lpFeeShare: 0.84,

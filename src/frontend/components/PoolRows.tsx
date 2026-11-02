@@ -8,7 +8,7 @@ import { liveOnly } from '../lib/live';
 import { Badge, ServiceLink } from './common';
 import { Icon } from './Icon';
 import { LpScoreCell, formatTurnover, formatYield } from './LpScore';
-import type { VenueState } from './LpMatrix';
+import { StateText, type VenueState } from './LpMatrix';
 
 const hhmm = (unixS: number) => new Date(unixS * 1000).toISOString().slice(11, 16);
 const agoText = (endS: number, nowMs: number) => {
@@ -86,7 +86,9 @@ export function FeeCell({ fee, tf, timeframe, pool, now }: { fee: FeeValue | nul
               : pool.family === 'meteora' && (timeframe === '5m' || timeframe === '6h')
                 ? `Meteora's 5-minute fee history was not available at the last refresh; shown as soon as it is (never estimated for a dynamic-fee pool)`
                 : pool.family !== 'meteora' && timeframe !== '24h' && !pool.onchain.includes(timeframe)
-                  ? NOT_MONITORED_TEXT
+                  ? pool.windowsDown
+                    ? STREAM_DOWN_TEXT
+                    : NOT_MONITORED_TEXT
                   : pool.feeModel?.kind === 'dynamic'
                     ? `This pool's fee is ${pool.enrichment?.variableFee ?? 'dynamic'}; the DEX publishes no ${tf} fee figure and Solume does not estimate it`
                     : `The DEX publishes no ${tf} fee figure for this pool`;
@@ -185,6 +187,8 @@ function poolRatios(p: PoolView, tf: Timeframe) {
 
 /** A Raydium / Orca pool outside the live observation set: 5M / 1H / 6H stay —, never extrapolated. */
 export const NOT_MONITORED_TEXT = "Short-window data not currently monitored. This pool is outside Solume's current live observation set. Protocol-level 24H data may still be available.";
+/** A Raydium / Orca pool in the observation set whose on-chain stream is down: its short windows cannot be measured now. */
+export const STREAM_DOWN_TEXT = "Short-window data unavailable right now. This pool is in Solume's live observation set, but its on-chain swap stream is not connected, so 5M / 1H / 6H volume and fees cannot be measured until it returns. Protocol-level 24H data may still be available.";
 
 /** Self-hosted venue marks for the row tag (restrained: 12 px, no fills, no brand colours elsewhere). */
 export const VENUE_MARK: Record<string, string> = { meteora: '/icons/meteora.svg', raydium: '/icons/raydium.png', orca: '/icons/orca.png' };
@@ -206,16 +210,20 @@ export function venueState(pools: readonly PoolView[], tf: Timeframe, now: numbe
   const label = TIMEFRAME_LABEL_SHORT[tf];
   const n = live.length;
   const rows = n === 1 ? 'pool' : `${n} pools`;
-  if (live.every((p) => p.liveAt === null)) return { kind: 'reconnecting', text: 'not refreshed within 60 s · values withheld' };
+  if (live.every((p) => p.liveAt === null)) return { kind: 'reconnecting', text: 'not refreshed within 60 s · values withheld', short: 'not refreshed' };
   if (live.every((p) => p.warming.includes(tf))) {
     const observed = Math.max(...live.map((p) => p.warmingObservedMs?.[tf] ?? 0));
-    return { kind: 'warming', text: `${label} windows warming · ${durText(observed)} of ${WINDOW_LABEL[tf]} observed` };
+    return { kind: 'warming', text: `${label} windows warming · ${durText(observed)} of ${WINDOW_LABEL[tf]} observed`, short: `warming · ${durText(observed)}/${WINDOW_LABEL[tf]}` };
   }
-  if (live.every((p) => p.unverified.includes(tf))) return { kind: 'verifying', text: `${label} windows being verified against the chain · values withheld until the audit passes` };
-  if (live.every((p) => p.family !== 'meteora' && tf !== '24h' && !p.onchain.includes(tf))) return { kind: 'not_monitored', text: `${label} short-window data not currently monitored · outside the live observation set` };
+  if (live.every((p) => p.unverified.includes(tf))) return { kind: 'verifying', text: `${label} windows being verified against the chain · values withheld until the audit passes`, short: 'verifying' };
+  if (live.every((p) => p.family !== 'meteora' && tf !== '24h' && !p.onchain.includes(tf))) {
+    // Tracked pools whose stream is down are not "outside the observation set": say which it is.
+    if (live.some((p) => p.windowsDown)) return { kind: 'unavailable', text: `${label} on-chain data unavailable · stream not connected`, short: 'data unavailable', tip: STREAM_DOWN_TEXT };
+    return { kind: 'not_monitored', text: `${label} short-window data not currently monitored · outside the live observation set`, short: 'not monitored', tip: NOT_MONITORED_TEXT };
+  }
   const warming = live.filter((p) => p.warming.includes(tf)).length;
-  if (warming > 0) return { kind: 'warming', text: `${label} windows warming for ${warming} of ${rows} · others have no ${label} figure yet` };
-  return { kind: 'no_pool', text: `no ${label} figure for these ${rows} right now` };
+  if (warming > 0) return { kind: 'warming', text: `${label} windows warming for ${warming} of ${rows} · others have no ${label} figure yet`, short: `warming · ${warming} of ${n}` };
+  return { kind: 'no_pool', text: `no ${label} figure for these ${rows} right now`, short: `no ${label} figure` };
 }
 
 /** One venue-level state line in place of that venue's rows. */
@@ -229,7 +237,7 @@ export function VenueStateRow({ family, name, state, count }: { family: string; 
           {name.toUpperCase()}
         </span>
         <span className="pool-state-text">
-          {state.text}
+          <StateText state={state} cap />
           {count > 1 ? <span className="muted"> · {count} pools</span> : null}
         </span>
       </span>
@@ -289,8 +297,8 @@ interface PoolRowProps {
   transferFee?: TransferFeeView | null;
   /** The venue's top row of its quote (a violet edge, no chip). */
   primary?: boolean;
-  /** Selected-DEX scores are shown (two or three DEXes selected): the LP tooltip also gives the pool's selected-DEX score. */
-  overall?: boolean;
+  /** This pool is BEST of its quote among the selected DEXes (two or three): the card's BEST score is its own venue score. */
+  best?: boolean;
 }
 
 /** The pair cell's label: venue mark + quote + pool type and base fee; bin step, tick spacing and the address live in the tooltip. */
@@ -305,7 +313,7 @@ export function poolLabel(p: PoolView): { quote: string; detail: string | null; 
 }
 
 /** One tracked pool (Meteora, Raydium or Orca): venue and quote, selected-timeframe volume, LP fees, TVL, its venue-relative LP Score and ratios; only live (≤ 60 s) values. */
-export const PoolRow = memo(function PoolRow({ pool, timeframe, now, lpReady = true, transferFee, primary = false, overall = false }: PoolRowProps) {
+export const PoolRow = memo(function PoolRow({ pool, timeframe, now, lpReady = true, transferFee, primary = false, best = false }: PoolRowProps) {
   const tf = TIMEFRAME_LABEL_SHORT[timeframe];
   const p = liveOnly(pool, now);
   const r = poolRatios(p, timeframe);
@@ -321,6 +329,11 @@ export const PoolRow = memo(function PoolRow({ pool, timeframe, now, lpReady = t
         </span>
         <span className="pool-quote">{label.quote}</span>
         {label.detail ? <span className="pool-detail">{label.detail}</span> : null}
+        {best ? (
+          <span className="best-tag" title={`BEST ${label.quote}: the highest ${tf} venue LP Score among the selected DEXes' ${label.quote} pools (this pool's own ${p.familyName} score)`}>
+            BEST
+          </span>
+        ) : null}
         <NewPoolBadge pool={p} />
         {kept ? (
           <span className="retained-tag" title={`${kept[0]!.toUpperCase()}${kept.slice(1)}: the current ${tf} window is still being observed or audited, so the last window that passed verification is shown; it is replaced the moment the new one verifies.`}>
@@ -340,7 +353,7 @@ export const PoolRow = memo(function PoolRow({ pool, timeframe, now, lpReady = t
             verifying
           </span>
         ) : (
-          <span className="muted" title={p.liveAt === null ? 'Not refreshed within 60 s' : p.family !== 'meteora' && timeframe !== '24h' ? NOT_MONITORED_TEXT : 'Not available'}>
+          <span className="muted" title={p.liveAt === null ? 'Not refreshed within 60 s' : p.family !== 'meteora' && timeframe !== '24h' ? (p.windowsDown ? STREAM_DOWN_TEXT : NOT_MONITORED_TEXT) : 'Not available'}>
             —
           </span>
         )}
@@ -352,7 +365,7 @@ export const PoolRow = memo(function PoolRow({ pool, timeframe, now, lpReady = t
         {formatUsdCompact(p.liquidityUsd)}
       </span>
       <span className="num" role="cell" data-label="LP Score">
-        <LpScoreCell lp={p.lp} timeframe={timeframe} ready={p.family === 'meteora' ? lpReady : true} transferFee={transferFee} liquidityUsd={p.liquidityUsd} reason={p.lpReason} overall={overall ? (p.lpSelected ?? null) : null} quote={p.quoteKind} />
+        <LpScoreCell lp={p.lp} timeframe={timeframe} ready={p.family === 'meteora' ? lpReady : true} transferFee={transferFee} liquidityUsd={p.liquidityUsd} reason={p.lpReason} />
       </span>
       <span className="num" role="cell" data-label="Yield">
         {r.yieldPct === null ? <span className="muted">—</span> : <span title={`${tf} LP fees / current liquidity (TVL), not annualised`}>{`${r.estimated ? '≈' : ''}${formatYield(r.yieldPct)}`}</span>}

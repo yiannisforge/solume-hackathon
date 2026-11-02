@@ -1,6 +1,6 @@
 import type { BestLpView, TransferFeeView } from '../../shared/api-types';
 import { TIMEFRAME_LABEL_SHORT, type Timeframe } from '../../shared/domain';
-import { LP_MIN_UNIVERSE_POOLS, LP_VENUES, LP_WEIGHTS, MIN_SCORE_LIQUIDITY_USD, THIN_LIQUIDITY_USD, venuesOfFamily, type LpScore } from '../../shared/lp-score';
+import { LP_MIN_UNIVERSE_POOLS, LP_VENUES, LP_WEIGHTS, MIN_SCORE_LIQUIDITY_USD, THIN_LIQUIDITY_USD, type LpScore } from '../../shared/lp-score';
 import { formatUsdCompact } from '../lib/format';
 import { Icon } from './Icon';
 import { feePercent } from './TransferFee';
@@ -42,29 +42,18 @@ export function lpWindowText(lp: Pick<LpScore, 'window'>, timeframe: Timeframe):
   return `Window: ${hhmm(w.start)}–${hhmm(w.end)} UTC, rolling to the fetch (${w.buckets} complete five-minute buckets plus the in-progress one)`;
 }
 
-/** "Meteora, Raydium and Orca", "Meteora and Orca": the DEXes a combined score ranks across. */
+/** "Meteora, Raydium and Orca", "Meteora and Orca": the selected DEXes BEST is taken among. */
 export function venuesText(families: readonly string[]): string {
   const names = LP_VENUES.filter((f) => families.includes(f)).map(venueName);
   return names.length <= 1 ? (names[0] ?? '') : `${names.slice(0, -1).join(', ')} and ${names[names.length - 1]}`;
 }
 
-/** The pools an Overall (all three DEXes) score is ranked among. */
-export const OVERALL_VENUES_TEXT = venuesText(LP_VENUES);
-
-/** A combined (multi-DEX) score's name: "Overall" for all three DEXes, else "Selected-DEX". */
-export function combinedName(families: readonly string[]): string {
-  return LP_VENUES.every((f) => families.includes(f)) ? 'Overall' : 'Selected-DEX';
-}
-
 export function lpTitle(lp: LpScore, timeframe: Timeframe, transferFee?: TransferFeeView | null): string {
   const tf = TIMEFRAME_LABEL_SHORT[timeframe];
   const w = (x: number) => `${Math.round(x * 100)}%`;
-  const families = venuesOfFamily(lp.family);
-  const combined = families.length > 1;
-  const across = venuesText(families);
   const weights = `${w(LP_WEIGHTS.feeYield)} fee yield, ${w(LP_WEIGHTS.turnover)} turnover, ${w(LP_WEIGHTS.fees)} absolute LP fees, ${w(LP_WEIGHTS.volume)} volume percentiles`;
   return [
-    `${combined ? `${combinedName(families).toUpperCase()} LP SCORE` : 'LP SCORE'} ${scoreText(lp)}`,
+    `LP SCORE ${scoreText(lp)}`,
     lpWindowText(lp, timeframe),
     `${tf} LP fee yield: ${formatYield(lp.feeYield)}`,
     `${tf} Volume / TVL: ${formatTurnover(lp.turnover)}`,
@@ -72,13 +61,9 @@ export function lpTitle(lp: LpScore, timeframe: Timeframe, transferFee?: Transfe
     `${tf} LP fees: ${formatUsdCompact(lp.lpFeesUsd)}`,
     `Current liquidity (TVL): ${formatUsdCompact(lp.liquidityUsd)} — the pool's state at its last refresh, the denominator for every timeframe`,
     `Fee source: ${SOURCE_LABEL[lp.feeSource]}${lp.feeSource === 'estimate' ? ' (live volume × fixed fee rate × LP share)' : ''}`,
-    combined
-      ? `Percentiles among ${lp.universe} eligible pools of the same quote across ${across} that traded in the last ${tf}: fee yield ${lp.percentiles.feeYield} · turnover ${lp.percentiles.turnover} · LP fees ${lp.percentiles.fees ?? '—'} · volume ${lp.percentiles.volume}`
-      : `Percentiles among ${lp.universe} eligible ${venueName(lp.family)} pools that traded in the last ${tf}: fee yield ${lp.percentiles.feeYield} · turnover ${lp.percentiles.turnover} · LP fees ${lp.percentiles.fees ?? '—'} · volume ${lp.percentiles.volume}`,
+    `Percentiles among ${lp.universe} eligible ${venueName(lp.family)} pools that traded in the last ${tf}: fee yield ${lp.percentiles.feeYield} · turnover ${lp.percentiles.turnover} · LP fees ${lp.percentiles.fees ?? '—'} · volume ${lp.percentiles.volume}`,
     '',
-    combined
-      ? `${combinedName(families)} LP Score ranks this pool against every scoreable pool of the same quote on ${across} together (the selected DEXes; no other DEX's pools), with the same formula as the venue scores (${weights}). It is its own ranking, not the highest of the venue scores, so it can differ from this pool's venue score. A score is published only when at least ${LP_MIN_UNIVERSE_POOLS} such pools traded across those DEXes. A high score means the pool ranks highly right now — not that it is profitable, nor a probability of profit.`
-      : `LP Score ranks this pool against other scoreable ${venueName(lp.family)} pools for the selected timeframe (${weights}). The absolute-fee component means a few dollars of fees on a tiny pool cannot outrank pools that actually pay LPs. A score is published only when at least ${LP_MIN_UNIVERSE_POOLS} ${venueName(lp.family)} pools traded in the timeframe. A high score means the pool ranks highly right now — not that it is profitable, nor a probability of profit. The same formula is used on every DEX, but each DEX is its own percentile universe: a ${venueName(lp.family)} score is not claimed to be equivalent to the same score on another DEX.`,
+    `LP Score ranks this pool against other scoreable ${venueName(lp.family)} pools for the selected timeframe (${weights}). The absolute-fee component means a few dollars of fees on a tiny pool cannot outrank pools that actually pay LPs. A score is published only when at least ${LP_MIN_UNIVERSE_POOLS} ${venueName(lp.family)} pools traded in the timeframe. A high score means the pool ranks highly right now — not that it is profitable, nor a probability of profit. The same formula is used on every DEX, but each DEX is its own percentile universe: a ${venueName(lp.family)} score is not claimed to be equivalent to the same score on another DEX.`,
     lp.volumeUsd === 0 ? `No ${tf} volume: an idle pool ranks below every active pool (score 0).` : null,
     lp.estimated ? '≈ indicates the selected-timeframe fee value is estimated rather than directly measured.' : null,
     lp.thin ? `Thin liquidity: under ${formatUsdCompact(THIN_LIQUIDITY_USD)} in the pool — little capital can be deployed before the opportunity changes.` : null,
@@ -151,13 +136,7 @@ function TaxMark({ fee }: { fee: TransferFeeView | null | undefined }) {
   );
 }
 
-/** "Overall USDC LP Score · 91 — ranked against 137 traded USDC pools across Meteora, Raydium and Orca" (or the selected DEXes). */
-export function overallLine(lp: LpScore, quote: string | null): string {
-  const families = venuesOfFamily(lp.family);
-  return `${combinedName(families)} ${quote ? `${quote} ` : ''}LP Score · ${scoreText(lp)} — ranked against ${lp.universe} traded ${quote ? `${quote} ` : ''}pools across ${venuesText(families)} (fee yield ${lp.percentiles.feeYield} · turnover ${lp.percentiles.turnover} · LP fees ${lp.percentiles.fees} · volume ${lp.percentiles.volume})`;
-}
-
-/** Pool-level LP SCORE: "84", "≈ 84" (fixed-fee estimate) or "—"; with `overall`, the tooltip also gives the pool's selected-DEX score. */
+/** Pool-level LP SCORE: "84", "≈ 84" (fixed-fee estimate) or "—". */
 export function LpScoreCell({
   lp,
   timeframe,
@@ -165,8 +144,6 @@ export function LpScoreCell({
   transferFee,
   liquidityUsd,
   reason,
-  overall,
-  quote = null,
 }: {
   lp: LpScore | null;
   timeframe: Timeframe;
@@ -176,21 +153,17 @@ export function LpScoreCell({
   liquidityUsd?: number | null;
   /** The server's exact reason for no score (takes precedence over the generic one). */
   reason?: string | null;
-  /** The same pool's selected-DEX (two or three DEXes) LP Score, named apart from the venue score. */
-  overall?: LpScore | null;
-  quote?: string | null;
 }) {
-  const both = overall ? (venue: string) => `${venue}\n${overallLine(overall, quote)}\n\n` : null;
   if (!lp) {
     const why = reason ?? noScoreReason(timeframe, ready, liquidityUsd);
     return (
-      <span className="muted" title={both ? `${both('Venue LP Score · —')}${why}` : why}>
+      <span className="muted" title={why}>
         —
       </span>
     );
   }
   return (
-    <span className="lp-cell" title={`${both ? both(`Venue LP Score · ${scoreText(lp)} (ranked within ${venueName(lp.family)})`) : ''}${lpTitle(lp, timeframe, transferFee)}`}>
+    <span className="lp-cell" title={lpTitle(lp, timeframe, transferFee)}>
       <ThinBadge lp={lp} />
       <TaxMark fee={transferFee} />
       <ScoreMeter score={lp.score} />

@@ -197,7 +197,7 @@ export async function count(table: string, where = '1=1', ...binds: unknown[]): 
 // ---- Live service + API ------------------------------------------------------------
 
 /** Fixtures hold a handful of pools per DEX, so the production minimum percentile population (20) is lowered to 1 unless a test sets `lpMinUniverse`. */
-export function liveCore(opts: { tokens?: FakeTokenProvider; fetchFn?: FetchFn; now?: () => number; windows?: LiveDeps['windows']; awaitBackground?: boolean; lpMinUniverse?: number; lpPendingMax?: number; saveRanking?: LiveDeps['saveRanking'] } = {}): LiveMarketCore {
+export function liveCore(opts: { tokens?: FakeTokenProvider; fetchFn?: FetchFn; now?: () => number; windows?: LiveDeps['windows']; awaitBackground?: boolean; lpMinUniverse?: number; lpPendingMax?: number; saveRanking?: LiveDeps['saveRanking']; windowTracked?: LiveDeps['windowTracked'] } = {}): LiveMarketCore {
   return new LiveMarketCore({
     http: createHttpClient(silentLogger, opts.fetchFn ?? fetchFrom({}), async () => undefined),
     log: silentLogger,
@@ -208,6 +208,7 @@ export function liveCore(opts: { tokens?: FakeTokenProvider; fetchFn?: FetchFn; 
     lpMinUniverse: opts.lpMinUniverse ?? 1,
     ...(opts.lpPendingMax !== undefined ? { lpPendingMax: opts.lpPendingMax } : {}),
     ...(opts.saveRanking ? { saveRanking: opts.saveRanking } : {}),
+    ...(opts.windowTracked ? { windowTracked: opts.windowTracked } : {}),
   });
 }
 

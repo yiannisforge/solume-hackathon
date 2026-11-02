@@ -916,13 +916,11 @@ describe('on-chain collector under a constrained free RPC (scheduling)', () => {
       h.advance(60_000);
       await core.tick();
     }
-    // Overall published from the three DEXes (on the background cadence) …
-    expect(core.lpUniverse('1h', h.now()).combos.get('overall')!.state.USDC!.status).toBe('ranked');
-    for (const pair of ['meteora+raydium', 'meteora+orca', 'raydium+orca']) expect(core.lpUniverse('1h', h.now()).combos.get(pair)!.state.USDC!.status).toBe('ranked');
-    const u = core.lpUniverse('24h', h.now()); // 24H: every DEX's native figures, so all three contribute scored pools
-    expect(u.combos.get('overall')!.state.USDC!.status).toBe('ranked');
-    expect([M, O, ...ps.map((p) => p.address)].filter((a) => u.combos.get('overall')!.scores.has(a)).length).toBe(12);
-    expect(u.combos.get('overall')!.universe.USDC).toBe(12);
+    // The three venue rankings published (on the background cadence); there is no cross-DEX ranking to publish …
+    const u = core.lpUniverse('24h', h.now()); // 24H: every DEX's native figures, so all three have scored pools
+    for (const family of ['meteora', 'raydium', 'orca']) expect(u.stateByVenue[family]!.status).toBe('ranked');
+    expect([M, O, ...ps.map((p) => p.address)].filter((a) => u.scores.has(a)).length).toBe(12);
+    expect([...u.scores.values()].every((s) => ['meteora', 'raydium', 'orca'].includes(s.family))).toBe(true);
     // … with the collector untouched: no RPC request, audit, backfill step or gap.
     expect(h.rpc.calls.length).toBe(sent);
     expect(h.c.stats.audits).toBe(audits);

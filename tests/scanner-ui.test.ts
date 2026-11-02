@@ -37,6 +37,7 @@ const pool = (over: Partial<PoolView> = {}): PoolView =>
     windowSource: { '5m': null, '1h': null, '6h': null, '24h': 'api' },
     onchain: ['5m', '1h', '6h'],
     warming: ['5m', '1h', '6h'],
+    windowsDown: false,
     unverified: [],
     feeModel: { kind: 'fixed', ratePct: 0.25 },
     lp: null,
@@ -191,7 +192,9 @@ describe('score matrix and venue states', () => {
 
   it('venueState: one line when none of a venue&#39;s pools has a figure, null when any has; retained rows keep their figures with a note', () => {
     const now = Date.now();
-    expect(venueState([pool(), pool({ address: 'P2', warmingObservedMs: { '1h': 12 * 60_000 } })], '1h', now)).toEqual({ kind: 'warming', text: '1H windows warming · 38m of 1h observed' });
+    expect(venueState([pool(), pool({ address: 'P2', warmingObservedMs: { '1h': 12 * 60_000 } })], '1h', now)).toEqual({ kind: 'warming', text: '1H windows warming · 38m of 1h observed', short: 'warming · 38m/1h' });
+    expect(venueState([pool({ warming: [], onchain: [], windowsDown: true })], '1h', now)).toMatchObject({ kind: 'unavailable', short: 'data unavailable' });
+    expect(venueState([pool({ warming: [], onchain: [] })], '1h', now)).toMatchObject({ kind: 'not_monitored', short: 'not monitored' });
     expect(venueState([pool({ warming: [], unverified: ['1h'] })], '1h', now)).toMatchObject({ kind: 'verifying' });
     expect(venueState([pool({ warming: [], onchain: [] })], '1h', now)).toMatchObject({ kind: 'not_monitored' });
     expect(venueState([pool({ liveAt: null })], '1h', now)).toMatchObject({ kind: 'reconnecting' });
@@ -217,29 +220,43 @@ describe('score matrix and venue states', () => {
   });
 });
 
-describe('combined score row', () => {
-  it('the matrix renders the OVERALL row above the venues: its own scores, the winning pool, and honest warming / expired / refreshing states', () => {
-    const lp = (score: number, universe: number) => ({ score, estimated: false, feeSource: 'onchain', feeYield: 0.004, turnover: 1.2, volumeUsd: 120_000, lpFeesUsd: 480, liquidityUsd: 100_000, percentiles: { feeYield: 90, turnover: 80, fees: 95, volume: 70 }, universe, family: 'overall', thin: false, window: null });
-    const best = (family: string, dexName: string, score: number, universe: number) => ({ address: `${family}-pool`, family, dexName, pair: 'TTWO / USDC', info: 'CLMM · 0.25%', lp: lp(score, universe) });
-    const part = (over: object) => ({ ready: true, status: 'ranked', rankedAt: Date.now() - 20_000, universe: 137, best: null, venueScore: null, ...over });
-    const venues = [{ family: 'raydium', name: 'Raydium', ready: true, universe: 60, sol: null, usdc: { ...best('raydium', 'Raydium', 97, 60), lp: { ...lp(97, 60), family: 'raydium' } } }] as unknown as Parameters<typeof LpMatrix>[0]['venues'];
-    const overall = { sol: part({ universe: 88 }), usdc: part({ best: best('raydium', 'Raydium', 94, 137), venueScore: 97, lpFees: { value: 480, address: 'raydium-pool', family: 'raydium', dexName: 'Raydium', pair: 'TTWO / USDC' } }) } as unknown as NonNullable<Parameters<typeof LpMatrix>[0]['overall']>;
-    const html = renderToStaticMarkup(createElement(LpMatrix, { venues, overall, quotes: ['SOL', 'USDC'], timeframe: '1h', now: Date.now() }));
-    expect(html.indexOf('OVERALL')).toBeLessThan(html.indexOf('RAYDIUM'));
-    expect(html).toContain('Overall USDC LP Score · 94');
-    expect(html).toContain('Best pool: Raydium · TTWO / USDC (CLMM · 0.25%)');
-    expect(html).toContain('Ranked against 137 traded USDC pools across Meteora, Raydium and Orca');
-    expect(html).toContain('venue LP Score: 97 (ranked within Raydium only)');
-    expect(html).toContain('1H LP fees $480 — Raydium · TTWO / USDC');
-    expect(html).toMatch(/>94</); // the Overall score itself, not the venue 97 beneath it
-    const warming = renderToStaticMarkup(createElement(LpMatrix, { venues, overall: { sol: part({ ready: false, status: 'warming', rankedAt: null }), usdc: part({ ready: false, status: 'warming', rankedAt: null }) } as never, quotes: ['SOL', 'USDC'], timeframe: '1h', now: Date.now() }));
-    expect(warming).toContain('Overall scores warming up');
-    const expired = renderToStaticMarkup(createElement(LpMatrix, { venues, overall: { sol: part({ ready: false, status: 'expired', rankedAt: Date.now() - 2 * 3_600_000 }), usdc: part({ ready: false, status: 'expired', rankedAt: Date.now() - 2 * 3_600_000 }) } as never, quotes: ['SOL', 'USDC'], timeframe: '1h', now: Date.now() }));
-    expect(expired).toContain('Overall scores expired · last ranked 2h ago');
-    const refreshing = renderToStaticMarkup(createElement(LpMatrix, { venues, overall: { ...overall, usdc: { ...overall.usdc, status: 'refreshing' } } as never, quotes: ['SOL', 'USDC'], timeframe: '1h', now: Date.now() }));
-    expect(refreshing).toContain('lpm-refresh');
-    expect(refreshing).toContain('Overall USDC LP Score · 94'); // the previous scores stay
-    expect(renderToStaticMarkup(createElement(LpMatrix, { venues, quotes: ['SOL', 'USDC'], timeframe: '1h' }))).not.toContain('OVERALL');
+describe('BEST score row', () => {
+  it('the matrix renders BEST above the venues: the highest venue cell itself (pool, DEX, score), metric winners, and the unranked DEXes', () => {
+    const lp = (score: number, family: string, lpFeesUsd = 480) => ({ score, estimated: false, feeSource: 'onchain', feeYield: 0.004, turnover: 1.2, volumeUsd: 120_000, lpFeesUsd, liquidityUsd: 100_000, percentiles: { feeYield: 90, turnover: 80, fees: 95, volume: 70 }, universe: 60, family, thin: false, window: null });
+    const cell = (family: string, dexName: string, score: number) => ({ address: `${family}-pool`, family, dexName, pair: 'TTWO / USDC', info: 'Whirlpool · 0.04%', lp: lp(score, family) });
+    const meteora = cell('meteora', 'Meteora', 90);
+    const orca = cell('orca', 'Orca', 95);
+    const venues = [
+      { family: 'meteora', name: 'Meteora', ready: true, universe: 140, sol: null, usdc: meteora },
+      { family: 'orca', name: 'Orca', ready: true, universe: 30, sol: null, usdc: orca },
+    ] as unknown as Parameters<typeof LpMatrix>[0]['venues'];
+    const best = {
+      scope: ['meteora', 'orca'],
+      sol: { best: null, unranked: [] },
+      usdc: { best: orca, unranked: [], lpFees: { value: 1_240, address: 'orca-pool', family: 'orca', dexName: 'Orca', pair: 'TTWO / USDC' } },
+    } as unknown as NonNullable<Parameters<typeof LpMatrix>[0]['best']>;
+    const html = renderToStaticMarkup(createElement(LpMatrix, { venues, best, quotes: ['SOL', 'USDC'], timeframe: '1h', now: Date.now() }));
+    expect(html.indexOf('>BEST<')).toBeLessThan(html.indexOf('METEORA'));
+    expect(html).toContain('lpm-row is-best');
+    expect(html).toContain('BEST USDC · 95 — Orca');
+    expect(html).toContain('Pool: TTWO / USDC · Orca (Whirlpool · 0.04%)');
+    expect(html).toContain('The highest venue LP Score among the USDC pools on Meteora and Orca: this pool&#x27;s own Orca score, ranked within Orca only. Not a cross-DEX ranking.');
+    expect(html).toContain('1H LP fees $1,240 — Orca · TTWO / USDC');
+    // The BEST score is the Orca cell's 95 (shown twice: BEST and Orca), never another number.
+    expect(html.match(/>95</g)).toHaveLength(2);
+    expect(html).toContain('lpm-src dex-orca">Orca<');
+    expect(html).not.toMatch(/OVERALL|SELECTED|Selected-DEX|Overall/);
+    // A selected DEX without a ranking is named; every one unranked reads as warming.
+    const partial = renderToStaticMarkup(createElement(LpMatrix, { venues, best: { ...best, usdc: { ...best.usdc, best: meteora, unranked: ['orca'] } } as never, quotes: ['USDC'], timeframe: '1h' }));
+    expect(partial).toContain('Orca has no 1H LP Score ranking right now, so its pools are not compared.');
+    const warming = renderToStaticMarkup(createElement(LpMatrix, { venues, best: { scope: ['meteora', 'orca'], sol: { best: null, unranked: ['meteora', 'orca'] }, usdc: { best: null, unranked: ['meteora', 'orca'] } } as never, quotes: ['SOL', 'USDC'], timeframe: '1h' }));
+    expect(warming).toContain('scores warming up');
+    expect(renderToStaticMarkup(createElement(LpMatrix, { venues, quotes: ['SOL', 'USDC'], timeframe: '1h' }))).not.toContain('BEST');
+    // MIN LP FEES on: every cell says its pool was chosen among the pools that reach the floor; an empty cell says why.
+    const floored = renderToStaticMarkup(createElement(LpMatrix, { venues, best, quotes: ['SOL', 'USDC'], timeframe: '1h', minFees: 10 }));
+    expect(floored.match(/Chosen among pools with at least \$10 of 1H LP fees \(MIN LP FEES filter\)/g)?.length).toBe(3); // BEST USDC, Meteora USDC, Orca USDC
+    expect(floored).toContain('can be scored for 1H right now with at least $10 of 1H LP fees');
+    expect(html).not.toContain('MIN LP FEES');
   });
 });
 
@@ -305,5 +322,143 @@ describe('scanner bar layout contract (measured in a real browser at 1100–1920
     // Opening it renders the list inside the popover, not into the bar's flow.
     const open = renderToStaticMarkup(createElement(SortMenu, { timeframe: '24h', dexes: ['meteora', 'raydium', 'orca'], quotes: ['SOL', 'USDC'], sort: 'pool_volume:usdc', direction: 'desc', onChange: () => undefined, initialOpen: true }));
     expect(open).toMatch(/class="popover[^"]*"[^>]*role="listbox"|role="listbox"[^>]*class="popover/);
+  });
+});
+
+describe('card header layout contract (measured in a real browser at 790–1920 px; pinned here)', () => {
+  /** Every top-level rule with exactly this selector (the stylesheet may style one selector in several sections). */
+  const rules = (css: string, selector: string) => {
+    const out: string[] = [];
+    for (let at = css.indexOf(`\n${selector} {`); at >= 0; at = css.indexOf(`\n${selector} {`, at + 1)) out.push(css.slice(at, css.indexOf('}', at)));
+    expect(out.length, selector).toBeGreaterThan(0);
+    return out.join('\n');
+  };
+  /** The `.card-head` rule inside the first @media block with this query that styles it. */
+  const headIn = (css: string, query: string) => {
+    const m = new RegExp(`@media ${query.replace(/[()]/g, '\\$&')} \\{[\\s\\S]*?\\n {2}\\.card-head \\{([\\s\\S]*?)\\n {2}\\}`).exec(css);
+    expect(m, query).not.toBeNull();
+    return m![1]!;
+  };
+
+  it('desktop: two compact rows beside the LP Score panel — identity + figures, then details + trend; the panel spans both', () => {
+    const css = env.TEST_STYLES;
+    const head = rules(css, '.card-head');
+    expect(head).toContain('--card-lp-w: 344px');
+    expect(head).toContain('--card-id-w: 200px');
+    expect(head).toContain('grid-template-columns: var(--card-id-w) minmax(0, 1fr) var(--card-trend-w) var(--card-lp-w)');
+    expect(head).toContain("'id figs figs lp'\n    'meta meta spark lp'");
+    // No third row and no full-width details row under the panel: the details sit directly under the figures.
+    expect(head).not.toMatch(/'meta meta meta/);
+    // Only the second row is flexible: a taller panel never pushes the details away from the figures (no blank band), and
+    // a shorter panel leaves the head as tall as its own content (no minimum height to match it).
+    expect(head).toContain('grid-template-rows: auto minmax(0, 1fr)');
+    expect(head).not.toMatch(/max-content|min-content|min-height/);
+    expect(rules(css, '.card-lp')).toContain('width: var(--card-lp-w)');
+    expect(rules(css, '.card-meta')).toContain('align-self: start');
+  });
+
+  it('alignment: figures, details and the first row\'s height are fixed tracks, not sized by a card\'s values', () => {
+    const css = env.TEST_STYLES;
+    expect(rules(css, '.card-figs')).toContain('flex-wrap: wrap');
+    const market = rules(css, '.card-market');
+    expect(market).toContain('flex: 3 1 300px');
+    expect(market).toContain('grid-template-columns: 1fr 1fr 1.3fr');
+    const under = rules(css, '.card-under');
+    expect(under).toContain('flex: 4 1 410px');
+    expect(under).toContain('grid-template-columns: 0.85fr 1.15fr 1.1fr');
+    // The risk badge's line is reserved on every card, so row 1 (and so row 2's start) has one height.
+    expect(rules(css, '.card-under .under-div')).toContain('min-height: 59px');
+    expect(rules(css, '.card-market dd')).toContain('text-overflow: ellipsis');
+    // Details: three fixed-share columns of two (issuer · type | mint · verified | transfer fee · links).
+    const details = rules(css, '.card-details');
+    for (const d of ['display: grid', 'grid-template-columns: 1.3fr 1fr 1.2fr', 'grid-template-rows: auto auto', 'grid-auto-flow: column']) expect(details).toContain(d);
+    expect(rules(css, '.card-details > div > dd')).toContain('overflow: hidden');
+    const areas = [...css.matchAll(/grid-template-areas:((?:\s*'[^']*')+);/g)].map((m) => m[1]!);
+    expect(areas.length).toBeGreaterThan(5);
+    for (const x of areas) expect(x).not.toMatch(/(market|under)/);
+  });
+
+  it('the trend stays a compact panel (220–270 × 88–100 px) that never sets the head height or stretches across the card', () => {
+    const css = env.TEST_STYLES;
+    const head = rules(css, '.card-head');
+    const w = /--card-trend-w: clamp\((\d+)px, (\d+)vw, (\d+)px\)/.exec(head)!;
+    expect([Number(w[1]), Number(w[3])]).toEqual([220, 270]);
+    expect(head).toContain('--card-trend-h: 100px');
+    const spark = rules(css, '.card-spark');
+    for (const d of ['width: var(--card-trend-w)', 'min-height: 88px', 'max-height: var(--card-trend-h)', 'align-self: stretch']) expect(spark).toContain(d);
+    const box = rules(css, '.trend-box');
+    expect(box).toContain('height: 100%');
+    expect(box).not.toMatch(/min-height/);
+    const svg = rules(css, '.trend-box .spark,\n.trend-box .spark-empty');
+    for (const d of ['width: 100%', 'height: 100%', 'contain: size']) expect(svg).toContain(d);
+  });
+
+  it('narrower widths rearrange without blank bands: ≤ 1240 px details under the figures, trend under the panel; ≤ 960 px; phones one column', () => {
+    const css = env.TEST_STYLES;
+    const narrow = headIn(css, '(max-width: 1240px)');
+    expect(narrow).toContain('grid-template-columns: minmax(0, 1fr) var(--card-lp-w)');
+    expect(narrow).toContain("'id lp'\n      'figs lp'\n      'meta lp'\n      'meta spark'");
+    expect(narrow).toContain('grid-template-rows: auto auto minmax(0, 1fr) auto');
+    const tablet = headIn(css, '(max-width: 960px)');
+    expect(tablet).toContain("'id id'\n      'figs figs'\n      'spark lp'\n      'meta lp'");
+    const phone = headIn(css, '(max-width: 760px)');
+    expect(phone).toContain("'id'\n      'lp'\n      'figs'\n      'spark'\n      'meta'");
+  });
+});
+
+describe('phone card density contract (measured at 390 / 430 px; pinned here)', () => {
+  /** The body of the phone density block (the @media (max-width: 760px) block that follows its comment). */
+  const phoneBlock = (css: string) => {
+    const at = css.indexOf('Phones: denser cards');
+    expect(at).toBeGreaterThan(0);
+    const start = css.indexOf('@media (max-width: 760px) {', at);
+    return css.slice(start, css.indexOf('\n}\n', start));
+  };
+  const ruleIn = (block: string, selector: string) => {
+    const at = block.indexOf(`\n  ${selector} {`);
+    expect(at, selector).toBeGreaterThan(0);
+    return block.slice(at, block.indexOf('\n  }', at));
+  };
+
+  it('a 70 px trend, tighter LP Score rows and metric groups on phones only; desktop sizes untouched', () => {
+    const css = env.TEST_STYLES;
+    const phone = phoneBlock(css);
+    for (const d of ['min-height: 0', 'max-height: none', 'height: 70px']) expect(ruleIn(phone, '.card-spark')).toContain(d);
+    expect(ruleIn(phone, '.lpm-row')).toContain('min-height: 0');
+    expect(ruleIn(phone, '.lpm-score')).toContain('font-size: 15px');
+    // The badge line is reserved for desktop alignment only; the market is one line on a phone.
+    expect(ruleIn(phone, '.card-under .under-div')).toContain('min-height: 0');
+    expect(ruleIn(phone, '.card-under .under-market')).toContain('display: flex');
+    // Desktop keeps its compact trend panel and the reserved badge line.
+    expect(css).toContain('--card-trend-h: 100px');
+    expect(css).toMatch(/\n\.card-under \.under-div \{\n {2}min-height: 59px;/);
+    // Text is never shrunk: no font-size below 10px is introduced by the block.
+    for (const m of phone.matchAll(/font-size: (\d+(?:\.\d+)?)px/g)) expect(Number(m[1])).toBeGreaterThanOrEqual(10);
+  });
+
+  it('state lines: full wording on desktop, the short form on phones with the full reason on tap, inside the row', () => {
+    const css = env.TEST_STYLES;
+    expect(css).toMatch(/\n\.tip\.st-short \{\n {2}display: none;/);
+    const phone = phoneBlock(css);
+    expect(ruleIn(phone, '.st-full')).toContain('display: none');
+    expect(ruleIn(phone, '.tip.st-short')).toContain('display: inline-flex');
+    expect(ruleIn(phone, '.st-short .tip-btn')).toContain('min-height: 24px'); // WCAG 2.2 target size
+    for (const d of ['left: 0', 'right: 0', 'max-width: none']) expect(ruleIn(phone, '.st-short .tip-panel')).toContain(d);
+    const html = renderToStaticMarkup(createElement(VenueStateRow, { family: 'raydium', name: 'Raydium', state: venueState([pool({ warming: [], onchain: [] }), pool({ address: 'P2', warming: [], onchain: [] })], '5m', Date.now())!, count: 2 }));
+    expect(html).toContain('<span class="st-full">5M short-window data not currently monitored · outside the live observation set</span>');
+    expect(html).toContain('>Not monitored</button>');
+    expect(html).toContain("This pool is outside Solume&#x27;s current live observation set");
+    expect(html).toContain(' · 2 pools');
+    const down = renderToStaticMarkup(createElement(VenueStateRow, { family: 'orca', name: 'Orca', state: venueState([pool({ warming: [], onchain: [], windowsDown: true })], '5m', Date.now())!, count: 1 }));
+    expect(down).toContain('>Data unavailable</button>');
+    expect(down).toContain('on-chain swap stream is not connected');
+  });
+
+  it('phones ≤ 600 px: each pool block puts label and figure on one line (three per line); tap targets stay 28 px', () => {
+    const css = env.TEST_STYLES;
+    const at = css.indexOf('Phones: each pool block');
+    const block = css.slice(css.indexOf('@media (max-width: 600px) {', at), css.indexOf('\n}\n', at));
+    for (const d of ['display: flex', 'align-items: baseline', 'white-space: nowrap']) expect(ruleIn(block, '.pool-row > [data-label]')).toContain(d);
+    expect(css).toMatch(/\.svc-link \{\n {4}width: 28px;\n {4}height: 28px;/);
   });
 });

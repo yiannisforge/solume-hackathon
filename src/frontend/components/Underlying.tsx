@@ -112,7 +112,7 @@ export function UnderlyingBlock({ u, tokenLive }: { u: UnderlyingView; tokenLive
           <Tip className="risk-tip" text={risk.basis === 'close' ? RISK_TOOLTIP.close : RISK_TOOLTIP.live} ariaLabel={risk.label} label={<span className={`risk risk-${risk.level} tone-${risk.tone}`}>{risk.label}</span>} />
         ) : null}
       </div>
-      <div>
+      <div className="under-market">
         <dt>{u.session === 'overnight' ? 'US overnight' : (u.marketLabel ?? 'Market')}</dt>
         <dd className="under-session">{sessionText}</dd>
       </div>

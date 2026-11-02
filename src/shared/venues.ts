@@ -81,6 +81,8 @@ export interface VenueCandidate {
   /** Live selected-timeframe volume (null = unavailable). */
   volume: number | null;
   liquidityUsd: number | null;
+  /** The pool's venue LP Score for the timeframe (null / absent = not scored). */
+  lpScore?: number | null;
 }
 
 export interface VenueSelection<P> {
@@ -97,14 +99,18 @@ export interface VenueSelection<P> {
 const byVolume = <P extends VenueCandidate>(a: P, b: P) =>
   (b.volume ?? -1) - (a.volume ?? -1) || (b.liquidityUsd ?? -1) - (a.liquidityUsd ?? -1) || a.address.localeCompare(b.address);
 
+const byScore = <P extends VenueCandidate>(a: P, b: P) => (b.lpScore ?? -1) - (a.lpScore ?? -1) || byVolume(a, b);
+
 const FAMILY_ORDER: Record<string, number> = { meteora: 0, raydium: 1, orca: 2 };
 
 /**
- * Per tracked venue: the top USDC and top SOL pool by selected-timeframe volume (the
- * "TOP RAYDIUM USDC" rows), the rest as others. Venues are ordered by their live
- * volume (desc), then Meteora, Raydium, Orca. A pool is never listed twice.
+ * Per tracked venue: the top USDC and top SOL pool — the pool its LP Score cell names (`cellPool`: the DEX's best of
+ * that quote in the served ranking) when it is among the pools, else the highest venue LP Score, else the highest
+ * selected-timeframe volume — and the rest as others (by volume). So the best-scoring pool of each venue and quote is
+ * always a top row, never hidden under the others. Venues are ordered by their live volume (desc), then Meteora,
+ * Raydium, Orca. A pool is never listed twice.
  */
-export function selectVenuePools<P extends VenueCandidate>(pools: readonly P[]): VenueSelection<P>[] {
+export function selectVenuePools<P extends VenueCandidate>(pools: readonly P[], cellPool?: (family: string, quote: 'USDC' | 'SOL') => string | undefined): VenueSelection<P>[] {
   const byFamily = new Map<string, P[]>();
   for (const p of pools) {
     if (!isTrackedFamily(p.family)) continue;
@@ -113,8 +119,13 @@ export function selectVenuePools<P extends VenueCandidate>(pools: readonly P[]):
   const out: VenueSelection<P>[] = [];
   for (const [family, list] of byFamily) {
     const sorted = [...list].sort(byVolume);
-    const usdc = sorted.find((p) => p.quoteKind === 'USDC') ?? null;
-    const sol = sorted.find((p) => p.quoteKind === 'SOL') ?? null;
+    const top = (quote: 'USDC' | 'SOL'): P | null => {
+      const want = cellPool?.(family, quote);
+      const named = want ? sorted.find((p) => p.address === want && p.quoteKind === quote) : undefined;
+      return named ?? [...sorted].sort(byScore).find((p) => p.quoteKind === quote) ?? null;
+    };
+    const usdc = top('USDC');
+    const sol = top('SOL');
     const live = sorted.filter((p) => p.volume !== null);
     out.push({ family, name: dexFamilyName(family), usdc, sol, others: sorted.filter((p) => p !== usdc && p !== sol), volume: live.length > 0 ? live.reduce((s, p) => s + (p.volume ?? 0), 0) : null });
   }

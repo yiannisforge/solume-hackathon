@@ -16,11 +16,11 @@
  *   24H  6 h    — a quarter of the window: the native 24 h figures move slowly; beyond that the ranking is history.
  * Past it the ranking is expired: no score (LP SCORE —) and an honest "last ranked …" reason.
  *
- * Scopes: one ranking per DEX family (venue-relative) and, per quote, one per multi-DEX selection (LP_COMBOS: the
- * three pairs and all three, `comboScope`): the same lifetimes, publication rule and storage.
+ * Scope: one ranking per DEX family (venue-relative). There is no cross-DEX ranking: a multi-DEX selection's BEST is
+ * the highest of these venue scores (bestAmongVenues).
  */
 import type { Timeframe } from '../../shared/domain';
-import { LP_VENUES, bestByAssetQuote, combinedFamily, type BestPool, type LpFeeSource, type LpInput, type LpScore, type LpVenue } from '../../shared/lp-score';
+import { LP_VENUES, bestByAssetQuote, type BestPool, type LpFeeSource, type LpInput, type LpScore } from '../../shared/lp-score';
 export type { LpRankingState, LpRankingStatus } from '../../shared/lp-score';
 import type { QuoteKind } from '../../shared/eligibility';
 
@@ -38,29 +38,6 @@ export const LP_RETAIN_MS: Record<Timeframe, number> = {
  */
 export const LP_PENDING_MAX = 0.1;
 
-/** Ranking scope of the all-three-DEX (Overall) SOL / USDC universes. */
-export const OVERALL_SCOPES: Readonly<Record<QuoteKind, string>> = { SOL: 'overall-sol', USDC: 'overall-usdc' };
-
-/** The multi-DEX selections ranked in the background (a single DEX is its venue ranking): the three pairs and all three. */
-export const LP_COMBOS: readonly (readonly LpVenue[])[] = [
-  ['meteora', 'raydium'],
-  ['meteora', 'orca'],
-  ['raydium', 'orca'],
-  [...LP_VENUES],
-];
-
-/** Storage / ranking scope of a selection's quote universe: 'overall-usdc' for all three, else 'meteora+orca-usdc'. */
-export function comboScope(families: readonly string[], quote: QuoteKind): string {
-  const family = combinedFamily(families);
-  return family === combinedFamily(LP_VENUES) ? OVERALL_SCOPES[quote] : `${family}-${quote.toLowerCase()}`;
-}
-
-/** LpScore.family of a stored scope: a combined scope's universe ('overall', 'meteora+orca'), else the DEX family itself. */
-function scoreFamilyOf(scope: string): string {
-  if (scope === OVERALL_SCOPES.SOL || scope === OVERALL_SCOPES.USDC) return combinedFamily(LP_VENUES);
-  const m = /^([a-z]+(?:\+[a-z]+)+)-(?:sol|usdc)$/.exec(scope);
-  return m ? m[1]! : scope;
-}
 
 export interface RankedPool {
   address: string;
@@ -72,7 +49,7 @@ export interface RankedPool {
 
 export interface LpRanking {
   tf: Timeframe;
-  /** Scope: a DEX family (meteora | raydium | orca) or a multi-DEX selection's quote universe (comboScope). */
+  /** Scope: a DEX family (meteora | raydium | orca). */
   family: string;
   at: number;
   /** Percentile population (scoreable pools that traded); below the minimum no pool is scored. */
@@ -83,7 +60,7 @@ export interface LpRanking {
 /** A ranking with its lookups (built once per publish / restore, not per request). */
 export interface PublishedRanking extends LpRanking {
   scores: Map<string, LpScore>;
-  /** Best pool per asset and quote within this scope (a family's own pools, or a selection's quote universe across DEXes). */
+  /** Best pool per asset and quote within this DEX family's own pools. */
   best: Map<string, Partial<Record<QuoteKind, BestPool>>>;
 }
 
@@ -143,6 +120,15 @@ export function encodeRanking(r: LpRanking): Record<string, unknown> {
   return out;
 }
 
+/**
+ * Stored keys that are not a DEX family's ranking: the cross-DEX checkpoints an earlier version kept ('overall-usdc',
+ * 'meteora+orca-sol', …). Deleted after a restart, never restored.
+ */
+export function staleRankingKeys(keys: Iterable<string>): string[] {
+  const venues: readonly string[] = LP_VENUES;
+  return [...keys].filter((k) => k.startsWith(RANKING_PREFIX) && !venues.includes(k.slice(RANKING_PREFIX.length).split(':')[1] ?? ''));
+}
+
 /** Rankings from a storage listing under RANKING_PREFIX; malformed or incomplete entries are skipped. */
 export function decodeRankings(stored: ReadonlyMap<string, unknown>): LpRanking[] {
   const out: LpRanking[] = [];
@@ -181,7 +167,7 @@ export function decodeRankings(stored: ReadonlyMap<string, unknown>): LpRanking[
             liquidityUsd: row[11],
             percentiles: { feeYield: row[12], turnover: row[13], fees: row[14], volume: row[15] },
             universe: h.universe ?? 0,
-            family: scoreFamilyOf(h.family),
+            family: h.family,
             thin: row[16] === 1,
             window: row[17] ?? null,
           },

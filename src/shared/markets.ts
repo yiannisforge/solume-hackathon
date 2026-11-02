@@ -21,6 +21,8 @@ export interface SplitPoolInput {
   onchain?: boolean;
   /** Observed in full, but not currently verified against the chain (audit overdue / repair pending). */
   unverified?: boolean;
+  /** In the observation set, but its on-chain stream is down (no window can be measured now). */
+  down?: boolean;
 }
 
 /** Families whose short windows come from the on-chain layer. */
@@ -96,13 +98,15 @@ export function computeVolumeSplit(pools: readonly SplitPoolInput[], tf: Timefra
       const names = (ps: readonly SplitPoolInput[]) => [...new Set(ps.map((p) => dexFamilyName(p.family)))].sort().join(', ');
       const label = TIMEFRAME_LABEL_SHORT[tf];
       // Untracked pools alone below the bar → coverage; otherwise say what is pending.
-      const untrackedVol = uncovered.filter((p) => !p.warming && !p.unverified).reduce((s2, p) => s2 + (p.volume24h ?? 0), 0);
+      const untrackedVol = uncovered.filter((p) => !p.warming && !p.unverified && !p.down).reduce((s2, p) => s2 + (p.volume24h ?? 0), 0);
       const reason =
         untrackedVol > (1 - ONCHAIN_MIN_COVERAGE) * known && untrackedVol > IMMATERIAL_SHARE_24H * total24h
           ? `Raydium/Orca ${label} coverage ${Math.floor((1 - untrackedVol / known) * 100)}% (needs ${ONCHAIN_MIN_COVERAGE * 100}%)`
-          : uncovered.some((p) => p.warming)
-            ? `${names(uncovered.filter((p) => p.warming))} ${label} volume warming up`
-            : `${names(uncovered.filter((p) => p.unverified))} ${label} volume being verified`;
+          : uncovered.some((p) => p.down)
+            ? `${names(uncovered.filter((p) => p.down))} ${label} on-chain data unavailable`
+            : uncovered.some((p) => p.warming)
+              ? `${names(uncovered.filter((p) => p.warming))} ${label} volume warming up`
+              : `${names(uncovered.filter((p) => p.unverified))} ${label} volume being verified`;
       return { ...base, status: 'unavailable', reason };
     }
   }
@@ -110,6 +114,7 @@ export function computeVolumeSplit(pools: readonly SplitPoolInput[], tf: Timefra
   const counted: { family: string; volume: number }[] = [];
   const notReported = new Set<string>();
   const warming = new Set<string>();
+  const down = new Set<string>();
   for (const p of measured) {
     if (p.volume !== null) counted.push({ family: p.family, volume: p.volume });
     else if (strict && ONCHAIN_FAMILIES.has(p.family))
@@ -117,7 +122,12 @@ export function computeVolumeSplit(pools: readonly SplitPoolInput[], tf: Timefra
     else if (p.volume24h === 0) counted.push({ family: p.family, volume: 0 });
     else if (p.volume24h !== null && total24h > 0 && p.volume24h <= IMMATERIAL_SHARE_24H * total24h) continue;
     else if (p.warming) warming.add(dexFamilyName(p.family));
+    else if (p.down) down.add(dexFamilyName(p.family));
     else notReported.add(dexFamilyName(p.family));
+  }
+  if (down.size > 0) {
+    // Observed pools whose on-chain stream is down: unavailable now (not "outside the observation set").
+    return { ...base, status: 'unavailable', reason: `${[...down].sort().join(', ')} ${TIMEFRAME_LABEL_SHORT[tf]} on-chain data unavailable` };
   }
   if (warming.size > 0 && notReported.size === 0) {
     // Short window measured on-chain, but not yet observed for its whole length: never extrapolated.

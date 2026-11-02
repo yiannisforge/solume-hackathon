@@ -82,7 +82,7 @@ export function venueScores(a: Pick<AssetListItem, 'lpVenues' | 'bestLpSol' | 'b
  * them also discovers pools newer than the last scheduled discovery, so the loaded count is reported back.
  */
 function OtherPools({ a, timeframe, lpReady, onCount, dexes, quotes, minFees }: { a: AssetListItem; timeframe: Timeframe; lpReady: boolean; onCount: (n: number | null) => void; dexes: readonly TrackedFamily[]; quotes: readonly QuoteKind[]; minFees: number }) {
-  const res = useApi<AssetPoolsResponse>(`/api/assets/${a.mint}/pools`, { timeframe, dex: dexParam(dexes) ?? '' }, POLL_MS);
+  const res = useApi<AssetPoolsResponse>(`/api/assets/${a.mint}/pools`, { timeframe, dex: dexParam(dexes) ?? '', ...(minFees > 0 ? { minFees: String(minFees) } : {}) }, POLL_MS);
   const [sort, setSort] = useState<PoolSort>('volume');
   const data = res.data && res.data.timeframe === timeframe ? res.data : null;
   const byAddress = new Map((data?.pools ?? []).map((p) => [p.address, p]));
@@ -118,7 +118,7 @@ function OtherPools({ a, timeframe, lpReady, onCount, dexes, quotes, minFees }: 
         ))}
       </div>
       {others.map((p) => (
-        <PoolRow key={p.address} pool={p} timeframe={timeframe} now={now} lpReady={lpReady && data.lpReady} transferFee={a.transferFee} overall={TRACKED_FAMILIES.filter((f) => dexes.includes(f)).length > 1} />
+        <PoolRow key={p.address} pool={p} timeframe={timeframe} now={now} lpReady={lpReady && data.lpReady} transferFee={a.transferFee} />
       ))}
     </div>
   );
@@ -204,11 +204,12 @@ export const AssetCard = memo(function AssetCard({ a, timeframe, lpReady, others
   const live = isLiveAt(a.headlineAt, now);
   const change = live ? changeClass(a.priceChange) : 'flat';
   const scores = venueScores(a, dexes, lpReady);
-  // The combined row ranks exactly the selected DEXes (two or three; the server ranked that selection). One DEX: its venue row says it all.
+  // BEST: with two or three DEXes selected, each quote's highest venue score among them (a real pool, shown in the top
+  // rows). One DEX: its venue row says it all. Only for exactly this selection (never an earlier selection's response).
   const selected = TRACKED_FAMILIES.filter((f) => dexes.includes(f));
-  const combined = selected.length > 1;
-  // Only a ranking of exactly this selection (a response for an earlier selection is never shown under the new one).
-  const sameScope = a.lpSelected?.scope?.length === selected.length && selected.every((f) => a.lpSelected!.scope.includes(f));
+  const sameScope = selected.length > 1 && a.lpBest?.scope?.length === selected.length && selected.every((f) => a.lpBest!.scope.includes(f));
+  const best = sameScope ? a.lpBest! : null;
+  const bestPools = new Set(best ? QUOTE_KINDS.filter((q) => quotes.includes(q)).flatMap((q) => (q === 'SOL' ? best.sol : best.usdc).best?.address ?? []) : []);
   // One state per venue whose rows have nothing for the timeframe (warming, verifying, not monitored): shown in the
   // matrix in place of its scores and in the pools block in place of its rows.
   const states: Record<string, VenueState | undefined> = {};
@@ -248,6 +249,8 @@ export const AssetCard = memo(function AssetCard({ a, timeframe, lpReady, others
             </div>
           </div>
         </div>
+        {/* Fixed column tracks (identical on every card): price, change, token volume, then the underlying reference. */}
+        <div className="card-figs">
         <dl className="card-market">
           <div>
             <dt>Price</dt>
@@ -267,11 +270,12 @@ export const AssetCard = memo(function AssetCard({ a, timeframe, lpReady, others
           </div>
         </dl>
         <UnderlyingBlock u={a.underlying} tokenLive={live} />
+        </div>
         <div className="card-spark">
           <TrendBox points={a.sparkline} timeframeLabel={tf} {...(live ? { trend: change } : {})} />
         </div>
         <div className="card-lp">
-          <LpMatrix venues={scores} overall={combined && sameScope ? (a.lpSelected ?? null) : null} quotes={quotes} timeframe={timeframe} transferFee={a.transferFee} states={states} now={now} />
+          <LpMatrix venues={scores} best={best} quotes={quotes} timeframe={timeframe} transferFee={a.transferFee} states={states} now={now} minFees={minFees} />
         </div>
         <div className="card-meta">
           <dl className="card-details">
@@ -327,7 +331,7 @@ export const AssetCard = memo(function AssetCard({ a, timeframe, lpReady, others
                 const pools = [v.usdc, v.sol].filter((p): p is PoolView => p !== null);
                 if (pools.length === 0) return null;
                 if (st) return <VenueStateRow key={v.family} family={v.family} name={v.name} state={st} count={pools.length} />;
-                return pools.map((p) => <PoolRow key={p.address} pool={p} timeframe={timeframe} now={now} lpReady={lpReady} transferFee={a.transferFee} primary overall={combined && sameScope} />);
+                return pools.map((p) => <PoolRow key={p.address} pool={p} timeframe={timeframe} now={now} lpReady={lpReady} transferFee={a.transferFee} primary best={bestPools.has(p.address)} />);
               })}
             </>
           ) : (

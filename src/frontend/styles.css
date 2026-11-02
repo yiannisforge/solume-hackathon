@@ -1158,9 +1158,11 @@ main {
 }
 .trend-box {
   display: grid;
-  gap: 2px;
-  width: 150px;
-  padding: 5px 8px 4px;
+  grid-template-rows: auto minmax(0, 1fr);
+  gap: 4px;
+  width: 100%;
+  height: 100%;
+  padding: 6px 10px 6px;
   background: var(--bg);
   border: 1px solid var(--line);
   border-radius: var(--r-sm);
@@ -1173,12 +1175,15 @@ main {
   color: var(--faint);
   margin-left: 2px;
 }
+/* The chart stretches to its box (preserveAspectRatio="none"); `contain: size` stops the SVG's 120×26 ratio from sizing the row. */
 .trend-box .spark,
 .trend-box .spark-empty {
   display: block;
   width: 100%;
-  height: 28px;
-  line-height: 28px;
+  height: 100%;
+  min-height: 44px;
+  line-height: 44px;
+  contain: size;
 }
 .trend-up {
   border-color: rgba(74, 212, 124, 0.22);
@@ -1307,7 +1312,7 @@ main {
   /* No transitions on anything inside: a card's first style is computed when it nears the viewport (content-visibility),
      and Chrome would then animate from the user-agent defaults (a light button face, black text) to the design. */
   content-visibility: auto;
-  contain-intrinsic-size: auto 230px;
+  contain-intrinsic-size: auto 340px;
 }
 .card:hover {
   border-color: var(--line-2);
@@ -1326,16 +1331,38 @@ main {
   width: 62%;
 }
 
-/* Head: identity · market strip · underlying reference · trend · the two LP score tiles (spanning both rows) · details. */
+/*
+ * Head, two rows beside the LP Score matrix (fixed on the right, spanning both):
+ *   1. identity · price · change · token volume | underlying · token/underlying · market
+ *   2. details (issuer, type, mint, verified, transfer fee, links) · the compact price trend
+ * Every track is a fixed size or a share of the same card width, never sized by a card's own values, so labels and
+ * values start at the same x and y on every card. Row 2 is the only flexible row: a taller matrix lets the trend panel
+ * grow (up to --card-trend-h) beside the details instead of leaving a blank band between the figures and the details,
+ * and a short matrix leaves the head as tall as its own content.
+ */
 .card-head {
+  --card-lp-w: 344px;
+  --card-id-w: 200px;
+  --card-trend-w: clamp(220px, 17vw, 270px);
+  --card-trend-h: 100px;
   display: grid;
-  grid-template-columns: minmax(180px, 1fr) max-content minmax(170px, max-content) 150px auto;
+  grid-template-columns: var(--card-id-w) minmax(0, 1fr) var(--card-trend-w) var(--card-lp-w);
+  grid-template-rows: auto minmax(0, 1fr);
   grid-template-areas:
-    'id market under spark lp'
-    'meta meta meta meta lp';
-  gap: var(--sp-4) var(--sp-7);
+    'id figs figs lp'
+    'meta meta spark lp';
+  gap: var(--sp-5) var(--sp-8);
   align-items: start;
   padding: var(--sp-5) var(--sp-6) var(--sp-4);
+}
+/* Market figures and the underlying block side by side when both fit, else stacked: decided by the card width alone. */
+.card-figs {
+  grid-area: figs;
+  display: flex;
+  flex-wrap: wrap;
+  align-items: flex-start;
+  gap: var(--sp-5) var(--sp-7);
+  min-width: 0;
 }
 .card-id {
   grid-area: id;
@@ -1368,18 +1395,28 @@ main {
   margin-top: 1px;
 }
 .card-market {
-  grid-area: market;
+  flex: 3 1 300px;
   display: grid;
-  grid-auto-flow: column;
-  gap: 0 var(--sp-7);
+  grid-template-columns: 1fr 1fr 1.3fr;
+  gap: 0 var(--sp-6);
+  min-width: 0;
   margin: 0;
-  align-self: center;
+}
+.card-market > div {
+  min-width: 0;
+}
+.card-market dt {
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
 }
 .card-market dd {
   margin: 2px 0 0;
   font-size: var(--fs-lg);
   color: var(--text);
   white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
 }
 .card-market dd.up {
   color: var(--up);
@@ -1390,9 +1427,15 @@ main {
 .card-market dd.flat {
   color: var(--warn);
 }
+/* A compact panel (about 220–270 × 88–100 px): larger than the original 150 px strip, never stretched across the card. */
 .card-spark {
   grid-area: spark;
-  align-self: center;
+  align-self: stretch;
+  justify-self: start;
+  display: flex;
+  width: var(--card-trend-w);
+  min-height: 88px;
+  max-height: var(--card-trend-h);
 }
 .card-lp {
   grid-area: lp;
@@ -1528,19 +1571,22 @@ main {
 }
 
 /* Details: one wrapping line of LABEL value pairs under the identity, plus the evidence disclosure. */
+/* Details: three fixed-share columns of two (issuer · type | mint · verified | transfer fee · links), the same on every card. */
 .card-meta {
   grid-area: meta;
-  display: flex;
-  flex-wrap: wrap;
-  align-items: center;
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) auto;
+  align-items: start;
+  align-self: start;
   gap: var(--sp-2) var(--sp-6);
   padding-top: var(--sp-3);
   border-top: 1px solid var(--line);
 }
 .card-details {
-  display: flex;
-  flex-wrap: wrap;
-  align-items: center;
+  display: grid;
+  grid-template-columns: 1.3fr 1fr 1.2fr;
+  grid-template-rows: auto auto;
+  grid-auto-flow: column;
   gap: var(--sp-2) var(--sp-6);
   margin: 0;
   font-size: var(--fs-sm);
@@ -1549,7 +1595,16 @@ main {
   display: flex;
   align-items: center;
   gap: 6px;
+  min-width: 0;
   min-height: 22px;
+}
+.card-details dt {
+  flex: none;
+}
+.card-details > div > dd {
+  min-width: 0;
+  overflow: hidden;
+  white-space: nowrap;
 }
 .card-details dd {
   display: inline-flex;
@@ -1572,7 +1627,8 @@ main {
   color: var(--blue-text);
 }
 .ver-toggle {
-  margin-left: auto;
+  margin-left: 0;
+  white-space: nowrap;
 }
 .row-toggle {
   display: inline-flex;
@@ -2185,13 +2241,12 @@ main {
 /* ---------- Motion preferences ---------- */
 /* Underlying market intelligence: reference price, token / underlying divergence, session, source. */
 .card-under {
-  grid-area: under;
-  display: flex;
-  flex-wrap: wrap;
+  flex: 4 1 410px;
+  display: grid;
+  grid-template-columns: 0.85fr 1.15fr 1.1fr;
   gap: 0 var(--sp-6);
   margin: 0;
   min-width: 0;
-  align-self: center;
   cursor: help;
 }
 .card-under > div {
@@ -2214,6 +2269,10 @@ main {
   display: flex;
   align-items: center;
   gap: 4px;
+}
+/* The risk badge's line is reserved on every card, so the head's first row (and the details row under it) has one height. */
+.card-under .under-div {
+  min-height: 59px;
 }
 .card-under .under-div dd {
   cursor: help;
@@ -2334,7 +2393,7 @@ main {
   line-height: 20px;
 }
 .card-under .under-src {
-  flex-basis: 100%;
+  grid-column: 1 / -1;
   margin-top: 1px;
   font-size: var(--fs-xs);
   color: var(--muted);
@@ -2775,12 +2834,11 @@ main {
   grid-area: lp;
   display: block;
   align-self: start;
+  width: var(--card-lp-w);
 }
 .lp-matrix {
   display: grid;
   gap: 2px 10px;
-  min-width: 300px;
-  max-width: 400px;
   padding: 8px 12px 9px;
   background: var(--raised);
   border: 1px solid var(--line-2);
@@ -2873,13 +2931,13 @@ main {
 .lpm-row.dex-orca .lpm-venue::before {
   background: #ffd36e;
 }
-/* Overall (cross-DEX): the same row, an accent ring for a dot and the label in the stronger text tone. */
-.lpm-row.is-overall .lpm-venue {
+/* BEST (two or three DEXes): the same row, a signal ring for a dot and the label in the stronger text tone. */
+.lpm-row.is-best .lpm-venue {
   color: var(--text-2);
 }
-.lpm-row.is-overall .lpm-venue::before {
+.lpm-row.is-best .lpm-venue::before {
   background: transparent;
-  box-shadow: inset 0 0 0 1.5px var(--accent);
+  box-shadow: inset 0 0 0 1.5px var(--signal-text);
 }
 .lpm-src {
   font-family: var(--sans);
@@ -2984,6 +3042,10 @@ main {
   font-size: var(--fs-xs);
   color: var(--muted);
 }
+/* State lines: the full wording; phones swap in the short form (see the phone rules). */
+.tip.st-short {
+  display: none;
+}
 .pool-state.state-warming .pool-state-text,
 .pool-state.state-verifying .pool-state-text {
   color: var(--warn);
@@ -3010,21 +3072,6 @@ main {
   .tagline {
     display: none;
   }
-  /* Head: identity beside the score tiles; market strip, underlying and trend on the second row. */
-  .card-head {
-    grid-template-columns: max-content minmax(0, 1fr) 150px auto;
-    grid-template-areas:
-      'id id id lp'
-      'market under spark lp'
-      'meta meta meta meta';
-  }
-  .card-market {
-    gap: 0 var(--sp-6);
-  }
-  .card-market,
-  .card-under {
-    align-self: start;
-  }
   .pool-row {
     grid-template-columns: minmax(200px, 1.6fr) 76px 64px 76px 100px 60px 60px 112px;
   }
@@ -3041,28 +3088,45 @@ main {
     padding: 3px 0;
   }
 }
-/* Narrow desktops and tablets: the underlying section takes its own row under the market strip and trend. */
-@media (max-width: 1100px) {
-  /* The score matrix beside the identity; market figures and the trend on the next row, underlying and meta below. */
-  .card-lp {
-    display: block;
-  }
+/* Narrow desktops and tablets: the figures across the card under the identity (same place on every card, side by side
+   while both fit), then the trend beside the matrix, filling its height. */
+/* Narrow desktops: identity, figures and details on the left; the matrix with the trend panel under it on the right.
+   Only the third row is flexible, so a taller matrix never opens a gap between the figures and the details. */
+@media (max-width: 1240px) {
   .card-head {
-    grid-template-columns: minmax(0, 1fr) auto;
+    grid-template-columns: minmax(0, 1fr) var(--card-lp-w);
+    grid-template-rows: auto auto minmax(0, 1fr) auto;
     grid-template-areas:
       'id lp'
-      'market lp'
-      'under spark'
-      'meta meta';
+      'figs lp'
+      'meta lp'
+      'meta spark';
+  }
+  .card-spark {
+    width: auto;
+    justify-self: stretch;
+  }
+}
+/* Small tablets: the figures across the card, then the trend and the details (wrapping) beside the matrix. */
+@media (max-width: 960px) {
+  .card-head {
+    grid-template-rows: auto auto auto minmax(0, 1fr);
+    grid-template-areas:
+      'id id'
+      'figs figs'
+      'spark lp'
+      'meta lp';
   }
   .card-spark {
     align-self: start;
+    height: 88px;
   }
-  .card-market {
-    align-self: center;
+  .card-meta {
+    grid-template-columns: minmax(0, 1fr);
   }
-  .card-under {
-    padding-top: var(--sp-2);
+  .card-details {
+    display: flex;
+    flex-wrap: wrap;
   }
 }
 /* Tablet and below: each pool becomes a compact labelled block (no squeezed table, no horizontal scroll). */
@@ -3513,11 +3577,11 @@ main {
   }
   .card-head {
     grid-template-columns: minmax(0, 1fr);
+    grid-template-rows: none;
     grid-template-areas:
       'id'
       'lp'
-      'market'
-      'under'
+      'figs'
       'spark'
       'meta';
     gap: var(--sp-4);
@@ -3556,12 +3620,20 @@ main {
   .card-spark {
     display: block;
   }
+  .card-spark {
+    width: 100%;
+    height: 88px;
+  }
   .trend-box {
     width: 100%;
   }
   .card-meta,
   .card-details {
     gap: var(--sp-2) var(--sp-5);
+  }
+  .card-meta {
+    display: flex;
+    flex-wrap: wrap;
   }
   .card-details > div {
     min-height: 26px;
@@ -3593,6 +3665,137 @@ main {
   }
   .support-amount input {
     font-size: 16px;
+  }
+}
+/*
+ * Phones: denser cards — the same information in less height. Tighter LP Score rows, metric groups, a 70 px trend,
+ * wrapping inline details, and short state labels ("not monitored", "data unavailable") whose full reason opens on
+ * tap. Tap targets stay ≥ 28 px; text sizes are unchanged.
+ */
+@media (max-width: 760px) {
+  .card-head {
+    gap: var(--sp-4);
+    padding: 10px var(--sp-5) var(--sp-3);
+  }
+  .lp-matrix {
+    padding: 5px 10px 6px;
+    row-gap: 0;
+  }
+  .lpm-head {
+    padding-bottom: 3px;
+    margin-bottom: 0;
+  }
+  .lpm-row {
+    min-height: 0;
+    padding: 2px 0;
+  }
+  .lpm-venue {
+    padding-top: 2px;
+  }
+  .lpm-score {
+    font-size: 15px;
+    line-height: 1.05;
+  }
+  .lpm-sub {
+    line-height: 1.25;
+  }
+  .lpm-state {
+    line-height: 1.25;
+  }
+  .card-figs {
+    gap: var(--sp-4) 10px;
+  }
+  .card-market {
+    gap: var(--sp-2) 10px;
+  }
+  .card-market dd,
+  .card-under dd {
+    margin-top: 0;
+  }
+  .card-under {
+    row-gap: var(--sp-2);
+  }
+  /* The risk badge's line is reserved only where cards sit side by side (desktop alignment). */
+  .card-under .under-div {
+    min-height: 0;
+  }
+  /* Market on one line ("US  CLOSED"), its source under it. */
+  .card-under .under-market {
+    grid-column: 1 / -1;
+    display: flex;
+    align-items: baseline;
+    gap: var(--sp-3);
+  }
+  .card-under .under-market dd {
+    line-height: 16px;
+  }
+  .card-under .under-src {
+    margin-top: 0;
+  }
+  .card-spark {
+    min-height: 0;
+    max-height: none;
+    height: 70px;
+  }
+  .card-meta {
+    gap: var(--sp-1) var(--sp-5);
+  }
+  .card-details {
+    gap: var(--sp-1) var(--sp-5);
+  }
+  .card-details > div {
+    min-height: 22px;
+    gap: 5px;
+  }
+  .card-pools {
+    padding: var(--sp-3) var(--sp-4);
+  }
+  .pool-row.pool-state {
+    min-height: 24px;
+    padding: 2px 0;
+    margin: 0;
+  }
+  /* Short state labels: the full sentence is one tap away; the panel spans the row (never off-screen). */
+  .st-full {
+    display: none;
+  }
+  .tip.st-short {
+    display: inline-flex;
+    position: static;
+  }
+  .st-short .tip-btn {
+    min-height: 24px;
+    text-decoration: underline dotted var(--line-3);
+    text-underline-offset: 3px;
+  }
+  .lpm-row,
+  .pool-row.pool-state {
+    position: relative;
+  }
+  .st-short .tip-panel {
+    left: 0;
+    right: 0;
+    top: 100%;
+    width: auto;
+    max-width: none;
+  }
+}
+/* Phones: each pool block's figures as one line per three ("VOL $912k  FEES $1,240  TVL $61.0k"). */
+@media (max-width: 600px) {
+  .pool-row {
+    gap: 5px 10px;
+    padding: 6px 8px;
+    margin-bottom: 5px;
+  }
+  .pool-row > [data-label] {
+    display: flex;
+    align-items: baseline;
+    gap: 5px;
+    min-width: 0;
+    white-space: nowrap;
+  }
+  .pool-row > [data-label]::before {
+    flex: none;
   }
 }
 @media (max-width: 480px) {

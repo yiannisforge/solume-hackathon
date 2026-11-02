@@ -39,8 +39,8 @@ export function scopeText(dexes: readonly TrackedFamily[]): string {
 /**
  * The sorts for the current selection: the asset sorts, then ONE pool-metrics group for the selected timeframe — the
  * four pool metrics for each selected quote. The selected DEX buttons are the universe (no per-DEX groups): LP Score
- * ranks the selected DEXes' pools together (a single DEX is its venue ranking), LP fees / Pool volume / Vol/TVL are the
- * highest single pool among them.
+ * is the BEST pool's own venue score (the highest among the selected DEXes; a single DEX is its venue score), LP fees /
+ * Pool volume / Vol/TVL are the highest single pool among them.
  */
 export function sortOptions(timeframe: Timeframe, dexes: readonly TrackedFamily[], quotes: readonly QuoteKind[]): SortOption[] {
   const tf = TIMEFRAME_LABEL_SHORT[timeframe];

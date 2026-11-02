@@ -21,7 +21,7 @@
  */
 import { LIVE_MAX_AGE_MS, TIMEFRAMES, type Timeframe } from '../../shared/domain';
 import { USDC_MINT, WSOL_MINT, dexFamily, eligibleQuote, type QuoteKind } from '../../shared/eligibility';
-import { LP_MIN_UNIVERSE_POOLS, LP_VENUES, MIN_SCORE_LIQUIDITY_USD, activeUniverseSize, canonicalVenues, combinedFamily, isScoreable, maxTurnoverByAsset, scoreCombined, scoreUniverse, type BestPool, type LpInput, type LpScore } from '../../shared/lp-score';
+import { LP_MIN_UNIVERSE_POOLS, LP_VENUES, MIN_SCORE_LIQUIDITY_USD, activeUniverseSize, canonicalVenues, isScoreable, maxTurnoverByAsset, scoreUniverse, type BestPool, type LpInput, type LpScore } from '../../shared/lp-score';
 import type { FeeValue } from '../../shared/pools';
 import type { UnderlyingView } from '../../shared/underlying';
 import type { UnderlyingMapping } from '../underlying/mapping';
@@ -32,7 +32,7 @@ import type { RequestGate } from '../lib/rate-budget';
 import { windowEnd, type OnchainWindowView, type WindowStatus } from '../onchain/collector';
 import { BUCKET_MS } from '../onchain/rolling';
 import { chunk, mapWithConcurrency } from '../lib/util';
-import { LP_COMBOS, LP_PENDING_MAX, LP_RETAIN_MS, comboScope, publishRanking, rankingFrom, type LpRanking, type LpRankingState, type PublishedRanking } from './lp-rankings';
+import { LP_PENDING_MAX, LP_RETAIN_MS, publishRanking, rankingFrom, type LpRanking, type LpRankingState, type PublishedRanking } from './lp-rankings';
 import type { PoolEnrichment } from '../providers/dex/types';
 import type { TokenMarketProvider, TokenMarketStats } from '../providers/market/jupiter-tokens';
 import type { NormalizedPool, WindowBounds } from '../providers/market/types';
@@ -100,11 +100,17 @@ export interface LiveRequest {
   /** Underlying references wanted for these mapped assets (served by the LiveMarket object; ignored by the core). */
   underlying?: UnderlyingMapping[];
   /**
-   * The selected DEX families (the scanner's DEX filter): the universe of the pool metrics in the response — the LP
-   * Score ranking of that selection (two or three DEXes; a single DEX is its venue ranking) and each asset's highest
-   * single-pool LP fees, volume and Vol/TVL among them. Absent = all three.
+   * The selected DEX families (the scanner's DEX filter): the universe of the pool metrics in the response — each
+   * asset's highest single-pool LP fees, volume and Vol/TVL among them. Absent = all three.
    */
   dexes?: string[];
+  /**
+   * Minimum request.tf LP fees (USD) a pool needs to count (the scanner's MIN LP FEES filter; 0 / absent = no floor):
+   * the winners in the response — each DEX's best LP Score pool (bestLpByVenue, bestLp) and the selected-DEX metric
+   * winners — are chosen among the pools that reach it (feesByPool; a pool without a fee figure never does). Scores are
+   * the published ones, never recomputed.
+   */
+  minFees?: number;
 }
 
 export interface LivePool {
@@ -141,6 +147,8 @@ export interface LivePool {
   windowLpAttributed?: boolean;
   /** Timeframes served from the last VERIFIED window while the current one is observed / audited (stale-while-revalidate), with why. */
   windowRetained?: Partial<Record<Timeframe, string>>;
+  /** In the on-chain observation set, but no short window can be served (its stream is down): not "outside the set". */
+  windowDown?: boolean;
 }
 
 export interface LiveToken {
@@ -173,23 +181,6 @@ export interface LiveResponse {
   lpStateByVenue?: Record<string, LpRankingState>;
   /** Per DEX family: scoreable pools that traded in the timeframe (percentile population); below the minimum no score is published. */
   lpUniverseByVenue?: Record<string, number>;
-  /** The DEX families the selected-DEX fields below cover (request.dexes, in LP_VENUES order). */
-  lpSelectedScope?: string[];
-  /**
-   * Selected-DEX LP Score of the requested pools for request.tf (two or three DEXes selected): ranked among every
-   * eligible pool of the same quote on the selected DEXes only. Absent for a single DEX (its venue score applies).
-   */
-  lpSelected?: Record<string, LpScore>;
-  /** Best selected-DEX LP Score per asset and quote: the asset's highest-scoring pool in that selection's quote universe (with its DEX). */
-  bestLpSelected?: Record<string, Partial<Record<QuoteKind, BestPool>>>;
-  /** Per quote: the selection's ranking is served (current, or the previous one while it refreshes). */
-  lpSelectedReady?: Partial<Record<QuoteKind, boolean>>;
-  /** Per quote: the selection's ranking state (ranked / refreshing / warming / expired) and when it was ranked. */
-  lpSelectedState?: Partial<Record<QuoteKind, LpRankingState>>;
-  /** Per quote: scoreable pools of the selected DEXes that traded in the timeframe (the selection's percentile population). */
-  lpSelectedUniverse?: Partial<Record<QuoteKind, number>>;
-  /** Per asset and quote: the venue-relative score (its own DEX's ranking) of the asset's winning selected-DEX pool, when that DEX scored it. */
-  bestLpSelectedVenue?: Record<string, Partial<Record<QuoteKind, number>>>;
   /**
    * Per asset and quote: the single pool with the highest request.tf pool volume, Vol/TVL (≥ $100 TVL) and LP fees
    * (scoreable pools) among the selected DEXes — each a maximum over individual pools, never a sum or average; the
@@ -243,6 +234,8 @@ export interface LiveDeps {
   jupiter: TokenMarketProvider;
   /** On-chain short-window values for a pool (Raydium / Orca), when that layer is authoritative. */
   windows?: (address: string, now: number) => OnchainWindowView | null;
+  /** Is the pool in the on-chain observation set? A tracked pool without a window view has its stream down. */
+  windowTracked?: (address: string) => boolean;
   /** Spacing for Meteora history calls (one per pool while 5M / 6H is on screen), so bursts stay polite. */
   historyGate?: RequestGate;
   /** Tests: tick() waits for the background universe pass. */
@@ -822,38 +815,26 @@ export class LiveMarketCore {
       const sc = universe.scores.get(a);
       if (sc) lp[a] = sc;
     }
-    // The selected DEXes' pool metrics: their LP Score ranking (two or three DEXes; background-ranked) and each asset's
-    // highest single-pool figures among them (the other DEXes' pools never enter).
+    // The selected DEXes' pool metrics: each asset's highest single-pool figures among them (the other DEXes' pools never
+    // enter). LP Score has no cross-DEX ranking: the API takes the highest venue score among the selected DEXes.
     const scope = canonicalVenues(req.dexes ?? LP_VENUES);
     const selected = scope.length > 0 ? scope : [...LP_VENUES];
-    const combo = selected.length > 1 ? universe.combos.get(combinedFamily(selected)) : undefined;
-    const lpSelected: Record<string, LpScore> = {};
-    const bestLpSelectedVenue: Record<string, Partial<Record<QuoteKind, number>>> = {};
-    if (combo) {
-      for (const a of Object.keys(pools)) {
-        const sc = combo.scores.get(a);
-        if (sc) lpSelected[a] = sc;
-      }
-      for (const [mint, byQuote] of Object.entries(combo.best)) {
-        for (const quote of QUOTE_KINDS) {
-          const venue = byQuote[quote] && universe.scores.get(byQuote[quote].address);
-          if (venue) (bestLpSelectedVenue[mint] ??= {})[quote] = venue.score;
-        }
-      }
-    }
-    const selectedMetrics: Record<string, Partial<Record<QuoteKind, PoolMetricWinners>>> = {};
-    for (const [mint, byFamily] of Object.entries(universe.winnersByVenue)) {
-      for (const family of selected) {
-        for (const quote of QUOTE_KINDS) {
-          const w = byFamily[family]?.[quote];
-          if (!w) continue;
-          const m = ((selectedMetrics[mint] ??= {})[quote] ??= {});
-          for (const metric of ['poolVolume', 'volTvl', 'lpFees'] as const) if (w[metric] && (!m[metric] || w[metric].value > m[metric].value)) m[metric] = w[metric];
-        }
-      }
-    }
     // Every scoreable pool's LP fee for the timeframe (independent of whether its DEX's score is published).
     const feesByPool = universe.feesByPool;
+    // Pool-level filter (MIN LP FEES): winners are chosen among the pools that reach it — filter, then the highest
+    // existing figure / venue score; the scores themselves are the published ones.
+    const minFees = req.minFees ?? 0;
+    const eligible = (address: string) => minFees <= 0 || (feesByPool[address] ?? -1) >= minFees;
+    const selectedMetrics: Record<string, Partial<Record<QuoteKind, PoolMetricWinners>>> = {};
+    const inScope = new Set<string>(selected);
+    for (const e of universe.metricEntries) {
+      if (!inScope.has(e.family) || !eligible(e.address)) continue;
+      const m = ((selectedMetrics[e.mint] ??= {})[e.quote] ??= {});
+      const cur = m[e.metric];
+      if (!cur || e.value > cur.value) m[e.metric] = { value: e.value, address: e.address, dexId: e.dexId };
+    }
+    const bestByVenue = minFees > 0 ? this.bestByVenueWhere(req.tf, now, eligible) : universe.bestByVenue;
+    const bestLp = minFees > 0 ? Object.fromEntries(Object.entries(bestByVenue).flatMap(([mint, byFamily]) => (byFamily[LP_UNIVERSE_FAMILY] ? [[mint, byFamily[LP_UNIVERSE_FAMILY]]] : []))) : universe.best;
     return {
       now,
       tokens,
@@ -861,13 +842,11 @@ export class LiveMarketCore {
       discovered,
       lp,
       feesByPool,
-      bestLp: universe.best,
-      bestLpByVenue: universe.bestByVenue,
+      bestLp,
+      bestLpByVenue: bestByVenue,
       lpReadyByVenue: universe.readyByVenue,
       lpStateByVenue: universe.stateByVenue,
       lpUniverseByVenue: universe.universeByVenue,
-      lpSelectedScope: selected,
-      ...(combo ? { lpSelected, bestLpSelected: combo.best, lpSelectedReady: combo.ready, lpSelectedState: combo.state, lpSelectedUniverse: combo.universe, bestLpSelectedVenue } : {}),
       selectedMetrics,
       volTvl: universe.turnover,
       liquidity: universe.liquidity,
@@ -889,7 +868,7 @@ export class LiveMarketCore {
   private withWindows(s: LivePool, now: number): LivePool {
     if (!this.deps.windows || s.missing) return s;
     const w = this.deps.windows(s.address, now);
-    if (!w) return s;
+    if (!w) return this.deps.windowTracked?.(s.address) ? { ...s, windowDown: true } : s;
     const volume = { ...s.volume };
     // Short-window fees come only from the observed swaps (exact LP + protocol + fund fees).
     const fees: Partial<Record<Timeframe, FeeValue>> = Object.fromEntries(Object.entries(s.fees ?? {}).filter(([tf]) => !(tf in w.status)));
@@ -917,7 +896,7 @@ export class LiveMarketCore {
   private lpCache = new Map<Timeframe, LpUniverse>();
   /** Per timeframe and family: was its pool data live at the last ranking? (pool-data readiness has hysteresis). */
   private readonly lpServing = new Map<string, boolean>();
-  /** Per `${tf}:${scope}` (DEX family, or an Overall quote universe): the last complete ranking, served until a complete replacement or its retained lifetime ends. */
+  /** Per `${tf}:${family}`: the last complete ranking, served until a complete replacement or its retained lifetime ends. */
   private readonly published = new Map<string, PublishedRanking>();
   private readonly persistedAt = new Map<string, number>();
 
@@ -925,7 +904,10 @@ export class LiveMarketCore {
   restoreRankings(list: readonly LpRanking[]): number {
     let n = 0;
     for (const r of list) {
-      if (!(r.tf in LP_RETAIN_MS)) continue;
+      // DEX families only (a cross-DEX checkpoint of an earlier version is never served). An empty ranking (no pool
+      // traded; or one an earlier version published while the on-chain stream was down) carries no score: not restored.
+      if (!(r.tf in LP_RETAIN_MS) || !(LP_VENUES as readonly string[]).includes(r.family)) continue;
+      if (r.universe === 0 && r.pools.length === 0) continue;
       const key = `${r.tf}:${r.family}`;
       const cur = this.published.get(key);
       if (cur && cur.at >= r.at) continue;
@@ -1024,12 +1006,7 @@ export class LiveMarketCore {
    * Rank one timeframe now, from in-memory state (background pass, or the research capture right after its refresh;
    * never a request). Per DEX: a ranking is published only from a complete universe (≥ 90 % of the DEX's pools live
    * with the timeframe's window, and ≤ 10 % of its on-chain windows pending) and replaces the previous one whole; an
-   * incomplete universe publishes nothing and leaves the previous ranking in place.
-   *
-   * Selected-DEX universes (the three pairs and all three, LP_COMBOS): the same inputs (no extra fetch), ranked across
-   * the selection's DEXes together per quote. Each is published only when every DEX of the selection is complete in
-   * this attempt: a selection never silently shrinks to the DEXes that happen to be current (its previous ranking is
-   * kept, refreshing, until all of them are).
+   * incomplete universe publishes nothing and leaves the previous ranking in place. There is no cross-DEX ranking.
    */
   rankNow(tf: Timeframe, now = this.deps.now()): void {
     const min = this.deps.lpMinUniverse ?? LP_MIN_UNIVERSE_POOLS;
@@ -1047,25 +1024,7 @@ export class LiveMarketCore {
       const list = inputsByFamily.get(family) ?? [];
       publish(key, rankingFrom(tf, family, now, activeUniverseSize(list), list, scoreUniverse(list, family, min)));
     }
-    for (const families of LP_COMBOS) {
-      // Every DEX of the selection in the universe (a Meteora-only scope never ranks one) and every one complete now.
-      const ok = families.every((family) => complete[family] && this.inUniverse(family));
-      const members = families.flatMap((family) => inputsByFamily.get(family) ?? []);
-      for (const quote of QUOTE_KINDS) {
-        const scope = comboScope(families, quote);
-        const key = `${tf}:${scope}`;
-        this.attempts.set(key, { at: now, complete: ok });
-        if (!ok) continue;
-        const list = members.filter((p) => p.quote === quote);
-        publish(key, rankingFrom(tf, scope, now, activeUniverseSize(list), list, scoreCombined(list, quote, families, min)));
-      }
-    }
     this.lpCache.delete(tf);
-  }
-
-  /** The loaded universe has pools of this DEX family. */
-  private inUniverse(family: string): boolean {
-    return this.universe?.some((a) => a.pools.some((r) => dexFamily(r.dexId) === family)) ?? false;
   }
 
   /**
@@ -1073,6 +1032,25 @@ export class LiveMarketCore {
    * background attempt published it (within two cadences — a stalled loop shows as refreshing), "refreshing" while the
    * previous complete ranking is served, "expired" past its lifetime, "warming" if never ranked.
    */
+  /**
+   * Best pool per asset, DEX family and quote among the pools `keep` admits, from the same served rankings and scores
+   * (the same choice as the ranking's own best — highest score, then volume — over fewer pools; never a re-score).
+   */
+  private bestByVenueWhere(tf: Timeframe, now: number, keep: (address: string) => boolean): Record<string, Record<string, Partial<Record<QuoteKind, BestPool>>>> {
+    const out: Record<string, Record<string, Partial<Record<QuoteKind, BestPool>>>> = {};
+    for (const family of LP_VENUES) {
+      const { ranking } = this.served(tf, family, now);
+      if (!ranking) continue;
+      for (const p of ranking.pools) {
+        if (!p.quote || !keep(p.address)) continue;
+        const slot = ((out[p.assetMint] ??= {})[family] ??= {});
+        const b = slot[p.quote];
+        if (!b || p.score.score > b.score.score || (p.score.score === b.score.score && p.score.volumeUsd > b.score.volumeUsd)) slot[p.quote] = { address: p.address, dexId: p.dexId, score: p.score };
+      }
+    }
+    return out;
+  }
+
   private served(tf: Timeframe, scope: string, now: number): { ranking: PublishedRanking | null; state: LpRankingState } {
     const key = `${tf}:${scope}`;
     const prev = this.published.get(key);
@@ -1140,12 +1118,11 @@ export class LiveMarketCore {
       const r = ((map[mint] ??= {})[family] ??= {});
       if (r[quote] === undefined || value > r[quote]) r[quote] = value;
     };
-    // The same per-pool figures with the winning pool kept, per DEX: a request takes the single highest among its selected DEXes.
-    const winnersByVenue: Record<string, Record<string, Partial<Record<QuoteKind, PoolMetricWinners>>>> = {};
+    // The same per-pool figures, every pool kept: a request takes the single highest among its selected DEXes (and,
+    // with a minimum-fees filter, among the pools that reach it).
+    const metricEntries: MetricEntry[] = [];
     const win = (mint: string, quote: QuoteKind, metric: keyof PoolMetricWinners, value: number, address: string, dexId: string) => {
-      const m = (((winnersByVenue[mint] ??= {})[dexFamily(dexId)] ??= {})[quote] ??= {});
-      const cur = m[metric];
-      if (!cur || value > cur.value) m[metric] = { value, address, dexId };
+      metricEntries.push({ mint, family: dexFamily(dexId), quote, metric, value, address, dexId });
     };
     for (const p of this.pools.values()) {
       if (p.missing || now - p.at > LIVE_MAX_AGE_MS) continue;
@@ -1194,7 +1171,8 @@ export class LiveMarketCore {
     let best: Record<string, Partial<Record<QuoteKind, BestPool>>> = {};
     for (const family of LP_VENUES) {
       const { ranking, state } = this.served(tf, family, now);
-      stateByVenue[family] = state;
+      const shortWindows = this.shortWindows(tf, now, family);
+      stateByVenue[family] = shortWindows ? { ...state, shortWindows } : state;
       readyByVenue[family] = ranking !== null;
       universeByVenue[family] = ranking?.universe ?? 0;
       if (!ranking) continue;
@@ -1202,24 +1180,9 @@ export class LiveMarketCore {
       for (const [mint, b] of ranking.best) (bestByVenue[mint] ??= {})[family] = b;
       if (family === LP_UNIVERSE_FAMILY) best = Object.fromEntries(ranking.best);
     }
-    // Selected-DEX rankings: per multi-DEX selection and quote, the published ranking (same serving rules), kept apart from the venue scores.
-    const combos = new Map<string, ComboServed>();
-    for (const families of LP_COMBOS) {
-      const served: ComboServed = { scores: new Map(), best: {}, ready: {}, state: {}, universe: {} };
-      for (const quote of QUOTE_KINDS) {
-        const { ranking, state } = this.served(tf, comboScope(families, quote), now);
-        served.state[quote] = state;
-        served.ready[quote] = ranking !== null;
-        served.universe[quote] = ranking?.universe ?? 0;
-        if (!ranking) continue;
-        for (const [address, sc] of ranking.scores) served.scores.set(address, sc);
-        for (const [mint, b] of ranking.best) if (b[quote]) (served.best[mint] ??= {})[quote] = b[quote];
-      }
-      combos.set(combinedFamily(families), served);
-    }
     const ready = readyByVenue[LP_UNIVERSE_FAMILY] ?? false;
     const turnover = Object.fromEntries(maxTurnoverByAsset(inputs));
-    const entry: LpUniverse = { at: now, ready, poolDataReady, readyByVenue, stateByVenue, universeByVenue, feesByPool, coverage, scores, best, bestByVenue, combos, winnersByVenue, turnover, liquidity, poolVolume, volTvlByQuote, poolVolumeByVenue, volTvlByVenue, lpFeesByVenue };
+    const entry: LpUniverse = { at: now, ready, poolDataReady, readyByVenue, stateByVenue, universeByVenue, feesByPool, coverage, scores, best, bestByVenue, metricEntries, turnover, liquidity, poolVolume, volTvlByQuote, poolVolumeByVenue, volTvlByVenue, lpFeesByVenue };
     this.lpCache.set(tf, entry);
     return entry;
   }
@@ -1229,21 +1192,47 @@ export class LiveMarketCore {
    * unverified, with no retained verified value): a ranking over them would rank a partial population.
    */
   private pendingShare(tf: Timeframe, now: number, family: string): number {
-    if (!this.universe || !this.deps.windows || tf === '24h') return 0;
-    let tracked = 0;
-    let pending = 0;
+    const h = this.windowHealth(tf, now, family);
+    return h.tracked === 0 ? 0 : h.pending / h.tracked;
+  }
+
+  /**
+   * One family's on-chain windows for a timeframe over its live universe pools in the observation set: how many are
+   * tracked, pending (warming, unverified, or no window at all) and down (no window view: the stream is down). A
+   * tracked pool without a view is pending, never skipped: an outage must not make a ranking over zero windows
+   * "complete" (it would publish an empty population and replace the last valid ranking).
+   */
+  private windowHealth(tf: Timeframe, now: number, family: string): { tracked: number; pending: number; down: number } {
+    const h = { tracked: 0, pending: 0, down: 0 };
+    if (!this.universe || !this.deps.windows || tf === '24h') return h;
     for (const a of this.universe) {
       for (const r of a.pools) {
         if (dexFamily(r.dexId) !== family) continue;
         const p = this.pools.get(r.address);
         if (!p || p.missing || now - p.at > LIVE_MAX_AGE_MS) continue;
-        const st = this.deps.windows(r.address, now)?.status[tf];
-        if (st === undefined) continue;
-        tracked++;
-        if (st !== 'complete') pending++;
+        const view = this.deps.windows(r.address, now);
+        const st = view?.status[tf];
+        if (st === undefined) {
+          if (!view && this.deps.windowTracked?.(r.address)) {
+            h.tracked++;
+            h.pending++;
+            h.down++;
+          }
+          continue;
+        }
+        h.tracked++;
+        if (st !== 'complete') h.pending++;
       }
     }
-    return tracked === 0 ? 0 : pending / tracked;
+    return h;
+  }
+
+  /** Why a family's windows cannot be ranked now (LpRankingState.shortWindows), or undefined when they can. */
+  private shortWindows(tf: Timeframe, now: number, family: string): LpRankingState['shortWindows'] {
+    const h = this.windowHealth(tf, now, family);
+    const max = this.deps.lpPendingMax ?? LP_PENDING_MAX;
+    if (h.tracked === 0) return undefined;
+    return h.down / h.tracked > max ? 'unavailable' : h.pending / h.tracked > max ? 'warming' : undefined;
   }
 
   /** Share of one family's universe pools answered (live, or confirmed gone) within 60 s, with the timeframe's window. */
@@ -1284,6 +1273,8 @@ export class LiveMarketCore {
       },
       // Published LP Score rankings: age and population per timeframe and DEX (and whether the last attempt was complete).
       rankings: Object.fromEntries([...this.published].map(([k, r]) => [k, { ageSec: Math.round((this.deps.now() - r.at) / 1000), universe: r.universe, scored: r.pools.length, lastAttempt: this.attempts.get(k)?.complete ?? null }])),
+      // Raydium / Orca on-chain windows per timeframe: tracked live pools, pending (incl. down) and down (stream).
+      windows: Object.fromEntries((['5m', '1h', '6h'] as const).flatMap((tf) => LP_VENUES.filter((f) => f !== LP_UNIVERSE_FAMILY).map((f) => [`${tf}:${f}`, this.windowHealth(tf, this.deps.now(), f)]))),
       rankingPass: this.rankingPass,
       inflight: this.inflight.size + this.tokenInflight.size,
     };
@@ -1307,10 +1298,8 @@ interface LpUniverse {
   scores: Map<string, LpScore>;
   best: Record<string, Partial<Record<QuoteKind, BestPool>>>;
   bestByVenue: Record<string, Record<string, Partial<Record<QuoteKind, BestPool>>>>;
-  /** Per multi-DEX selection (combinedFamily: 'overall', 'meteora+orca', …): its served rankings. */
-  combos: Map<string, ComboServed>;
-  /** Per asset, DEX family and quote: the pool with the highest volume, Vol/TVL and LP fees on that DEX. */
-  winnersByVenue: Record<string, Record<string, Partial<Record<QuoteKind, PoolMetricWinners>>>>;
+  /** Every pool's volume, Vol/TVL and LP fees figure for the timeframe (a request picks the winners for its DEXes and filters). */
+  metricEntries: MetricEntry[];
   turnover: Record<string, number>;
   liquidity: Record<string, number>;
   poolVolume: Record<string, Partial<Record<QuoteKind, number>>>;
@@ -1320,13 +1309,15 @@ interface LpUniverse {
   lpFeesByVenue: Record<string, Record<string, Partial<Record<QuoteKind, number>>>>;
 }
 
-/** One multi-DEX selection's served rankings (both quotes). */
-interface ComboServed {
-  scores: Map<string, LpScore>;
-  best: Record<string, Partial<Record<QuoteKind, BestPool>>>;
-  ready: Partial<Record<QuoteKind, boolean>>;
-  state: Partial<Record<QuoteKind, LpRankingState>>;
-  universe: Partial<Record<QuoteKind, number>>;
+/** One pool's figure for one pool metric. */
+interface MetricEntry {
+  mint: string;
+  family: string;
+  quote: QuoteKind;
+  metric: keyof PoolMetricWinners;
+  value: number;
+  address: string;
+  dexId: string;
 }
 
 function withTimeout<T>(p: Promise<T>, ms: number): Promise<T | undefined> {
@@ -1334,7 +1325,6 @@ function withTimeout<T>(p: Promise<T>, ms: number): Promise<T | undefined> {
 }
 
 const QUOTES = new Set([USDC_MINT, WSOL_MINT]);
-const QUOTE_KINDS: readonly QuoteKind[] = ['SOL', 'USDC'];
 const numOr = (v: unknown): number | null => (typeof v === 'number' && Number.isFinite(v) ? v : null);
 
 /**

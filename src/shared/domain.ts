@@ -102,9 +102,10 @@ export function parseVenueSort(value: string | null | undefined): VenueSort | nu
 }
 /**
  * Pool-metric sorts (`lp:usdc`, `lp_fees:sol`, `pool_volume:usdc`, `vol_tvl:sol`): one quote's pool metric over the
- * SELECTED DEXes — the scanner's DEX filter is the universe. lp = the asset's best pool in that selection's LP Score
- * ranking (two or three DEXes ranked together, never the maximum of venue scores; a single DEX is its venue ranking);
- * the other three = the highest single eligible pool's figure among the selected DEXes (never a sum or an average).
+ * SELECTED DEXes — the scanner's DEX filter is the universe. lp = the asset's BEST pool: the highest existing venue
+ * LP Score among the selected DEXes' pools of the quote (each scored within its own DEX; one DEX = its venue score; no
+ * cross-DEX ranking); the other three = the highest single eligible pool's figure among the selected DEXes (never a
+ * sum or an average).
  * The earlier All-DEXes keys (`lp:usdc:overall`, …) read the same way.
  */
 export interface PoolSort {

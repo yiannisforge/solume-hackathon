@@ -22,7 +22,7 @@ import { createLogger, errorMessage, type Logger } from '../lib/log';
 import { OnchainCollector, type SocketLike } from '../onchain/collector';
 import { loadCandidates, resolvePools, restoreRegistry, savedRegistry, selectPools, type PoolCandidate } from '../onchain/registry';
 import { heliusConfig, heliusEndpoints, heliusUsage } from '../onchain/helius';
-import { RANKING_PREFIX, decodeRankings, encodeRanking } from './lp-rankings';
+import { RANKING_PREFIX, decodeRankings, encodeRanking, staleRankingKeys } from './lp-rankings';
 import { createRpcClient, rpcEndpoints, type CreditUsage, type RpcClient } from '../onchain/rpc';
 import type { TrackedPool } from '../onchain/turnover';
 import { createJupiterMarketProvider } from '../providers/market/jupiter-tokens';
@@ -142,16 +142,21 @@ export class LiveMarket extends DurableObject<Env> {
       // Meteora history calls (5m / 6h on screen): ≤ 20 per second in total (Meteora's Data API allows 30).
       historyGate: createSpacingGate(50, now),
       // Authoritative only when switched on; in shadow mode values are collected and compared, not shown.
-      ...(collector && this.config.onchainWindows === 'on' ? { windows: (address: string, t: number) => collector.windows(address, t) } : {}),
+      ...(collector && this.config.onchainWindows === 'on' ? { windows: (address: string, t: number) => collector.windows(address, t), windowTracked: (address: string) => collector.tracks(address) } : {}),
       // The last complete LP Score ranking per DEX and timeframe survives restarts (served at once after a deploy).
       saveRanking: (r) => ctx.storage.put(encodeRanking(r)),
     });
     const core = this.core;
     void ctx.blockConcurrencyWhile(async () => {
       try {
-        const n = core.restoreRankings(decodeRankings(await ctx.storage.list({ prefix: RANKING_PREFIX })));
+        const stored = await ctx.storage.list({ prefix: RANKING_PREFIX });
+        // Cross-DEX checkpoints of an earlier version are dropped: only DEX families are ranked now.
+        const stale = staleRankingKeys(stored.keys());
+        for (const k of stale) stored.delete(k);
+        for (let i = 0; i < stale.length; i += 128) await ctx.storage.delete(stale.slice(i, i + 128));
+        const n = core.restoreRankings(decodeRankings(stored));
         this.rankingsRestored = n;
-        this.log.info('lp.rankings_restored', { rankings: n });
+        this.log.info('lp.rankings_restored', { rankings: n, staleDeleted: stale.length });
       } catch (err) {
         this.log.warn('lp.rankings_restore_failed', { error: errorMessage(err) });
       }
@@ -335,8 +340,9 @@ export class LiveMarket extends DurableObject<Env> {
         liveRequests: this.loop.minuteRequests,
       },
       ...collector.scheduleSnapshot(now),
-      // Published LP Score rankings (restored at start, then replaced by complete ones): age per timeframe and DEX.
-      lp: (({ rankings, rankingPass }) => ({ restored: this.rankingsRestored, rankings, pass: rankingPass }))(this.core.stats()),
+      // Published LP Score rankings (restored at start, then replaced by complete ones): age per timeframe and DEX; and
+      // the Raydium / Orca windows behind them (tracked / pending / down: a stream outage shows here).
+      lp: (({ rankings, rankingPass, windows }) => ({ restored: this.rankingsRestored, rankings, pass: rankingPass, windows }))(this.core.stats()),
     });
     this.loop.minuteAlarms = 0;
     this.loop.minuteRequests = 0;

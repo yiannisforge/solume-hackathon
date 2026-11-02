@@ -170,10 +170,17 @@ export function AboutPage() {
             comes from.
           </Row>
           <Row term="Per DEX">
-            The headline tiles are the asset’s Meteora scores. Below them the
-            card lists the best SOL and USDC score on each DEX; a Raydium score
-            ranks only against Raydium pools and an Orca score only against Orca
-            pools. Nothing picks a winner across DEXes.
+            The card lists the best SOL and USDC score on each selected DEX; a
+            Raydium score ranks only against Raydium pools and an Orca score
+            only against Orca pools. Each DEX’s best-scoring pool of a quote is
+            the one shown in the card’s top rows.
+          </Row>
+          <Row term="BEST">
+            With two or three DEXes selected, BEST is the single pool with the
+            highest of those venue scores, per quote — a real pool, shown in the
+            top rows with its own score and DEX. It is not a separate ranking
+            across DEXes, and the LP Score sort orders assets by exactly that
+            score.
           </Row>
           <Row term="Transfer fees">
             Shown separately beside the score, never hidden inside it.

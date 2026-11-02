@@ -129,7 +129,8 @@ export function createApp(opts: AppOptions = {}) {
     const tf = parse(timeframeQuery, c.req.query('timeframe'));
     const asset = await c.env.DB.prepare(`SELECT symbol FROM assets WHERE mint = ?1`).bind(mint).first<{ symbol: string }>();
     if (!asset) throw new ApiError(404, 'not_found', 'Asset not found');
-    return c.json(await assetPoolsLive(c.env.DB, liveFor(c.env), mint, asset.symbol, tf, persister(c), c.get('config').liveDexScope, parseDexParam(c.req.query('dex'))));
+    const minFees = Math.min(10_000_000, Math.max(0, Number(c.req.query('minFees') ?? 0) || 0));
+    return c.json(await assetPoolsLive(c.env.DB, liveFor(c.env), mint, asset.symbol, tf, persister(c), c.get('config').liveDexScope, parseDexParam(c.req.query('dex')), minFees));
   });
 
   /** Public support configuration: intentionally public values only (Payment Link, receiving address, USDC mint). */

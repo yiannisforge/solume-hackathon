@@ -113,12 +113,12 @@ export interface AssetListItem {
    */
   lpVenues: LpVenueView[];
   /**
-   * Selected-DEX LP Score per quote (two or three DEXes selected): the asset's best pool in that quote's universe over
-   * the selected DEXes (their eligible pools ranked together) — its own ranking, never the maximum of the venue
-   * scores; with the highest single-pool LP fees, volume and Vol/TVL among them. null for a single DEX (its venue row
+   * BEST per quote (two or three DEXes selected): the asset's single pool with the highest venue LP Score among the
+   * selected DEXes — a real pool (shown in the card's top rows) with its own venue score, never a separate cross-DEX
+   * ranking; with the highest single-pool LP fees, volume and Vol/TVL among them. null for a single DEX (its venue row
    * is the answer), outside the tracked scope and from older responses.
    */
-  lpSelected?: LpSelectedView | null;
+  lpBest?: LpBestView | null;
   /** Token links (explorers, GMGN). */
   links: ExternalLink[];
   isNew: boolean;
@@ -146,24 +146,17 @@ export interface AssetListResponse {
   lpUniverseByVenue: Record<string, number>;
   /** Per DEX family: ranking state (ranked / refreshing with the previous ranking / warming / expired) and when it was ranked. */
   lpStateByVenue?: Record<string, LpRankingState>;
-  /** Per quote (two or three DEXes selected): the selection's ranking state and its traded-pool population. */
-  lpSelectedState?: Partial<Record<'SOL' | 'USDC', LpRankingState>>;
-  lpSelectedUniverse?: Partial<Record<'SOL' | 'USDC', number>>;
 }
 
-/** One quote's selected-DEX LP Score for an asset. */
-export interface LpSelectedQuoteView {
-  /** The selection's ranking is served: current, or the previous one while it refreshes. */
-  ready: boolean;
-  status: LpRankingStatus;
-  /** When the served (expired: the last) ranking was computed; null = never ranked. */
-  rankedAt: number | null;
-  /** Scoreable pools of this quote on the selected DEXes that traded in the timeframe (the percentile population). */
-  universe: number;
-  /** The asset's highest-scoring pool in the selection's universe (family = its DEX; lp.family = 'overall' / 'meteora+orca' …); null = none scored. */
+/** One quote's BEST pool among the selected DEXes for an asset. */
+export interface LpBestQuoteView {
+  /**
+   * The pool with the highest venue LP Score of this quote among the selected DEXes (family = its DEX; lp = its own
+   * venue score, ranked within that DEX only — the same pool and score as that DEX's cell); null = none scored.
+   */
   best: BestLpView | null;
-  /** That pool's venue-relative score (ranked within its own DEX), for comparison; null when its DEX has no score for it. */
-  venueScore: number | null;
+  /** Selected DEXes with no ranking served right now (warming up / expired): their pools are not among the candidates. */
+  unranked: string[];
   /** The single pool with the highest selected-timeframe LP fees / pool volume / Vol/TVL of this quote among the selected DEXes (never a sum); null = none. */
   lpFees?: PoolMetricView | null;
   poolVolume?: PoolMetricView | null;
@@ -181,11 +174,11 @@ export interface PoolMetricView {
   pair: string | null;
 }
 
-export interface LpSelectedView {
-  /** The selected DEX families these scores rank across (two or three, in Meteora, Raydium, Orca order). */
+export interface LpBestView {
+  /** The selected DEX families BEST is taken among (two or three, in Meteora, Raydium, Orca order). */
   scope: string[];
-  sol: LpSelectedQuoteView;
-  usdc: LpSelectedQuoteView;
+  sol: LpBestQuoteView;
+  usdc: LpBestQuoteView;
 }
 
 /** An asset's best scoreable SOL and USDC pool on one DEX (scores are relative to that DEX's pools only). */
@@ -200,6 +193,11 @@ export interface LpVenueView {
   rankedAt?: number | null;
   /** Scoreable pools of that venue that traded in the timeframe (the percentile population); below LP_MIN_UNIVERSE_POOLS no score is published. */
   universe: number;
+  /**
+   * Raydium / Orca short windows: the DEX's on-chain windows cannot be ranked now ('unavailable' = stream down,
+   * 'warming' = not yet observed / verified). While set, `universe` is not a current population: never "insufficient".
+   */
+  shortWindows?: 'unavailable' | 'warming';
   sol: BestLpView | null;
   usdc: BestLpView | null;
 }
@@ -262,13 +260,13 @@ export interface PoolView {
   onchain: Timeframe[];
   /** On-chain timeframes whose window is not yet fully observed (shown as warming up, never extrapolated). */
   warming: Timeframe[];
+  /** In the on-chain observation set, but its stream is down: no short window can be measured now (not "outside the set"). */
+  windowsDown: boolean;
   /** On-chain timeframes observed in full but not currently verified against the chain (shown as —). */
   unverified: Timeframe[];
   feeModel: FeeModel | null;
   /** LP Opportunity Score for the selected timeframe, relative to the scoreable pools of this pool's own DEX; null = not scoreable now. */
   lp: LpScore | null;
-  /** The same pool's selected-DEX LP Score (two or three DEXes selected): ranked among every eligible pool of its quote on the selected DEXes; null = none served. */
-  lpSelected?: LpScore | null;
   /** Why there is no score right now (null when `lp` is set). */
   lpReason: string | null;
   /** On-chain timeframes still warming up: milliseconds of the window observed so far ("warming up · 38m / 1h"). */
@@ -346,9 +344,6 @@ export interface AssetPoolsResponse {
   lpUniverseByVenue: Record<string, number>;
   /** Per DEX family: ranking state and when it was ranked. */
   lpStateByVenue?: Record<string, LpRankingState>;
-  /** Per quote (two or three DEXes selected): the selection's ranking state and its traded-pool population. */
-  lpSelectedState?: Partial<Record<'SOL' | 'USDC', LpRankingState>>;
-  lpSelectedUniverse?: Partial<Record<'SOL' | 'USDC', number>>;
 }
 
 export interface CandidateView {

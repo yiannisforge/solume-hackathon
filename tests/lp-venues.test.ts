@@ -9,17 +9,18 @@ import { createElement } from 'react';
 import { renderToStaticMarkup } from 'react-dom/server';
 import { beforeEach, describe, expect, it, vi } from 'vitest';
 import type { AssetListItem, AssetListResponse, AssetPoolsResponse } from '../src/shared/api-types';
-import { LP_MIN_UNIVERSE_POOLS, LP_OVERALL, LP_WEIGHTS, bestByAssetQuote, bestByAssetVenueQuote, isScoreable, scoreByVenue as scoreByVenueStrict, scoreOverall, scoreUniverse as scoreUniverseStrict, type LpInput } from '../src/shared/lp-score';
+import { LP_MIN_UNIVERSE_POOLS, LP_WEIGHTS, bestAmongVenues, bestByAssetVenueQuote, isScoreable, scoreByVenue as scoreByVenueStrict, scoreUniverse as scoreUniverseStrict, type LpInput, type LpScore } from '../src/shared/lp-score';
 
 /** Small fixtures: the production minimum percentile population (LP_MIN_UNIVERSE_POOLS) is tested separately. */
 const scoreUniverse = (inputs: readonly LpInput[], family = 'meteora') => scoreUniverseStrict(inputs, family, 1);
 const scoreByVenue = (inputs: readonly LpInput[]) => scoreByVenueStrict(inputs, 1);
 import { AssetCard } from '../src/frontend/components/AssetCard';
 import { LpVenues } from '../src/frontend/components/LpVenues';
+import { LpMatrix } from '../src/frontend/components/LpMatrix';
 import { lpTitle } from '../src/frontend/components/LpScore';
 import { silentLogger } from '../src/worker/lib/log';
 import { lpInputFor, type LiveDeps, type LivePool } from '../src/worker/live/core';
-import { LP_RETAIN_MS, RANKING_PREFIX, decodeRankings, encodeRanking, type LpRanking } from '../src/worker/live/lp-rankings';
+import { LP_RETAIN_MS, RANKING_PREFIX, decodeRankings, encodeRanking, staleRankingKeys, type LpRanking } from '../src/worker/live/lp-rankings';
 import { normalizeRaydiumPool } from '../src/worker/providers/pools/raydium-pools';
 import { loadLiveUniverse } from '../src/worker/live/universe';
 import { ingestPools } from '../src/worker/services/pool-ingest';
@@ -312,7 +313,7 @@ const complete =
  * Two assets. NVDAx: Meteora USDC + SOL, Raydium CLMM USDC (big) + two SOL, Orca USDC.
  * TTWO: Meteora USDC, Raydium USDC, Orca SOL. Raydium LP share 0.84, Orca 0.87.
  */
-async function seed(opts: { windows?: Windows; script?: Partial<DexApiScript>; vars?: Record<string, string>; now?: () => number; minUniverse?: number; pendingMax?: number; saveRanking?: LiveDeps['saveRanking']; request?: boolean } = {}) {
+async function seed(opts: { windows?: Windows; script?: Partial<DexApiScript>; vars?: Record<string, string>; now?: () => number; minUniverse?: number; pendingMax?: number; saveRanking?: LiveDeps['saveRanking']; tracked?: LiveDeps['windowTracked']; request?: boolean } = {}) {
   const ctx = testContext({ sources: [staticSource('rwa:issuer', 'first_party', [rwaAsset(NVDAX, 'NVDAx'), rwaAsset(TTWO, 'TTWO')])] });
   await syncRwaSources(ctx);
   const P = (address: string, mint: string, sym: string, quote: string, dexId: string, v24: number) => pool(address, { mint, symbol: sym }, { mint: quote, symbol: quote === USDC ? 'USDC' : 'SOL' }, dexId, market({ '24h': v24 }));
@@ -361,7 +362,7 @@ async function seed(opts: { windows?: Windows; script?: Partial<DexApiScript>; v
     ...opts.script,
   };
   const calls: string[] = [];
-  const core = liveCore({ tokens, fetchFn: dexApis(script, calls), awaitBackground: true, ...(opts.windows ? { windows: opts.windows } : {}), ...(opts.now ? { now: opts.now } : {}), ...(opts.minUniverse ? { lpMinUniverse: opts.minUniverse } : {}), ...(opts.pendingMax !== undefined ? { lpPendingMax: opts.pendingMax } : {}), ...(opts.saveRanking ? { saveRanking: opts.saveRanking } : {}) });
+  const core = liveCore({ tokens, fetchFn: dexApis(script, calls), awaitBackground: true, ...(opts.windows ? { windows: opts.windows } : {}), ...(opts.now ? { now: opts.now } : {}), ...(opts.minUniverse ? { lpMinUniverse: opts.minUniverse } : {}), ...(opts.pendingMax !== undefined ? { lpPendingMax: opts.pendingMax } : {}), ...(opts.saveRanking ? { saveRanking: opts.saveRanking } : {}), ...(opts.tracked ? { windowTracked: opts.tracked } : {}) });
   const families = opts.vars?.LIVE_DEX_SCOPE === 'meteora' ? ['meteora'] : undefined;
   core.setUniverse(await loadLiveUniverse(env.DB, families));
   const api = testApp(core, { LIVE_DEX_SCOPE: 'tracked', ...opts.vars });
@@ -823,7 +824,7 @@ describe('LP Score rankings: stale-while-revalidate, atomic replacement, restart
   it('a DEX never ranked yet says warming (and only then)', async () => {
     const { api } = await seed({ windows: complete(ALL_WINDOWS, [R_SOL, R_SOL_SMALL]) });
     const list = await api<AssetListResponse>('/api/assets?timeframe=1h');
-    expect(list.lpStateByVenue!.raydium).toEqual({ status: 'warming', rankedAt: null });
+    expect(list.lpStateByVenue!.raydium).toEqual({ status: 'warming', rankedAt: null, shortWindows: 'warming' });
     expect(list.lpReadyByVenue.raydium).toBe(false);
     const nv = list.items.find((a) => a.mint === NVDAX)!;
     expect(venueOf(nv, 'raydium')).toMatchObject({ ready: false, status: 'warming', usdc: null, sol: null });
@@ -858,14 +859,14 @@ describe('LP Score rankings: stale-while-revalidate, atomic replacement, restart
     };
     const { api } = await seed({ windows: complete(ALL_WINDOWS), saveRanking });
     const before = await api<AssetPoolsResponse>(`/api/assets/${NVDAX}/pools?timeframe=1h`);
-    // The background pass ranked (and checkpointed) every timeframe of every DEX and both Overall quote universes — no
-    // request asked for 5M, 6H or 24H.
-    const scopes = ['meteora', 'orca', 'raydium', 'overall-sol', 'overall-usdc', 'meteora+raydium-sol', 'meteora+raydium-usdc', 'meteora+orca-sol', 'meteora+orca-usdc', 'raydium+orca-sol', 'raydium+orca-usdc'];
+    // The background pass ranked (and checkpointed) every timeframe of every DEX — no request asked for 5M, 6H or 24H.
+    // DEX families only: there is no cross-DEX ranking.
+    const scopes = ['meteora', 'orca', 'raydium'];
     const keys = ['5m', '1h', '6h', '24h'].flatMap((tf) => scopes.map((f) => `${RANKING_PREFIX}${tf}:${f}`));
     expect([...stored.keys()].filter((k) => !/:\d+$/.test(k)).sort()).toEqual(keys.sort());
     // A new object (deploy): no pool values in memory, nothing fetched yet.
     const fresh = liveCore({ windows: complete(ALL_WINDOWS) });
-    expect(fresh.restoreRankings(decodeRankings(stored))).toBe(44);
+    expect(fresh.restoreRankings(decodeRankings(stored))).toBe(12);
     const u = fresh.lpUniverse('1h');
     for (const f of ['meteora', 'raydium', 'orca']) expect(u.stateByVenue[f]!.status).toBe('refreshing');
     for (const p of before.pools.filter((x) => x.lp)) {
@@ -881,7 +882,7 @@ describe('LP Score rankings: stale-while-revalidate, atomic replacement, restart
     broken.delete(`${RANKING_PREFIX}1h:orca:0`);
     broken.set(`${RANKING_PREFIX}5m:meteora`, { v: 1, tf: '5m' });
     const kept = decodeRankings(broken).map((r) => `${r.tf}:${r.family}`);
-    expect(kept).toHaveLength(42);
+    expect(kept).toHaveLength(10);
     expect(kept).not.toContain('1h:orca');
     expect(kept).not.toContain('5m:meteora');
   });
@@ -1026,342 +1027,153 @@ describe('LP Score rankings run in the background, with no user session', () => 
   });
 });
 
-// ---- Overall (cross-DEX) LP Score ---------------------------------------------------------
+// ---- BEST among the selected DEXes: the highest real venue score (no cross-DEX ranking) ----------------------------
 
-describe('Overall LP Score (pure): one cross-DEX universe per quote', () => {
-  const pct = (values: number[], v: number) => {
-    // Mid-rank percentile of v among values (ties share the average rank): the scorer's own definition.
-    const sorted = [...values].sort((a, b) => a - b);
-    const lo = sorted.indexOf(v);
-    const hi = sorted.lastIndexOf(v);
-    return (((lo + hi) / 2) / (values.length - 1)) * 100;
-  };
-  const mixed = [
-    input('m1', 'meteora', 1_000, 1, 10_000),
-    input('m2', 'meteora-damm-v2', 4_000, 2, 10_000),
-    input('r1', 'raydium-clmm', 500, 5, 10_000),
-    input('r2', 'raydium-cpmm', 9_000, 1, 10_000),
-    input('o1', 'orca', 2_000, 2, 10_000),
-    input('ms', 'meteora', 3_000, 3, 10_000, 'SOL'),
-    input('rs', 'raydium-clmm', 6_000, 9, 20_000, 'SOL'),
-    input('os', 'orca', 1_500, 4, 5_000, 'SOL'),
-  ];
+describe('BEST LP Score (pure): the highest existing venue score among the selected DEXes', () => {
+  const cell = (family: string, score: number, lpFeesUsd: number) => ({ family, address: `${family}-${score}-${lpFeesUsd}`, lp: { score, lpFeesUsd } as LpScore });
 
-  it('Overall USDC and Overall SOL each combine pools from all three DEXes, and only their own quote', () => {
-    const usdc = scoreOverall(mixed, 'USDC', 1);
-    expect([...usdc.keys()].sort()).toEqual(['m1', 'm2', 'o1', 'r1', 'r2']);
-    expect([...usdc.values()].every((s) => s.family === LP_OVERALL && s.universe === 5)).toBe(true);
-    const sol = scoreOverall(mixed, 'SOL', 1);
-    expect([...sol.keys()].sort()).toEqual(['ms', 'os', 'rs']);
-    expect([...sol.values()].every((s) => s.family === LP_OVERALL && s.universe === 3)).toBe(true);
-    // Pool identity is DEX + exact address: two pools of the same asset stay two entries.
-    expect(new Set([...usdc.keys()].map((a) => mixed.find((p) => p.address === a)!.dexId.split('-')[0])).size).toBe(3);
+  it('picks the single highest venue score and returns that very candidate (its pool, DEX and score), never a new number', () => {
+    const m = cell('meteora', 90, 400);
+    const o = cell('orca', 95, 1_200);
+    const r = cell('raydium', 88, 230);
+    expect(bestAmongVenues([m, o, r])).toBe(o);
+    expect(bestAmongVenues([m, null, r])).toBe(m);
+    expect(bestAmongVenues([null, undefined])).toBeNull();
+    expect(bestAmongVenues([])).toBeNull();
   });
 
-  it('the same 45 / 20 / 25 / 10 formula, with every percentile computed across the combined universe (not normalised per DEX)', () => {
-    const usdc = scoreOverall(mixed, 'USDC', 1);
-    const pools = mixed.filter((p) => p.quote === 'USDC');
-    const fy = pools.map((p) => p.lpFees!.usd / p.liquidityUsd!);
-    const to = pools.map((p) => p.volumeUsd! / p.liquidityUsd!);
-    const fe = pools.map((p) => p.lpFees!.usd);
-    const vo = pools.map((p) => p.volumeUsd!);
-    pools.forEach((p, i) => {
-      const s = usdc.get(p.address)!;
-      const e = { feeYield: pct(fy, fy[i]!), turnover: pct(to, to[i]!), fees: pct(fe, fe[i]!), volume: pct(vo, vo[i]!) };
-      expect(s.percentiles).toEqual({ feeYield: Math.round(e.feeYield), turnover: Math.round(e.turnover), fees: Math.round(e.fees), volume: Math.round(e.volume) });
-      expect(s.score).toBe(Math.round(LP_WEIGHTS.feeYield * e.feeYield + LP_WEIGHTS.turnover * e.turnover + LP_WEIGHTS.fees * e.fees + LP_WEIGHTS.volume * e.volume));
-    });
-    // Identical to the venue scorer run once over the combined list: one formula.
-    const same = scoreUniverseStrict(pools, LP_OVERALL, 1);
-    for (const [a, s] of usdc) expect(s).toEqual(same.get(a));
-  });
-
-  it('Overall is NOT the maximum of the venue scores: a pool top of its own small DEX ranks lower among all three', () => {
-    // Venue universes as they stand (per DEX); here only USDC pools, so o1 is alone on Orca.
-    const venue = scoreByVenue(mixed.filter((p) => p.quote === 'USDC'));
-    const overall = scoreOverall(mixed, 'USDC', 1);
-    // o1 is alone in Orca's USDC universe (50 on every metric there); among all five USDC pools it is mid-table.
-    expect(venue.get('o1')!.score).toBe(50);
-    expect(overall.get('o1')!.score).not.toBe(venue.get('o1')!.score);
-    // r1 leads Raydium's fee yield (100) but shares the combined fee-yield ranking with m1..o1.
-    expect(venue.get('r1')!.percentiles.feeYield).toBe(100);
-    expect(overall.get('r1')!.percentiles.feeYield).toBe(100);
-    expect(venue.get('r1')!.percentiles.volume).toBe(0);
-    expect(overall.get('m1')!.percentiles.volume).toBe(25); // second-lowest of five volumes: rank 1 / 4
-    // The asset's Overall score is its best pool's Overall score, not max(venue scores).
-    const bestVenue = Math.max(...['m1', 'm2', 'r1', 'r2', 'o1'].map((a) => venue.get(a)!.score));
-    const best = bestByAssetQuote(mixed, overall).get('A')!.USDC!;
-    expect(best.score.score).toBe(Math.max(...[...overall.values()].map((s) => s.score)));
-    expect(best.score.score).not.toBe(bestVenue);
-  });
-
-  it("an asset's Overall score is its highest-scoring pool of that quote across the DEXes, and the winning DEX and pool are kept", () => {
-    const assets = [
-      input('a-m', 'meteora', 1_000, 1, 10_000, 'USDC', 'TTWO'),
-      input('a-r', 'raydium-clmm', 8_000, 20, 10_000, 'USDC', 'TTWO'),
-      input('a-o', 'orca', 3_000, 3, 10_000, 'USDC', 'TTWO'),
-      input('b-m', 'meteora', 6_000, 12, 10_000, 'USDC', 'SPCX'),
-      input('b-o', 'orca', 500, 0.5, 10_000, 'USDC', 'SPCX'),
-    ];
-    const overall = scoreOverall(assets, 'USDC', 1);
-    const best = bestByAssetQuote(assets, overall);
-    expect(best.get('TTWO')!.USDC).toMatchObject({ address: 'a-r', dexId: 'raydium-clmm', score: overall.get('a-r') });
-    expect(best.get('SPCX')!.USDC).toMatchObject({ address: 'b-m', dexId: 'meteora' });
-    expect(best.get('TTWO')!.USDC!.score.score).toBe(Math.max(...['a-m', 'a-r', 'a-o'].map((a) => overall.get(a)!.score)));
-  });
-
-  it('20 traded pools across the three DEXes publish Overall even when no DEX reaches its own 20 (Meteora 19 + Raydium 15 + Orca 5)', () => {
-    const pools = (family: string, n: number) => Array.from({ length: n }, (_, i) => input(`${family}${i}`, family === 'raydium' ? 'raydium-clmm' : family, 1_000 + i * 100, 2 + i * 0.1, 10_000));
-    const all = [...pools('meteora', 19), ...pools('raydium', 15), ...pools('orca', 5)];
-    expect(scoreByVenueStrict(all).size).toBe(0); // no venue publishes
-    const overall = scoreOverall(all, 'USDC');
-    expect(overall.size).toBe(39);
-    expect([...overall.values()].every((s) => s.universe === 39)).toBe(true);
-    // The combined minimum still holds: 19 traded pools across all three publish nothing.
-    expect(scoreOverall([...pools('meteora', 10), ...pools('raydium', 6), ...pools('orca', 3)], 'USDC').size).toBe(0);
-    expect(scoreOverall([...pools('meteora', 10), ...pools('raydium', 6), ...pools('orca', 4)], 'USDC').size).toBe(20);
-  });
-
-  it('missing or ineligible pools are excluded from the Overall universe exactly as from the venue universes', () => {
-    const base = Array.from({ length: 20 }, (_, i) => input(`p${i}`, ['meteora', 'raydium-clmm', 'orca'][i % 3]!, 1_000 + i, 2, 10_000));
-    const extra = [
-      input('dust', 'orca', 5_000, 10, 99), // under the $100 floor
-      input('nofee', 'raydium-clmm', 5_000, null, 10_000), // no LP fee figure
-      input('novol', 'meteora', null, 3, 10_000), // no volume
-      input('idle', 'orca', 0, 0, 10_000), // scoreable, idle: score 0, not in the population
-      input('sol', 'raydium-clmm', 9_000, 9, 10_000, 'SOL'), // the other quote
-    ];
-    const overall = scoreOverall([...base, ...extra], 'USDC');
-    for (const a of ['dust', 'nofee', 'novol', 'sol']) expect(overall.has(a)).toBe(false);
-    expect(overall.get('idle')).toMatchObject({ score: 0, universe: 20 });
-    expect(overall.get('p0')!.universe).toBe(20);
-    for (const p of extra.slice(0, 3)) expect(isScoreable(p)).toBe(false);
+  it('ties: the higher LP fees, then Meteora, Raydium, Orca', () => {
+    const m = cell('meteora', 90, 100);
+    const r = cell('raydium', 90, 300);
+    const o = cell('orca', 90, 300);
+    expect(bestAmongVenues([m, r, o])).toBe(r);
+    expect(bestAmongVenues([o, r])).toBe(r);
+    expect(bestAmongVenues([o, cell('meteora', 90, 300)])!.family).toBe('meteora');
   });
 });
 
-describe('Overall LP Score through the background rankings and the API', () => {
-  const usdcPools = [M_USDC, R_USDC, O_USDC, T_M_USDC, T_R_USDC];
-  const solPools = [M_SOL, R_SOL, R_SOL_SMALL, T_O_SOL];
-
-  it('ranks Overall SOL and USDC in the background with no Markets request, from the venue rankings\' own inputs (no extra fetch)', async () => {
-    let t = Date.now();
-    const { core, calls } = await seed({ windows: complete(ALL_WINDOWS), now: () => t, request: false });
-    expect(core.stats().interestedAssets).toBe(0);
-    const u = core.lpUniverse('1h', t);
-    expect(u.combos.get('overall')!.state).toEqual({ SOL: { status: 'ranked', rankedAt: t }, USDC: { status: 'ranked', rankedAt: t } });
-    expect(u.combos.get('overall')!.universe).toEqual({ SOL: solPools.length, USDC: usdcPools.length });
-    for (const a of usdcPools) expect(u.combos.get('overall')!.scores.get(a)).toMatchObject({ family: LP_OVERALL, universe: 5 });
-    for (const a of solPools) expect(u.combos.get('overall')!.scores.get(a)).toMatchObject({ family: LP_OVERALL, universe: 4 });
-    for (const tf of ['5m', '6h', '24h'] as const) expect(core.lpUniverse(tf, t).combos.get('overall')!.state.USDC!.status).toBe('ranked');
-    // Ranking again from memory costs no source call (and the on-chain windows are only read).
-    const n = calls.length;
-    t += 1_000;
-    core.rankNow('1h', t);
-    expect(calls.length).toBe(n);
-    expect(core.lpUniverse('1h', t).combos.get('overall')!.state.USDC).toEqual({ status: 'ranked', rankedAt: t });
-  });
-
-  it('the asset view and per-pool view carry the true Overall result and the winning DEX / pool; venue scores are unchanged', async () => {
-    const { api } = await seed({ windows: complete(ALL_WINDOWS) });
-    const list = await api<AssetListResponse>('/api/assets?timeframe=1h');
-    expect(list.lpSelectedState!.USDC!.status).toBe('ranked');
-    expect(list.lpSelectedUniverse).toEqual({ SOL: 4, USDC: 5 });
-    const pools = await api<AssetPoolsResponse>(`/api/assets/${NVDAX}/pools?timeframe=1h`);
-    const nv = list.items.find((a) => a.mint === NVDAX)!;
-    const usdc = pools.pools.filter((p) => p.quoteKind === 'USDC');
-    const top = usdc.reduce((b, p) => (p.lpSelected!.score > b.lpSelected!.score || (p.lpSelected!.score === b.lpSelected!.score && p.lpSelected!.volumeUsd > b.lpSelected!.volumeUsd) ? p : b));
-    expect(nv.lpSelected!.usdc).toMatchObject({ ready: true, status: 'ranked', universe: 5, best: { address: top.address, family: top.family, pair: 'NVDAx / USDC' } });
-    expect(nv.lpSelected!.usdc.best!.lp.score).toBe(top.lpSelected!.score);
-    expect(nv.lpSelected!.usdc.venueScore).toBe(top.lp!.score); // its own DEX's score, for comparison
-    for (const p of pools.pools) {
-      // Venue score: ranked within its DEX (as before); Overall: ranked within its quote across all three.
-      expect(p.lp).toMatchObject({ family: p.family, universe: pools.lpUniverseByVenue[p.family] });
-      expect(p.lpSelected).toMatchObject({ family: LP_OVERALL, universe: p.quoteKind === 'USDC' ? 5 : 4 });
-    }
-    // Venue LpVenueView entries are untouched by Overall.
-    for (const v of nv.lpVenues) for (const b of [v.sol, v.usdc]) if (b) expect(b.lp.family).toBe(v.family);
-  });
-
-  it('Overall LP Score sort orders assets by their best pool in that quote\'s cross-DEX ranking; missing scores sort last', async () => {
-    const { api } = await seed({ windows: complete(ALL_WINDOWS) });
-    for (const dir of ['desc', 'asc'] as const) {
-      const list = await api<AssetListResponse>(`/api/assets?timeframe=1h&sort=lp:usdc:overall&direction=${dir}`);
-      const v = list.items.map((a) => a.lpSelected!.usdc.best?.lp.score ?? null);
-      const scored = v.filter((x): x is number => x !== null);
-      expect(scored).toEqual([...scored].sort((a, b) => (dir === 'desc' ? b - a : a - b)));
-      expect(v.slice(scored.length).every((x) => x === null)).toBe(true);
-    }
-  });
-
-  // Each All-DEXes metric: the winner is the single highest pool (any DEX), never the sum across DEXes.
-  const winners = [
-    ['raydium', { ...ALL_WINDOWS, [R_USDC]: 600_000, [O_USDC]: 1_000 }],
-    ['orca', { ...ALL_WINDOWS, [O_USDC]: 200_000 }],
-    ['meteora', { ...ALL_WINDOWS, [R_USDC]: 1_000, [O_USDC]: 1_000 }],
-  ] as const;
-  for (const [family, windows] of winners) {
-    it(`All-DEXes LP fees, pool volume and Vol/TVL take the single highest pool — here on ${family} — never a sum`, async () => {
-      const { api } = await seed({ windows: complete(windows) });
-      const pools = (await api<AssetPoolsResponse>(`/api/assets/${NVDAX}/pools?timeframe=1h`)).pools.filter((p) => p.quoteKind === 'USDC');
-      expect(new Set(pools.map((p) => p.family))).toEqual(new Set(['meteora', 'raydium', 'orca']));
-      const list = await api<AssetListResponse>('/api/assets?timeframe=1h');
-      const o = list.items.find((a) => a.mint === NVDAX)!.lpSelected!.usdc;
-      const figures = {
-        lpFees: pools.map((p) => [p, p.fees['1h']!.usd] as const),
-        poolVolume: pools.map((p) => [p, p.volumes['1h']!] as const),
-        volTvl: pools.map((p) => [p, p.volumes['1h']! / p.liquidityUsd!] as const),
-      };
-      for (const [metric, list] of Object.entries(figures) as [keyof typeof figures, (typeof figures)['lpFees']][]) {
-        const [best, value] = list.reduce((b, x) => (x[1] > b[1] ? x : b));
-        const got = o[metric]!;
-        expect(got).toMatchObject({ address: best.address, family, dexName: best.familyName, pair: 'NVDAx / USDC' });
-        expect(got.value).toBeCloseTo(value, 6);
-        expect(got.value).toBeLessThan(list.reduce((s, x) => s + x[1], 0)); // not the sum over the three DEXes' pools
-      }
-      // The sorts read the same winners.
-      for (const [key, metric] of [['lp_fees', 'lpFees'], ['pool_volume', 'poolVolume'], ['vol_tvl', 'volTvl']] as const) {
-        const sorted = await api<AssetListResponse>(`/api/assets?timeframe=1h&sort=${key}:usdc:overall&direction=desc`);
-        const v = sorted.items.map((a) => a.lpSelected!.usdc[metric]?.value ?? null).filter((x): x is number => x !== null);
-        expect(v).toEqual([...v].sort((a, b) => b - a));
-      }
-    });
-  }
-
-  it('a restart restores the Overall rankings (refreshing until the first background pass), with the same scores and winners', async () => {
-    const stored = new Map<string, unknown>();
-    const saveRanking = async (r: LpRanking) => {
-      for (const [k, v] of Object.entries(encodeRanking(r))) stored.set(k, v);
-    };
-    const { core } = await seed({ windows: complete(ALL_WINDOWS), saveRanking });
-    const before = core.lpUniverse('1h');
-    const fresh = liveCore({ windows: complete(ALL_WINDOWS) });
-    fresh.restoreRankings(decodeRankings(stored));
-    const u = fresh.lpUniverse('1h');
-    expect(u.combos.get('overall')!.state.USDC!.status).toBe('refreshing');
-    expect(u.combos.get('overall')!.universe).toEqual(before.combos.get('overall')!.universe);
-    for (const [a, s] of before.combos.get('overall')!.scores) expect(u.combos.get('overall')!.scores.get(a)).toMatchObject({ score: s.score, percentiles: s.percentiles, universe: s.universe, family: LP_OVERALL });
-    expect(u.combos.get('overall')!.best[NVDAX]!.USDC!.address).toBe(before.combos.get('overall')!.best[NVDAX]!.USDC!.address);
-    expect(u.combos.get('overall')!.best[NVDAX]!.USDC!.dexId).toBe(before.combos.get('overall')!.best[NVDAX]!.USDC!.dexId);
-  });
-
-  it('a DEX that cannot refresh keeps the previous Overall ranking (refreshing, never re-ranked from the surviving DEXes) until it expires', async () => {
-    let t = Date.now();
-    const { core, script } = await seed({ windows: complete(ALL_WINDOWS), now: () => t, request: false });
-    const rankedAt = t;
-    const before = new Map(core.lpUniverse('1h', t).combos.get('overall')!.scores);
-    script.fail = { orca: 100_000 };
-    t += 61_000; // the next pass: Orca's pools are now past 60 s and could not be refreshed
-    await core.tick();
-    let u = core.lpUniverse('1h', t);
-    expect(u.stateByVenue.raydium).toEqual({ status: 'ranked', rankedAt: t }); // the venues that could refresh did
-    expect(u.combos.get('overall')!.state.USDC).toEqual({ status: 'refreshing', rankedAt });
-    for (const [a, s] of before) expect(u.combos.get('overall')!.scores.get(a)).toEqual(s); // same ranking, same scores — Orca's pools included
-    expect(u.combos.get('overall')!.scores.has(O_USDC)).toBe(true);
-    for (let i = 0; i < 61; i++) {
-      t += 60_000;
-      await core.tick();
-    }
-    u = core.lpUniverse('1h', t);
-    expect(u.combos.get('overall')!.state.USDC).toEqual({ status: 'expired', rankedAt });
-    expect(u.combos.get('overall')!.scores.size).toBe(0);
-    expect(u.stateByVenue.meteora!.status).toBe('ranked');
-  });
-
-  it('a Meteora-only scope never ranks or serves Overall', async () => {
-    const { api, core } = await seed({ windows: complete(ALL_WINDOWS), vars: { LIVE_DEX_SCOPE: 'meteora' } });
-    expect(core.lpUniverse('1h').combos.get('overall')!.state.USDC!.status).toBe('warming');
-    const list = await api<AssetListResponse>('/api/assets?timeframe=1h');
-    expect(list.items.every((a) => a.lpSelected === null)).toBe(true);
-    expect(list.lpSelectedState).toBeUndefined();
-  });
-
-  it('the card shows the OVERALL row only while all three DEXes are selected; its tooltip names the winning DEX and pool', async () => {
-    const { api } = await seed({ windows: complete(ALL_WINDOWS) });
-    const list = await api<AssetListResponse>('/api/assets?timeframe=1h');
-    const nv = list.items.find((a) => a.mint === NVDAX)!;
-    const best = nv.lpSelected!.usdc.best!;
-    const card = (dexes: readonly ('meteora' | 'raydium' | 'orca')[]) => renderToStaticMarkup(createElement(AssetCard, { a: nv, timeframe: '1h', lpReady: true, othersOpen: false, onToggleOthers: () => undefined, dexes }));
-    const html = card(['meteora', 'raydium', 'orca']);
-    expect(html).toContain('lpm-row is-overall');
-    expect(html).toContain(`Overall USDC LP Score · ${best.lp.score}`);
-    expect(html).toContain(`Best pool: ${best.dexName} · NVDAx / USDC`);
-    expect(html).toContain('Ranked against 5 traded USDC pools across Meteora, Raydium and Orca');
-    expect(html).toContain('OVERALL LP SCORE');
-    // Pool rows: the LP tooltip names the venue score and the Overall score apart.
-    expect(html).toContain('Venue LP Score · ');
-    expect(card(['meteora', 'raydium'])).not.toContain('is-overall');
-    expect(card(['meteora', 'raydium'])).not.toContain('Overall USDC LP Score');
-  });
-});
-
-describe('pool metrics over the selected DEXes (the DEX filter is the universe)', () => {
-  const FAM: Record<string, string> = { [M_USDC]: 'meteora', [T_M_USDC]: 'meteora', [M_SOL]: 'meteora', [R_USDC]: 'raydium', [T_R_USDC]: 'raydium', [R_SOL]: 'raydium', [R_SOL_SMALL]: 'raydium', [O_USDC]: 'orca', [T_O_SOL]: 'orca' };
-  const USDC_POOLS = [M_USDC, T_M_USDC, R_USDC, T_R_USDC, O_USDC];
-  const SOL_POOLS = [M_SOL, R_SOL, R_SOL_SMALL, T_O_SOL];
+describe('BEST through the API: a real visible pool, the same score as its DEX cell, and the LP Score sort', () => {
   const SEVEN = [['meteora'], ['raydium'], ['orca'], ['meteora', 'raydium'], ['meteora', 'orca'], ['raydium', 'orca'], ['meteora', 'raydium', 'orca']] as const;
-  const key = (dexes: readonly string[]) => (dexes.length === 3 ? 'overall' : dexes.join('+'));
-  const venueOf = (a: AssetListItem, f: string) => a.lpVenues.find((v) => v.family === f)!;
+  const cellOf = (a: AssetListItem, family: string, quote: 'SOL' | 'USDC') => {
+    const v = a.lpVenues.find((x) => x.family === family);
+    return (quote === 'SOL' ? v?.sol : v?.usdc) ?? null;
+  };
+  /** The highest venue score among the selected DEXes' cells (what BEST and the sort must equal). */
+  const highest = (a: AssetListItem, dexes: readonly string[], quote: 'SOL' | 'USDC') => {
+    const scores = dexes.map((f) => cellOf(a, f, quote)?.lp.score).filter((x): x is number => x !== undefined);
+    return scores.length > 0 ? Math.max(...scores) : null;
+  };
 
-  it('every multi-DEX selection is ranked in the background (no request), per quote, over exactly its DEXes\' pools', async () => {
-    const t = Date.now();
-    const { core } = await seed({ windows: complete(ALL_WINDOWS), now: () => t, request: false });
-    const u = core.lpUniverse('1h', t);
-    for (const dexes of SEVEN.filter((d) => d.length > 1)) {
-      const c = u.combos.get(key(dexes))!;
-      expect(c.state).toEqual({ SOL: { status: 'ranked', rankedAt: t }, USDC: { status: 'ranked', rankedAt: t } });
-      const inUsdc = USDC_POOLS.filter((a) => dexes.includes(FAM[a] as never));
-      const inSol = SOL_POOLS.filter((a) => dexes.includes(FAM[a] as never));
-      expect(c.universe).toEqual({ SOL: inSol.length, USDC: inUsdc.length });
-      // Exactly the selection's pools: an unselected DEX's pool is absent from the percentile universe.
-      expect([...c.scores.keys()].sort()).toEqual([...inUsdc, ...inSol].sort());
-      for (const sc of c.scores.values()) expect(sc.family).toBe(dexes.length === 3 ? LP_OVERALL : dexes.join('+'));
+  it('no cross-DEX percentile ranking exists: every served score is a venue score, and no combined field is returned', async () => {
+    const { api, core } = await seed({ windows: complete(ALL_WINDOWS) });
+    const u = core.lpUniverse('1h');
+    expect('combos' in u).toBe(false);
+    for (const s of u.scores.values()) expect(['meteora', 'raydium', 'orca']).toContain(s.family);
+    const list = await api<AssetListResponse>('/api/assets?timeframe=1h');
+    for (const a of list.items) expect('lpSelected' in a).toBe(false);
+    expect('lpSelectedState' in list).toBe(false);
+    const pools = await api<AssetPoolsResponse>(`/api/assets/${NVDAX}/pools?timeframe=1h`);
+    for (const p of pools.pools) {
+      expect('lpSelected' in p).toBe(false);
+      if (p.lp) expect(p.lp.family).toBe(p.family);
     }
   });
 
-  it('a two-DEX score excludes the third DEX completely, and the universe change moves the scores', async () => {
-    const t = Date.now();
-    const { core } = await seed({ windows: complete(ALL_WINDOWS), now: () => t, request: false });
-    const u = core.lpUniverse('1h', t);
-    const mo = u.combos.get('meteora+orca')!;
-    const all = u.combos.get('overall')!;
-    expect([...mo.scores.keys()].some((a) => FAM[a] === 'raydium')).toBe(false);
-    // Recomputed from the same pool inputs with the pure scorer (no Raydium input reaches it).
-    const pools = await testApp(core, { LIVE_DEX_SCOPE: 'tracked' })<AssetPoolsResponse>(`/api/assets/${NVDAX}/pools?timeframe=1h`);
-    expect(pools.pools.some((p) => p.family === 'raydium')).toBe(true);
-    expect(mo.scores.get(O_USDC)!.universe).toBe(3);
-    expect(all.scores.get(O_USDC)!.universe).toBe(5);
-    // Same pool, different universe: its percentiles are recomputed among the selected DEXes only.
-    expect(mo.scores.get(O_USDC)!.percentiles).not.toEqual(all.scores.get(O_USDC)!.percentiles);
-  });
-
-  it('all seven DEX selections through the API: LP Score from the selection\'s own ranking (one DEX = its venue ranking), never max(venue scores)', async () => {
+  it('all seven DEX selections: BEST is the selected DEXes\' highest venue cell (the same pool and score object); none for one DEX', async () => {
     const { api } = await seed({ windows: complete(ALL_WINDOWS) });
     for (const dexes of SEVEN) {
-      const list = await api<AssetListResponse>(`/api/assets?timeframe=1h&dex=${dexes.join(',')}&sort=lp:usdc&direction=desc`);
-      const nv = list.items.find((a) => a.mint === NVDAX)!;
-      if (dexes.length === 1) {
-        // One DEX: the venue-only universe; no combined row.
-        expect(nv.lpSelected).toBeNull();
-        expect(list.lpSelectedState).toBeUndefined();
-        const venue = venueOf(nv, dexes[0]).usdc;
-        const values = list.items.map((a) => venueOf(a, dexes[0]).usdc?.lp.score ?? null).filter((x): x is number => x !== null);
-        expect(values).toEqual([...values].sort((a, b) => b - a));
-        if (venue) expect(venue.lp.family).toBe(dexes[0]);
-        continue;
+      const list = await api<AssetListResponse>(`/api/assets?timeframe=1h&dex=${dexes.join(',')}`);
+      for (const a of list.items) {
+        if (dexes.length === 1) {
+          expect(a.lpBest).toBeNull();
+          continue;
+        }
+        expect(a.lpBest!.scope).toEqual([...dexes]);
+        for (const quote of ['SOL', 'USDC'] as const) {
+          const best = (quote === 'SOL' ? a.lpBest!.sol : a.lpBest!.usdc).best;
+          const want = highest(a, dexes, quote);
+          if (want === null) {
+            expect(best).toBeNull();
+            continue;
+          }
+          expect(best!.lp.score).toBe(want);
+          expect(dexes).toContain(best!.family as never); // a selected DEX's pool
+          expect(best!.lp.family).toBe(best!.family); // its own venue score, never a combined universe
+          expect(best).toEqual(cellOf(a, best!.family, quote)); // exactly that DEX's cell: same pool, same score
+        }
       }
-      expect(nv.lpSelected!.scope).toEqual([...dexes]);
-      expect(list.lpSelectedState!.USDC!.status).toBe('ranked');
-      expect(list.lpSelectedUniverse!.USDC).toBe(USDC_POOLS.filter((a) => dexes.includes(FAM[a] as never)).length);
-      const best = nv.lpSelected!.usdc.best!;
-      expect(dexes).toContain(best.family as never); // the winning pool is on a selected DEX
-      expect(best.lp.family).toBe(dexes.length === 3 ? LP_OVERALL : dexes.join('+'));
-      // The sort orders by the selection's scores.
-      const values = list.items.map((a) => a.lpSelected!.usdc.best?.lp.score ?? null).filter((x): x is number => x !== null);
-      expect(values).toEqual([...values].sort((a, b) => b - a));
+    }
+    // The worked example: NVDAx USDC with Meteora + Orca is the higher of those two cells, Raydium never enters.
+    const nv = (await api<AssetListResponse>('/api/assets?timeframe=1h&dex=meteora,orca')).items.find((a) => a.mint === NVDAX)!;
+    const m = cellOf(nv, 'meteora', 'USDC')!;
+    const o = cellOf(nv, 'orca', 'USDC')!;
+    expect(nv.lpBest!.usdc.best!.address).toBe((o.lp.score > m.lp.score || (o.lp.score === m.lp.score && o.lp.lpFeesUsd > m.lp.lpFeesUsd) ? o : m).address);
+  });
+
+  it('the BEST pool is always one of the card\'s visible top rows, showing the same score', async () => {
+    const { api } = await seed({ windows: complete(ALL_WINDOWS) });
+    for (const dexes of SEVEN.filter((d) => d.length > 1)) {
+      const list = await api<AssetListResponse>(`/api/assets?timeframe=1h&dex=${dexes.join(',')}`);
+      for (const a of list.items) {
+        for (const quote of ['SOL', 'USDC'] as const) {
+          const best = (quote === 'SOL' ? a.lpBest!.sol : a.lpBest!.usdc).best;
+          if (!best) continue;
+          const row = a.venues.find((v) => v.family === best.family)?.[quote === 'SOL' ? 'sol' : 'usdc'];
+          expect(row?.address).toBe(best.address);
+          expect(row!.lp!.score).toBe(best.lp.score);
+        }
+      }
     }
   });
 
-  it('one DEX selected: the USDC LP Score sort equals that venue\'s own scores', async () => {
+  // R_SOL trades more (20k) but R_SOL_SMALL (15k on a third of the TVL) has the higher Raydium LP Score.
+  const PROMOTE = { ...ALL_WINDOWS, [R_SOL_SMALL]: 15_000 };
+
+  it('each DEX × quote top row is that venue\'s highest-scoring pool, promoted over a higher-volume pool, which moves to Other pools', async () => {
+    const { api } = await seed({ windows: complete(PROMOTE) });
+    const pools = await api<AssetPoolsResponse>(`/api/assets/${NVDAX}/pools?timeframe=1h`);
+    const by = new Map(pools.pools.map((p) => [p.address, p]));
+    // Precondition: volume and LP Score disagree on the Raydium SOL pools.
+    expect(by.get(R_SOL)!.volumes['1h']!).toBeGreaterThan(by.get(R_SOL_SMALL)!.volumes['1h']!);
+    expect(by.get(R_SOL_SMALL)!.lp!.score).toBeGreaterThan(by.get(R_SOL)!.lp!.score);
+    const ray = pools.venues!.find((v) => v.family === 'raydium')!;
+    expect(ray.sol).toBe(R_SOL_SMALL);
+    expect(ray.others).toContain(R_SOL);
+    expect(ray.others).not.toContain(R_SOL_SMALL);
+    const nv = (await api<AssetListResponse>('/api/assets?timeframe=1h')).items.find((a) => a.mint === NVDAX)!;
+    expect(nv.venues.find((v) => v.family === 'raydium')!.sol!.address).toBe(R_SOL_SMALL);
+    expect(cellOf(nv, 'raydium', 'SOL')!.address).toBe(R_SOL_SMALL);
+    // Every venue × quote: the top row is the highest-scoring pool of that venue and quote (when any is scored).
+    for (const v of pools.venues!) {
+      for (const quote of ['SOL', 'USDC'] as const) {
+        const top = quote === 'SOL' ? v.sol : v.usdc;
+        const scored = pools.pools.filter((p) => p.family === v.family && p.quoteKind === quote && p.lp);
+        if (scored.length === 0) continue;
+        expect(by.get(top!)!.lp!.score).toBe(Math.max(...scored.map((p) => p.lp!.score)));
+        expect(top).toBe(cellOf(nv, v.family, quote)!.address);
+      }
+    }
+  });
+
+  it('LP Score sorts order every asset by the exact score of its BEST pool (one DEX: its venue score); unscored last', async () => {
+    const { api } = await seed({ windows: complete(PROMOTE) });
+    for (const dexes of SEVEN) {
+      for (const quote of ['sol', 'usdc'] as const) {
+        const Q = quote === 'sol' ? 'SOL' : 'USDC';
+        for (const dir of ['desc', 'asc'] as const) {
+          const list = await api<AssetListResponse>(`/api/assets?timeframe=1h&dex=${dexes.join(',')}&sort=lp:${quote}&direction=${dir}`);
+          const shown = list.items.map((a) => (dexes.length > 1 ? ((Q === 'SOL' ? a.lpBest!.sol : a.lpBest!.usdc).best?.lp.score ?? null) : (cellOf(a, dexes[0], Q)?.lp.score ?? null)));
+          // The sort key is the displayed score itself.
+          expect(shown).toEqual(list.items.map((a) => highest(a, dexes, Q)));
+          const scored = shown.filter((x): x is number => x !== null);
+          expect(scored).toEqual([...scored].sort((a, b) => (dir === 'desc' ? b - a : a - b)));
+          expect(shown.slice(scored.length).every((x) => x === null)).toBe(true);
+        }
+      }
+    }
+  });
+
+  it('one DEX selected: the LP Score sort equals that venue\'s own sort', async () => {
     const { api } = await seed({ windows: complete(ALL_WINDOWS) });
     for (const f of ['meteora', 'raydium', 'orca'] as const) {
       const viaPoolSort = await api<AssetListResponse>(`/api/assets?timeframe=1h&dex=${f}&sort=lp:usdc&direction=desc`);
@@ -1370,50 +1182,352 @@ describe('pool metrics over the selected DEXes (the DEX filter is the universe)'
     }
   });
 
-  // LP fees, pool volume and Vol/TVL: the highest single pool among the SELECTED DEXes. With all three, NVDAx's USDC
-  // volume winner is Raydium (60k); with Meteora + Orca selected, Raydium never enters.
-  it('LP fees, pool volume and Vol/TVL winners respect the selected DEXes: the highest single pool among them, never a sum', async () => {
-    const { api } = await seed({ windows: complete(ALL_WINDOWS) });
-    const pools = (await api<AssetPoolsResponse>(`/api/assets/${NVDAX}/pools?timeframe=1h`)).pools.filter((p) => p.quoteKind === 'USDC');
-    const figure = { lpFees: (p: (typeof pools)[number]) => p.fees['1h']!.usd, poolVolume: (p: (typeof pools)[number]) => p.volumes['1h']!, volTvl: (p: (typeof pools)[number]) => p.volumes['1h']! / p.liquidityUsd! };
-    const all = (await api<AssetListResponse>('/api/assets?timeframe=1h')).items.find((a) => a.mint === NVDAX)!.lpSelected!.usdc;
-    expect(all.poolVolume!.family).toBe('raydium');
-    for (const dexes of SEVEN.filter((d) => d.length > 1)) {
-      const nv = (await api<AssetListResponse>(`/api/assets?timeframe=1h&dex=${dexes.join(',')}`)).items.find((a) => a.mint === NVDAX)!.lpSelected!.usdc;
-      const candidates = pools.filter((p) => dexes.includes(p.family as never));
-      for (const metric of ['lpFees', 'poolVolume', 'volTvl'] as const) {
-        const best = candidates.reduce((b, p) => (figure[metric](p) > figure[metric](b) ? p : b));
-        expect(nv[metric]).toMatchObject({ address: best.address, family: best.family });
-        expect(nv[metric]!.value).toBeCloseTo(figure[metric](best), 6);
-        expect(nv[metric]!.value).toBeLessThan(candidates.reduce((s, p) => s + figure[metric](p), 0) + (candidates.length === 1 ? 1 : 0));
-      }
+  it('a selected DEX without a ranking is left out of BEST (and of the sort) and named; it never blocks the others', async () => {
+    let t = Date.now();
+    const { api, core, script } = await seed({ windows: complete(ALL_WINDOWS), now: () => t });
+    script.fail = { orca: 100_000 };
+    for (let i = 0; i < 62; i++) {
+      t += 60_000;
+      await core.tick();
     }
-    // Meteora + Orca: Raydium's larger pool is excluded from every metric.
-    const mo = (await api<AssetListResponse>('/api/assets?timeframe=1h&dex=meteora,orca')).items.find((a) => a.mint === NVDAX)!.lpSelected!.usdc;
-    for (const metric of ['lpFees', 'poolVolume', 'volTvl'] as const) expect(mo[metric]!.family).not.toBe('raydium');
-    // The pool-metric sorts read the same winners for the selection.
-    for (const [k, metric] of [['lp_fees', 'lpFees'], ['pool_volume', 'poolVolume'], ['vol_tvl', 'volTvl']] as const) {
-      const sorted = await api<AssetListResponse>(`/api/assets?timeframe=1h&dex=meteora,orca&sort=${k}:usdc&direction=desc`);
-      const v = sorted.items.map((a) => a.lpSelected!.usdc[metric]?.value ?? null).filter((x): x is number => x !== null);
-      expect(v).toEqual([...v].sort((a, b) => b - a));
-    }
-    // One DEX: the same metric sort ranks that DEX's pools only.
-    const orcaOnly = await api<AssetListResponse>('/api/assets?timeframe=1h&dex=orca&sort=pool_volume:usdc&direction=desc');
-    expect(orcaOnly.items[0]!.mint).toBe(NVDAX); // its Orca USDC pool (30k) is the only Orca USDC pool
+    expect(core.lpUniverse('1h', t).stateByVenue.orca!.status).toBe('expired');
+    const list = await api<AssetListResponse>('/api/assets?timeframe=1h&dex=meteora,orca&sort=lp:usdc');
+    const nv = list.items.find((a) => a.mint === NVDAX)!;
+    expect(nv.lpBest!.usdc.unranked).toEqual(['orca']);
+    expect(nv.lpBest!.usdc.best!.family).toBe('meteora');
+    expect(nv.lpBest!.usdc.best).toEqual(cellOf(nv, 'meteora', 'USDC'));
   });
 
-  it('the card\'s combined row follows the selection: SELECTED for two DEXes (ranked across exactly them), none for one', async () => {
+  // Each metric: the winner is the single highest pool among the selected DEXes, never the sum across them.
+  const winners = [
+    ['raydium', { ...ALL_WINDOWS, [R_USDC]: 600_000, [O_USDC]: 1_000 }],
+    ['orca', { ...ALL_WINDOWS, [O_USDC]: 200_000 }],
+    ['meteora', { ...ALL_WINDOWS, [R_USDC]: 1_000, [O_USDC]: 1_000 }],
+  ] as const;
+  for (const [family, windows] of winners) {
+    it(`LP fees, pool volume and Vol/TVL take the single highest pool — here on ${family} — never a sum`, async () => {
+      const { api } = await seed({ windows: complete(windows) });
+      const pools = (await api<AssetPoolsResponse>(`/api/assets/${NVDAX}/pools?timeframe=1h`)).pools.filter((p) => p.quoteKind === 'USDC');
+      const o = (await api<AssetListResponse>('/api/assets?timeframe=1h')).items.find((a) => a.mint === NVDAX)!.lpBest!.usdc;
+      const figures = {
+        lpFees: pools.map((p) => [p, p.fees['1h']!.usd] as const),
+        poolVolume: pools.map((p) => [p, p.volumes['1h']!] as const),
+        volTvl: pools.map((p) => [p, p.volumes['1h']! / p.liquidityUsd!] as const),
+      };
+      for (const [metric, list] of Object.entries(figures) as [keyof typeof figures, (typeof figures)['lpFees']][]) {
+        const [best, value] = list.reduce((b, x) => (x[1] > b[1] ? x : b));
+        expect(o[metric]).toMatchObject({ address: best.address, family, dexName: best.familyName, pair: 'NVDAx / USDC' });
+        expect(o[metric]!.value).toBeCloseTo(value, 6);
+        expect(o[metric]!.value).toBeLessThan(list.reduce((s, x) => s + x[1], 0));
+      }
+      for (const [key, metric] of [['lp_fees', 'lpFees'], ['pool_volume', 'poolVolume'], ['vol_tvl', 'volTvl']] as const) {
+        const sorted = await api<AssetListResponse>(`/api/assets?timeframe=1h&sort=${key}:usdc&direction=desc`);
+        const v = sorted.items.map((a) => a.lpBest!.usdc[metric]?.value ?? null).filter((x): x is number => x !== null);
+        expect(v).toEqual([...v].sort((a, b) => b - a));
+      }
+    });
+  }
+
+  it('with Meteora + Orca selected, a larger Raydium pool never wins a metric', async () => {
     const { api } = await seed({ windows: complete(ALL_WINDOWS) });
+    const mo = (await api<AssetListResponse>('/api/assets?timeframe=1h&dex=meteora,orca')).items.find((a) => a.mint === NVDAX)!.lpBest!.usdc;
+    for (const metric of ['lpFees', 'poolVolume', 'volTvl'] as const) expect(mo[metric]!.family).not.toBe('raydium');
+  });
+
+  it('a restart restores venue rankings only; cross-DEX checkpoints of the earlier version are found as stale and never served', async () => {
+    const stored = new Map<string, unknown>();
+    const saveRanking = async (r: LpRanking) => {
+      for (const [k, v] of Object.entries(encodeRanking(r))) stored.set(k, v);
+    };
+    const { core } = await seed({ windows: complete(ALL_WINDOWS), saveRanking });
+    expect([...stored.keys()].every((k) => /^lp:rank:v1:(5m|1h|6h|24h):(meteora|raydium|orca)(:\d+)?$/.test(k))).toBe(true);
+    // An earlier version's checkpoint ('overall-usdc', 'meteora+orca-sol').
+    const venue = decodeRankings(stored).find((r) => r.tf === '1h' && r.family === 'orca')!;
+    for (const family of ['overall-usdc', 'meteora+orca-sol']) for (const [k, v] of Object.entries(encodeRanking({ ...venue, family }))) stored.set(k, v);
+    const stale = staleRankingKeys(stored.keys());
+    expect(stale.length).toBeGreaterThanOrEqual(4);
+    expect(stale.every((k) => k.includes('overall-usdc') || k.includes('meteora+orca-sol'))).toBe(true);
+    const fresh = liveCore({ windows: complete(ALL_WINDOWS) });
+    const venues = decodeRankings(stored).filter((r) => ['meteora', 'raydium', 'orca'].includes(r.family)).length;
+    expect(fresh.restoreRankings(decodeRankings(stored))).toBe(venues); // the stale ones are skipped
+    const before = core.lpUniverse('1h');
+    const u = fresh.lpUniverse('1h');
+    for (const [a, s] of before.scores) expect(u.scores.get(a)).toMatchObject({ score: s.score, family: s.family });
+  });
+
+  // MIN LP FEES: filter → eligible pools → the highest existing venue score. R_SOL_SMALL has the higher Raydium score
+  // but the lower fees; with a floor between the two, R_SOL (lower score, higher fees) is the eligible winner.
+  const floorBetween = async (api: Awaited<ReturnType<typeof seed>>['api']) => {
+    const pools = await api<AssetPoolsResponse>(`/api/assets/${NVDAX}/pools?timeframe=1h`);
+    const hi = pools.pools.find((p) => p.address === R_SOL_SMALL)!;
+    const lo = pools.pools.find((p) => p.address === R_SOL)!;
+    expect(hi.lp!.score).toBeGreaterThan(lo.lp!.score);
+    expect(hi.fees['1h']!.usd).toBeLessThan(lo.fees['1h']!.usd);
+    return { hi, lo, floor: Math.round(((hi.fees['1h']!.usd + lo.fees['1h']!.usd) / 2) * 100) / 100 };
+  };
+
+  it('MIN LP FEES: a higher-scoring pool below the floor is not the winner; the qualifying pool is the cell, the top row and BEST, with its own score', async () => {
+    const { api } = await seed({ windows: complete(PROMOTE) });
+    const { hi, lo, floor } = await floorBetween(api);
+    const nv = (await api<AssetListResponse>(`/api/assets?timeframe=1h&dex=raydium,orca&minFees=${floor}`)).items.find((a) => a.mint === NVDAX)!;
+    // Venue cell: the eligible winner and its published score (not re-scored: the same number its row shows unfiltered).
+    expect(cellOf(nv, 'raydium', 'SOL')!.address).toBe(R_SOL);
+    expect(cellOf(nv, 'raydium', 'SOL')!.lp.score).toBe(lo.lp!.score);
+    expect(cellOf(nv, 'raydium', 'SOL')!.lp).toEqual(lo.lp);
+    // Promoted row: the same pool and score.
+    const row = nv.venues.find((v) => v.family === 'raydium')!.sol!;
+    expect(row.address).toBe(R_SOL);
+    expect(row.lp!.score).toBe(lo.lp!.score);
+    // BEST (Raydium + Orca; NVDAx has no Orca SOL pool): the same pool and score — never the 'hi' score above the floor.
+    expect(nv.lpBest!.sol.best).toEqual(cellOf(nv, 'raydium', 'SOL'));
+    expect(nv.lpBest!.sol.best!.lp.score).not.toBe(hi.lp!.score);
+    // Every winner the card names reaches the floor (scores, BEST and the metric winners).
+    for (const quote of ['sol', 'usdc'] as const) {
+      const part = nv.lpBest![quote];
+      if (part.best) expect(part.best.lp.lpFeesUsd).toBeGreaterThanOrEqual(floor);
+      for (const m of [part.lpFees, part.poolVolume, part.volTvl]) if (m) expect([R_USDC, R_SOL, O_USDC]).toContain(m.address);
+    }
+    for (const v of nv.lpVenues) for (const c of [v.sol, v.usdc]) if (c) expect(c.lp.lpFeesUsd).toBeGreaterThanOrEqual(floor);
+  });
+
+  it('MIN LP FEES: the LP Score sort uses the eligible winner\'s score; removing the filter restores the original winner everywhere', async () => {
+    const { api } = await seed({ windows: complete(PROMOTE) });
+    const { hi, lo, floor } = await floorBetween(api);
+    for (const dexes of [['raydium'], ['raydium', 'orca'], ['meteora', 'raydium', 'orca']] as const) {
+      const filtered = await api<AssetListResponse>(`/api/assets?timeframe=1h&dex=${dexes.join(',')}&minFees=${floor}&sort=lp:sol&direction=desc`);
+      const shown = filtered.items.map((a) => (dexes.length > 1 ? (a.lpBest!.sol.best?.lp.score ?? null) : (cellOf(a, dexes[0], 'SOL')?.lp.score ?? null)));
+      expect(shown).toEqual(filtered.items.map((a) => highest(a, dexes, 'SOL')));
+      const scored = shown.filter((x): x is number => x !== null);
+      expect(scored).toEqual([...scored].sort((a, b) => b - a));
+      expect(cellOf(filtered.items.find((a) => a.mint === NVDAX)!, 'raydium', 'SOL')!.lp.score).toBe(lo.lp!.score);
+    }
+    // No filter: the higher-scoring pool is back as the cell, the top row and BEST.
+    const plain = (await api<AssetListResponse>('/api/assets?timeframe=1h&dex=raydium,orca')).items.find((a) => a.mint === NVDAX)!;
+    expect(cellOf(plain, 'raydium', 'SOL')!.address).toBe(R_SOL_SMALL);
+    expect(cellOf(plain, 'raydium', 'SOL')!.lp.score).toBe(hi.lp!.score);
+    expect(plain.venues.find((v) => v.family === 'raydium')!.sol!.address).toBe(R_SOL_SMALL);
+    expect(plain.lpBest!.sol.best!.address).toBe(R_SOL_SMALL);
+  });
+
+  it('MIN LP FEES: the pools endpoint picks the same eligible top row (Other pools never repeat it); scores and universes are untouched', async () => {
+    const { api, core } = await seed({ windows: complete(PROMOTE) });
+    const { floor } = await floorBetween(api);
+    const before = core.lpUniverse('1h');
+    const scores = new Map(before.scores);
+    const unfiltered = await api<AssetListResponse>('/api/assets?timeframe=1h');
+    const pools = await api<AssetPoolsResponse>(`/api/assets/${NVDAX}/pools?timeframe=1h&minFees=${floor}`);
+    const ray = pools.venues!.find((v) => v.family === 'raydium')!;
+    expect(ray.sol).toBe(R_SOL);
+    expect(ray.others).not.toContain(R_SOL);
+    expect(ray.others).not.toContain(R_SOL_SMALL); // below the floor: not an opportunity under this filter
+    // The filter chooses among published scores; it never re-ranks: same scores, same universes.
+    const filtered = await api<AssetListResponse>(`/api/assets?timeframe=1h&minFees=${floor}`);
+    expect(filtered.lpUniverseByVenue).toEqual(unfiltered.lpUniverseByVenue);
+    const after = core.lpUniverse('1h');
+    expect(after.scores.size).toBe(scores.size);
+    for (const [a, s] of scores) expect(after.scores.get(a)).toEqual(s);
+    for (const p of pools.pools) if (p.lp) expect(p.lp).toEqual(scores.get(p.address));
+  });
+
+  it('a Meteora-only scope has no BEST row', async () => {
+    const { api } = await seed({ windows: complete(ALL_WINDOWS), vars: { LIVE_DEX_SCOPE: 'meteora' } });
+    const list = await api<AssetListResponse>('/api/assets?timeframe=1h');
+    expect(list.items.every((a) => a.lpBest === null)).toBe(true);
+  });
+
+  it('the card: a BEST row naming the winning DEX and pool with its own score, the winning row tagged BEST; nothing for one DEX', async () => {
+    const { api } = await seed({ windows: complete(PROMOTE) });
+    const card = (a: AssetListItem, dexes: readonly ('meteora' | 'raydium' | 'orca')[]) => renderToStaticMarkup(createElement(AssetCard, { a, timeframe: '1h', lpReady: true, othersOpen: false, onToggleOthers: () => undefined, dexes }));
     const nv = (await api<AssetListResponse>('/api/assets?timeframe=1h&dex=meteora,orca')).items.find((a) => a.mint === NVDAX)!;
-    const card = (dexes: readonly ('meteora' | 'raydium' | 'orca')[], a = nv) => renderToStaticMarkup(createElement(AssetCard, { a, timeframe: '1h', lpReady: true, othersOpen: false, onToggleOthers: () => undefined, dexes }));
-    const html = card(['meteora', 'orca']);
-    expect(html).toContain('lpm-row is-overall');
-    expect(html).toContain('>SELECTED<');
-    expect(html).toContain('Selected-DEX USDC LP Score · ');
-    expect(html).toContain('Ranked against 3 traded USDC pools across Meteora and Orca');
+    const best = nv.lpBest!.usdc.best!;
+    const html = card(nv, ['meteora', 'orca']);
+    expect(html).toContain('lpm-row is-best');
+    expect(html).toContain('>BEST<');
+    expect(html).toContain(`BEST USDC · ${best.lp.score} — ${best.dexName}`);
+    expect(html).toContain(`Pool: NVDAx / USDC · ${best.dexName}`);
+    expect(html).toContain('Not a cross-DEX ranking');
+    expect(html).not.toMatch(/OVERALL|SELECTED|Selected-DEX|Overall USDC/);
+    // The winning pool's visible row carries the BEST tag.
+    expect(html.match(/class="best-tag"/g)?.length).toBe([nv.lpBest!.sol.best, nv.lpBest!.usdc.best].filter(Boolean).length);
     // The venue rows stay.
-    expect(html).toContain('dex-raydium');
+    expect(html).toContain('lpm-row dex-meteora');
+    // Header layout: the figures strip (market figures, then the underlying block) sits between identity and trend.
+    expect(html).toMatch(/<div class="card-figs"><dl class="card-market">[\s\S]*?<\/dl><dl class="card-under[^"]*">[\s\S]*?<\/dl><\/div><div class="card-spark">/);
     const one = (await api<AssetListResponse>('/api/assets?timeframe=1h&dex=orca')).items.find((a) => a.mint === NVDAX)!;
-    expect(card(['orca'], one)).not.toContain('is-overall');
+    const single = card(one, ['orca']);
+    expect(single).not.toContain('is-best');
+    expect(single).not.toContain('best-tag');
+  });
+});
+
+describe('Raydium / Orca "0 of 20" regression: a stream outage or an asset without a pool is never an insufficient universe', () => {
+  const R_O = [R_USDC, R_SOL, R_SOL_SMALL, O_USDC, T_R_USDC, T_O_SOL];
+  const card = (a: AssetListItem, timeframe: '5m' | '1h' = '5m') => renderToStaticMarkup(createElement(AssetCard, { a, timeframe, lpReady: true, othersOpen: false, onToggleOthers: () => undefined }));
+  /** The collector: every Raydium / Orca pool observed; `down` = its stream is not connected (no window view at all). */
+  const stream = () => {
+    const s = { down: false };
+    const windows: Windows = (a, n) => (s.down ? null : complete(ALL_WINDOWS)(a, n));
+    return { s, windows, tracked: (a: string) => R_O.includes(a) };
+  };
+  /** One venue's matrix row (the fixture's Meteora universe is tiny, so only Raydium / Orca rows are asserted). */
+  const rowOf = (html: string, family: string) => {
+    const at = html.indexOf(`lpm-row dex-${family}`);
+    expect(at).toBeGreaterThan(0);
+    return html.slice(at, html.indexOf('</div>', at));
+  };
+
+  it('stream outage: no empty ranking is published or checkpointed; the last valid ranking stays, then the state says "data unavailable", never "0 of 20"', async () => {
+    let t = Date.now();
+    const stored = new Map<string, unknown>();
+    const saveRanking = async (r: LpRanking) => {
+      for (const [k, v] of Object.entries(encodeRanking(r))) stored.set(k, v);
+    };
+    const { s, windows, tracked } = stream();
+    const { api, core } = await seed({ windows, tracked, now: () => t, saveRanking });
+    await api<AssetListResponse>('/api/assets?timeframe=5m');
+    t += 61_000;
+    await core.tick();
+    const ok = await api<AssetListResponse>('/api/assets?timeframe=5m');
+    expect(ok.lpStateByVenue!.raydium).toMatchObject({ status: 'ranked' });
+    const universe = { raydium: ok.lpUniverseByVenue.raydium!, orca: ok.lpUniverseByVenue.orca! };
+    expect(universe.raydium).toBeGreaterThan(0);
+    expect(universe.orca).toBeGreaterThan(0);
+    const scoreOf = (l: AssetListResponse) => l.items.find((a) => a.mint === NVDAX)!.lpVenues.find((v) => v.family === 'raydium')!.usdc!.lp.score;
+    const score = scoreOf(ok);
+
+    // The stream goes down (production 2 Nov 2026: the keyless WebSocket refused every connection with HTTP 401).
+    s.down = true;
+    for (let i = 0; i < 3; i++) {
+      t += 61_000;
+      await core.tick();
+    }
+    const out = await api<AssetListResponse>('/api/assets?timeframe=5m');
+    for (const f of ['raydium', 'orca'] as const) {
+      // Never an empty population ranked as "complete": the previous ranking is still served, its count unchanged.
+      expect(out.lpStateByVenue![f]).toMatchObject({ status: 'refreshing', shortWindows: 'unavailable' });
+      expect(out.lpUniverseByVenue[f]).toBe(universe[f]);
+      expect(out.lpReadyByVenue[f]).toBe(true);
+    }
+    expect(scoreOf(out)).toBe(score);
+    // Meteora has no on-chain windows: unaffected.
+    expect(out.lpStateByVenue!.meteora).toMatchObject({ status: 'ranked' });
+    expect(out.lpStateByVenue!.meteora!.shortWindows).toBeUndefined();
+    // Nothing empty was checkpointed: a restart cannot bring an outage's "0 of 20" back.
+    for (const r of decodeRankings(stored)) if (r.family !== 'meteora' && r.tf !== '24h') expect(r.universe).toBeGreaterThan(0);
+
+    // Past the 5M ranking's lifetime, still down: the venue says the data is unavailable — not "insufficient universe".
+    t += LP_RETAIN_MS['5m'];
+    await core.tick();
+    const later = await api<AssetListResponse>('/api/assets?timeframe=5m');
+    expect(later.lpStateByVenue!.raydium).toMatchObject({ status: 'expired', shortWindows: 'unavailable' });
+    const nv = later.items.find((a) => a.mint === NVDAX)!;
+    expect(nv.lpVenues.find((v) => v.family === 'raydium')).toMatchObject({ ready: false, shortWindows: 'unavailable', usdc: null, sol: null });
+    const html = card(nv);
+    for (const f of ['raydium', 'orca']) {
+      expect(rowOf(html, f)).toContain('5M on-chain data unavailable · stream not connected');
+      expect(rowOf(html, f)).not.toContain('insufficient universe');
+      expect(rowOf(html, f)).not.toMatch(/0 of 20/);
+    }
+    // Pool rows: in the observation set, stream down — not "outside the live observation set".
+    const pools = await api<AssetPoolsResponse>(`/api/assets/${NVDAX}/pools?timeframe=5m`);
+    const ray = pools.pools.find((p) => p.address === R_USDC)!;
+    expect(ray.windowsDown).toBe(true);
+    expect(ray.lpReason).toContain('on-chain data unavailable');
+    expect(ray.lpReason).not.toContain('outside');
+    expect(html).not.toContain('not currently monitored');
+
+    // The stream returns: windows complete again, a ranking is published at once with the real population.
+    s.down = false;
+    t += 61_000;
+    await core.tick();
+    const back = await api<AssetListResponse>('/api/assets?timeframe=5m');
+    expect(back.lpStateByVenue!.raydium).toMatchObject({ status: 'ranked' });
+    expect(back.lpStateByVenue!.raydium!.shortWindows).toBeUndefined();
+    expect(back.lpUniverseByVenue.raydium).toBe(universe.raydium);
+  });
+
+  it('an asset with no scoreable pool on a DEX whose universe is large enough shows its own reason, never "N of 20 pools traded"', async () => {
+    // TTWO's Raydium pool is outside the observation set (no window); NVDAx's three Raydium pools are scored. The
+    // fixture's minimum is set to those three — the stand-in for a production universe of more than 20 traded pools.
+    const windows: Windows = (a, n) => (a === T_R_USDC ? null : complete(ALL_WINDOWS)(a, n));
+    const { api, core } = await seed({ windows, tracked: (a) => R_O.includes(a) && a !== T_R_USDC, minUniverse: 3 });
+    await api<AssetListResponse>('/api/assets?timeframe=1h');
+    await core.tick();
+    const list = await api<AssetListResponse>('/api/assets?timeframe=1h');
+    expect(list.lpUniverseByVenue.raydium).toBe(3);
+    const tt = list.items.find((a) => a.mint === TTWO)!;
+    const ray = tt.lpVenues.find((v) => v.family === 'raydium')!;
+    expect(ray).toMatchObject({ ready: true, universe: 3, usdc: null, sol: null });
+    // The card with that venue's production-sized population (34 traded Raydium pools): TTWO's own reason.
+    const big = { ...tt, lpVenues: tt.lpVenues.map((v) => (v.family === 'raydium' ? { ...v, universe: 34 } : v)) };
+    const row = rowOf(card(big, '1h'), 'raydium');
+    expect(row).not.toContain('insufficient universe');
+    expect(row).not.toMatch(/\d+ of \d+ pools traded/);
+    expect(row).toContain('not monitored');
+    // Its pool row says the same (asset-local), never the DEX-wide population.
+    const pools = await api<AssetPoolsResponse>(`/api/assets/${TTWO}/pools?timeframe=1h`);
+    expect(pools.pools.find((p) => p.address === T_R_USDC)!.lpReason).toContain('not currently monitored');
+    // And the pure matrix with a production-sized universe (34 ≥ 20) and no pool for this asset: the asset's own state.
+    const m = renderToStaticMarkup(
+      createElement(LpMatrix, {
+        venues: [{ family: 'raydium', name: 'Raydium', ready: true, status: 'ranked', rankedAt: Date.now(), universe: 34, sol: null, usdc: null }],
+        quotes: ['SOL', 'USDC'],
+        timeframe: '5m',
+        states: { raydium: { kind: 'no_pool', text: 'no 5M figure for these 2 pools right now', short: 'no 5M figure' } },
+      }),
+    );
+    expect(m).toContain('no 5M figure for these 2 pools right now');
+    expect(m).not.toMatch(/insufficient|of 20/);
+    // A genuinely small universe (healthy windows) still says so, with the count.
+    const small = renderToStaticMarkup(createElement(LpMatrix, { venues: [{ family: 'orca', name: 'Orca', ready: true, status: 'ranked', rankedAt: Date.now(), universe: 7, sol: null, usdc: null }], quotes: ['SOL', 'USDC'], timeframe: '5m' }));
+    expect(small).toContain('insufficient universe · 7 of 20 pools traded');
+  });
+
+  it('valid Raydium and Orca scores are restored after a restart (every timeframe); an empty checkpoint is not', async () => {
+    const stored = new Map<string, unknown>();
+    const saveRanking = async (r: LpRanking) => {
+      for (const [k, v] of Object.entries(encodeRanking(r))) stored.set(k, v);
+    };
+    const { core } = await seed({ windows: complete(ALL_WINDOWS), saveRanking });
+    const before = core.lpUniverse('1h');
+    // An earlier version's outage checkpoint: 5M Orca with an empty population.
+    for (const [k, v] of Object.entries(encodeRanking({ tf: '5m', family: 'orca', at: Date.now(), universe: 0, pools: [] }))) stored.set(k, v);
+    const fresh = liveCore({ windows: complete(ALL_WINDOWS) });
+    expect(fresh.restoreRankings(decodeRankings(stored))).toBe(11);
+    for (const tf of ['1h', '6h', '24h'] as const) {
+      const u = fresh.lpUniverse(tf);
+      for (const f of ['raydium', 'orca']) {
+        expect(u.readyByVenue[f]).toBe(true);
+        expect(u.universeByVenue[f]).toBeGreaterThan(0);
+      }
+    }
+    const u = fresh.lpUniverse('1h');
+    expect(u.bestByVenue[NVDAX]!.raydium!.USDC!.score.score).toBe(before.bestByVenue[NVDAX]!.raydium!.USDC!.score.score);
+    expect(u.bestByVenue[NVDAX]!.orca!.USDC!.score.score).toBe(before.bestByVenue[NVDAX]!.orca!.USDC!.score.score);
+    expect(u.bestByVenue[TTWO]!.orca!.SOL!.address).toBe(T_O_SOL);
+    // 5M Orca: never ranked in this object (the empty checkpoint was skipped) — warming, not "0 of 20".
+    expect(fresh.lpUniverse('5m').stateByVenue.orca!.status).toBe('warming');
+  });
+
+  it('removing the combined ranking scopes never deletes a venue ranking (heads or chunks)', () => {
+    const keys = ['5m', '1h', '6h', '24h'].flatMap((tf) => ['meteora', 'raydium', 'orca'].flatMap((f) => [`${RANKING_PREFIX}${tf}:${f}`, `${RANKING_PREFIX}${tf}:${f}:0`, `${RANKING_PREFIX}${tf}:${f}:1`]));
+    const old = ['overall-sol', 'overall-usdc', 'meteora+raydium-sol', 'raydium+orca-usdc'].flatMap((s) => [`${RANKING_PREFIX}5m:${s}`, `${RANKING_PREFIX}5m:${s}:0`]);
+    const stale = staleRankingKeys([...keys, ...old]);
+    expect(stale.sort()).toEqual(old.sort());
+    for (const k of keys) expect(stale).not.toContain(k);
+  });
+
+  it('venue ranking counts are independent of BEST, DEX selection and filter-aware winner selection', async () => {
+    const t = Date.now();
+    const { api } = await seed({ windows: complete({ ...ALL_WINDOWS, [R_SOL_SMALL]: 15_000 }), now: () => t });
+    const base = await api<AssetListResponse>('/api/assets?timeframe=1h');
+    for (const q of ['dex=raydium,orca', 'dex=meteora,raydium,orca&sort=lp:sol&direction=desc', 'dex=raydium,orca&minFees=50', 'minFees=100000']) {
+      const f = await api<AssetListResponse>(`/api/assets?timeframe=1h&${q}`);
+      expect(f.lpUniverseByVenue).toEqual(base.lpUniverseByVenue);
+      for (const a of f.items) for (const v of a.lpVenues) expect(v.universe).toBe(base.lpUniverseByVenue[v.family]);
+    }
+    // With a floor no pool reaches, every cell is empty, but no venue claims an insufficient universe.
+    const none = (await api<AssetListResponse>('/api/assets?timeframe=1h&dex=raydium,orca&minFees=100000')).items;
+    for (const a of none) for (const f of ['raydium', 'orca']) expect(rowOf(card(a, '1h'), f)).not.toContain('insufficient universe');
   });
 });
