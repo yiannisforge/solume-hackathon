@@ -390,7 +390,7 @@ describe('live pools under LIVE_DEX_SCOPE=tracked', () => {
     expect(rU.lpFeeShare).toBeCloseTo(0.84, 9);
     expect(rU.fees['1h']!.usd).toBeCloseTo(60_000 * 0.0025 * 0.84, 6); // on-chain total swap fees × LP share
     expect(rU.fees['24h']!.usd).toBeCloseTo(1_690_000 * 0.001 * 0.84, 6); // API 24h total fees × LP share
-    expect(rU.lp).toBeNull(); // LP Score: Meteora only
+    expect(rU.lp).toMatchObject({ family: 'raydium' }); // scored within Raydium's own universe (central ranking), never against Meteora
     expect(by.get(R_SOL)).toMatchObject({ quoteKind: 'SOL', pair: 'NVDAx / SOL' }); // WSOL as mintA is still the quote
     expect(by.get(R_CPMM)).toMatchObject({ dexId: 'raydium-cpmm', quoteKind: 'SOL' });
     expect(by.get(R_CPMM)!.enrichment?.poolType).toBe('CPMM');
@@ -399,7 +399,7 @@ describe('live pools under LIVE_DEX_SCOPE=tracked', () => {
     expect(o.enrichment?.poolType).toBe('Whirlpool');
     expect(o.lpFeeShare).toBeCloseTo(0.87, 9);
     expect(o.volumes['1h']).toBe(30_000);
-    expect(o.lp).toBeNull();
+    expect(o.lp).toMatchObject({ family: 'orca' }); // scored within Orca's own universe (central ranking)
     // ZeroFi (no free source) is outside the tracked scope: not listed, no figure, nothing to attribute.
     expect(by.has(ZEROFI)).toBe(false);
     expect(res.pools.every((p) => ['meteora', 'raydium', 'orca'].includes(p.family))).toBe(true);
@@ -486,11 +486,12 @@ describe('live pools under LIVE_DEX_SCOPE=tracked', () => {
     expect(live(M_SOL)).toBe(true);
     expect(live(O_USDC)).toBe(true);
     expect(live(R_USDC)).toBe(false);
-    expect(res.pools.find((p) => p.address === R_USDC)!.volumes['24h']).toBeNull(); // not shown stale
+    // Raydium's last valid snapshot stays, marked stale with its fetch time — never blanked, never zeroed.
+    expect(res.pools.find((p) => p.address === R_USDC)).toMatchObject({ stale: true, liveAt: t - 70_000, volumes: { '24h': 1_690_000 } });
+    expect(res.pools.find((p) => p.address === M_USDC)!.stale).toBe(false);
     expect(res.meteora).toEqual({ usdc: M_USDC, sol: M_SOL, others: [] });
     expect(res.venues.find((v) => v.family === 'meteora')).toMatchObject({ usdc: M_USDC, sol: M_SOL, volume: 340_000 });
-    expect(res.venues.find((v) => v.family === 'raydium')).toMatchObject({ volume: null });
-    expect(res.split).toMatchObject({ status: 'unavailable', refreshing: true });
+    expect(res.split!.asOf).toBe(t - 70_000); // the split says how old its oldest figure is
     // Meteora rows keep their LP Score; the asset list still serves NVDAx with its Meteora scores.
     expect(res.pools.find((p) => p.address === M_USDC)!.lp).not.toBeNull();
     const list = await api<AssetListResponse>('/api/assets?timeframe=24h');

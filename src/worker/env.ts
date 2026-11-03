@@ -42,10 +42,19 @@ export interface Env {
   HELIUS_KEY_MAX_RPS?: string;
   /** Underlying research snapshots (5-minute) retention in days (default 90). */
   UNDERLYING_RESEARCH_RETENTION_DAYS?: string;
+  /**
+   * Token-market provider (token price, token-wide volume, price change): jupiter | gmgn (default jupiter). Only the
+   * selected one is fetched; the other makes no request, is never blended in and is never an automatic fallback.
+   */
+  TOKEN_MARKET_PROVIDER?: string;
+  /** Solume's own GMGN rate cap in rate-limit units per second (default 4; clamped to 0.5–4.5, below GMGN's 5). */
+  GMGN_RATE_UNITS_PER_SEC?: string;
 
   // Optional secrets (wrangler secret put ...)
   TOKENS_XYZ_API_KEY?: string;
   JUPITER_API_KEY?: string;
+  /** GMGN OpenAPI key (secret only; sent only in the X-APIKEY header to openapi.gmgn.ai; never logged or exposed). */
+  GMGN_API_KEY?: string;
   ADMIN_TOKEN?: string;
   /** The Helius API key (a secret; exactly one is read; never logged or exposed: the endpoint is named "helius"). */
   HELIUS_API_KEY_1?: string;

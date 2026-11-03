@@ -376,21 +376,28 @@ describe('Markets UI (cards)', () => {
     expect(renderToStaticMarkup(createElement(TokenIcon, { url: 'javascript:alert(1)', symbol: 'X' }))).toContain('fallback');
   });
 
-  it('15. a headline or pool value older than 60 s is never shown as current; a still-fresh one is', () => {
-    const old = Date.now() - 61_000;
-    const html = card('1h', asset({ headlineAt: old, meteora: { usdc: pool('P-USDC', 'TTWO / USDC', { liveAt: old }), sol: null, otherCount: 0 } }));
-    expect(html).not.toContain('$205');
-    expect(html).not.toContain('$1.45m');
-    expect(html).not.toContain('>$20.0k<'); // the pool's 1H volume
+  it('15. a late or failing refresh keeps the last valid values on screen, marked stale; pool values are withdrawn after 15 minutes', () => {
+    const late = Date.now() - 4 * 60_000;
+    const html = card('1h', asset({ headlineAt: late, headlineStatus: 'stale', headlineFreshUntil: late + 210_000, meteora: { usdc: pool('P-USDC', 'TTWO / USDC', { liveAt: Date.now() - 61_000 }), sol: null, otherCount: 0 } }));
+    expect(html).toContain('$205'); // the last valid token price…
+    expect(html).toContain('is-stale'); // …marked stale…
+    expect(html).toContain('Stale: the last successful Jupiter refresh was at'); // …with its fetch time
+    expect(html).toContain('>$20.0k<'); // the pool's last valid 1H volume
+    const gone = card('1h', asset({ meteora: { usdc: pool('P-USDC', 'TTWO / USDC', { liveAt: Date.now() - 16 * 60_000 }), sol: null, otherCount: 0 } }));
+    expect(gone).not.toContain('>$20.0k<');
+    const none = card('1h', asset({ headlineAt: null, headlineStatus: 'refreshing' }));
+    expect(none).not.toContain('$205');
     const fresh = card('1h', asset({ headlineAt: Date.now() - 59_000, meteora: { usdc: pool('P-USDC', 'TTWO / USDC', { liveAt: Date.now() - 59_000 }), sol: null, otherCount: 0 } }));
     expect(fresh).toContain('$205');
     expect(fresh).toContain('>$20.0k<');
+    expect(fresh).not.toContain('is-stale');
   });
 
-  it('header indicator: "Live · 23s" only while every visible part is ≤ 60 s; otherwise "Updating…" (values stay on screen)', () => {
+  it('header indicator: "Live · 23s" only while every visible part is ≤ 60 s; "Stale" while a refresh is late or failing; otherwise "Updating…" (values stay on screen)', () => {
     const now = 1_000_000_000;
     expect(liveLabel([{ oldestAt: now - 23_000, refreshing: false }, { oldestAt: now - 5_000, refreshing: false }], now)).toEqual({ live: true, label: 'Live · 23s' });
-    expect(liveLabel([{ oldestAt: now - 61_000, refreshing: false }], now).label).toBe('Updating…');
+    expect(liveLabel([{ oldestAt: now - 61_000, refreshing: false }], now)).toEqual({ live: false, label: 'Stale · 61s' });
+    expect(liveLabel([{ oldestAt: now - 5_000, refreshing: false, stale: true }], now)).toEqual({ live: false, label: 'Stale' });
     expect(liveLabel([{ oldestAt: now - 5_000, refreshing: true }], now).label).toBe('Updating…');
     expect(liveLabel([{ oldestAt: null, refreshing: false }], now).label).toBe('Updating…');
     // Fetch freshness vs measurement window: at 5M the indicator also names the complete interval the pools measure.
@@ -451,9 +458,10 @@ describe('About page and site chrome', () => {
     expect(text).not.toMatch(/Candidate|Rejected|evidence weight|Durable Object|cron|D1\b/);
     expect(text).toContain('Token-2022 assets charge a transfer fee whenever tokens move');
     expect(text).toContain('the token’s authority may be able to change it');
-    expect(text).toContain('live only when it was refreshed within the last 60 seconds');
+    expect(text).toContain('counts as live when it was fetched within the last 60 seconds');
+    expect(text).toContain('Opening, filtering or sorting a page never fetches anything from a provider');
     expect(text).toContain('never flashed to “—” just because an update is in progress');
-    expect(text).toContain('Solume stops showing it as current');
+    expect(text).toContain('the last valid values stay visible, marked stale with the time they were fetched');
     expect(text).toContain('Updated Xs');
     expect(text).toContain('5M uses the last complete five-minute interval');
     expect(text).toContain('not financial advice. LP Scores are comparative indicators only and do not predict profit');

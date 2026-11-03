@@ -223,13 +223,15 @@ describe('background tick and live API', () => {
     return { ctx, tokens, p1, p2, p3, api: testApp(liveCore({ tokens, fetchFn })) };
   }
 
-  it('the tick refreshes the background headline and pool state from free sources', async () => {
-    const { ctx, p1 } = await withPools();
+  it('the tick refreshes background pool state from free sources and fetches no token-market data (the central schedule does)', async () => {
+    const { ctx, p1, tokens } = await withPools();
     await env.DB.prepare(`UPDATE pools SET next_market_refresh_at = 0`).run();
     await env.DB.prepare(`UPDATE token_market_state SET next_refresh_at = 0`).run();
     const refreshed = { ...p1, market: market({ '24h': 1_234 }) };
+    const batches = tokens.batches.length;
     const res = await runMarketTick({ ...ctx, poolSources: [staticPoolSource('pools:meteora', ['meteora'], new Map([[TTWO, [refreshed]]]))] });
-    expect(res['headline']).toMatchObject({ updated: 2, missing: 1 }); // GOLD unknown to the fake Jupiter
+    expect(res['headline']).toBeUndefined();
+    expect(tokens.batches.length).toBe(batches); // no token-market request from the cron
     expect(res['freePools']).toMatchObject({ refreshed: 1 });
     expect(res['geckoterminal']).toBeUndefined();
     const s = await env.DB.prepare(`SELECT volume_24h FROM pool_market_state WHERE pool_address = ?1`).bind(p1.address).first<{ volume_24h: number }>();

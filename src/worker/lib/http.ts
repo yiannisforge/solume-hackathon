@@ -46,6 +46,8 @@ export interface HttpRequestOptions {
 export interface HttpClient {
   getJson<T = unknown>(url: string, opts: HttpRequestOptions): Promise<T | null>;
   getText(url: string, opts: HttpRequestOptions): Promise<string | null>;
+  /** Upstream requests sent so far, by provider id (every attempt; diagnostics). */
+  requests?(): Record<string, number>;
 }
 
 const sleep = (ms: number) => new Promise<void>((resolve) => setTimeout(resolve, ms));
@@ -59,6 +61,13 @@ export function parseRetryAfter(value: string | null, now = Date.now()): number 
   return null;
 }
 
+/** X-RateLimit-Reset as an absolute unix time in seconds (GMGN) → ms to wait; null when absent or not a unix time. */
+export function parseRateLimitReset(value: string | null, now = Date.now()): number | null {
+  const seconds = Number(value);
+  if (!value || !Number.isFinite(seconds) || seconds < 1e9) return null;
+  return Math.max(0, seconds * 1000 - now);
+}
+
 /** Strip query strings so keys passed as query parameters never reach logs. */
 function redact(url: string): string {
   const i = url.indexOf('?');
@@ -66,6 +75,7 @@ function redact(url: string): string {
 }
 
 export function createHttpClient(log: Logger, fetchFn: FetchFn = (i, init) => fetch(i, init), sleepFn = sleep): HttpClient {
+  const counts: Record<string, number> = {};
   async function request(url: string, opts: HttpRequestOptions): Promise<Response | null> {
     const retries = opts.retries ?? 2;
     const timeoutMs = opts.timeoutMs ?? 15_000;
@@ -74,6 +84,7 @@ export function createHttpClient(log: Logger, fetchFn: FetchFn = (i, init) => fe
 
     for (let attempt = 0; attempt <= retries; attempt++) {
       try {
+        counts[opts.provider] = (counts[opts.provider] ?? 0) + 1;
         const res = await fetchFn(url, {
           method: opts.jsonBody === undefined ? 'GET' : 'POST',
           headers: {
@@ -91,7 +102,7 @@ export function createHttpClient(log: Logger, fetchFn: FetchFn = (i, init) => fe
 
         if (res.status === 429) {
           // Some providers send "Retry-After: 0"; treat sub-second values as unknown.
-          const hinted = parseRetryAfter(res.headers.get('retry-after'));
+          const hinted = parseRetryAfter(res.headers.get('retry-after')) ?? parseRateLimitReset(res.headers.get('x-ratelimit-reset'));
           const waitMs = hinted !== null && hinted >= 1_000 ? hinted : 5_000 * 2 ** attempt;
           await res.body?.cancel();
           if (attempt < retries && waitMs <= maxRetryWaitMs) {
@@ -137,5 +148,6 @@ export function createHttpClient(log: Logger, fetchFn: FetchFn = (i, init) => fe
       const res = await request(url, opts);
       return res ? res.text() : null;
     },
+    requests: () => ({ ...counts }),
   };
 }

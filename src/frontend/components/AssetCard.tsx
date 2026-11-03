@@ -6,9 +6,8 @@ import { dexFamilyName } from '../../shared/eligibility';
 import { useApi } from '../hooks/useApi';
 import { useLiveExpiry } from '../hooks/useNow';
 import { changeClass, formatDate, formatPct, formatPrice, formatUsdCompact, timeAgo } from '../lib/format';
-import { useDexes } from '../lib/dexes';
-import { tokenWindowUnavailable } from '../lib/timeframes';
-import { isLiveAt } from '../lib/live';
+import { useDexes, useTokenMarket } from '../lib/dexes';
+import { staleTokenText, tokenWindowText, tokenWindowUnavailable } from '../lib/timeframes';
 import { Address, Badge, ErrorBanner, Links, TokenIcon } from './common';
 import { Icon } from './Icon';
 import { LpMatrix, type VenueState } from './LpMatrix';
@@ -204,12 +203,22 @@ export const AssetCard = memo(function AssetCard({ a, timeframe, lpReady, others
     .map((v) => narrowQuotes(v, quotes))
     .map((v) => ({ ...v, usdc: feeOk(v.usdc), sol: feeOk(v.sol) }));
   const topPools = venues.flatMap((v) => [v.usdc, v.sol].filter((p): p is PoolView => p !== null));
-  const now = useLiveExpiry([a.headlineAt, ...topPools.map((p) => p.liveAt)]);
+  const tm = useTokenMarket();
+  const now = useLiveExpiry(
+    topPools.map((p) => p.liveAt),
+    [a.headlineFreshUntil],
+  );
   const tf = TIMEFRAME_LABEL_SHORT[timeframe];
-  const live = isLiveAt(a.headlineAt, now);
-  // 15M / 30M: the token-market source has no such window — token volume and price change are unavailable (—).
-  const tokenWindow = hasTokenMarket(timeframe);
-  const unavailable = tokenWindow ? null : tokenWindowUnavailable(timeframe);
+  // The token-market provider's latest snapshot (from Solume's central schedule): shown live or, while its refresh is
+  // late or failing, as the last valid figures marked stale — never another provider's.
+  const live = a.headlineAt !== null && (a.headlineStatus === 'live' || a.headlineStatus === 'stale');
+  const stale = live && (a.headlineStatus === 'stale' || (a.headlineFreshUntil !== undefined && a.headlineFreshUntil !== null && now > a.headlineFreshUntil));
+  const staleText = stale ? staleTokenText(tm, a.headlineAt!, now) : null;
+  const staleCls = stale ? ' is-stale' : '';
+  // A timeframe the provider has no window for (Jupiter: 15M / 30M) — token volume and price change are unavailable (—).
+  const tokenWindow = hasTokenMarket(timeframe, tm.provider);
+  const unavailable = tokenWindow ? null : tokenWindowUnavailable(timeframe, tm);
+  const windowText = tokenWindowText(timeframe, tm, a.headlineWindow);
   const change = live && tokenWindow ? changeClass(a.priceChange) : 'flat';
   const scores = venueScores(a, dexes, lpReady);
   // BEST: with two or three DEXes selected, each quote's highest venue score among them (a real pool, shown in the top
@@ -261,21 +270,25 @@ export const AssetCard = memo(function AssetCard({ a, timeframe, lpReady, others
         <div className="card-figs">
         <dl className="card-market">
           <div>
-            <dt>Price</dt>
-            <dd className="num">{live ? formatPrice(a.priceUsd) : '—'}</dd>
+            <dt title={`Token price (${tm.label})`}>Price</dt>
+            <dd className={`num${staleCls}`} title={staleText ?? undefined}>
+              {live ? formatPrice(a.priceUsd) : '—'}
+            </dd>
           </div>
           <div>
-            <dt title={unavailable ?? `Price change over the last ${tf} (Jupiter)`}>{tf} change</dt>
+            <dt title={unavailable ?? `Price change over ${windowText}`}>{tf} change</dt>
             {unavailable ? (
               <dd className="num na" title={unavailable}>
                 —
               </dd>
             ) : (
-              <dd className={`num ${change}`}>{live ? formatPct(a.priceChange) : '—'}</dd>
+              <dd className={`num ${change}${staleCls}`} title={staleText ?? undefined}>
+                {live ? formatPct(a.priceChange) : '—'}
+              </dd>
             )}
           </div>
           <div>
-            <dt title={unavailable ?? `${tf} token volume: ${tokenVolumeText(families)}`}>
+            <dt title={unavailable ?? `${tf} token volume${a.headlineWindow ? ` over ${windowText}` : ''}: ${tokenVolumeText(families, tm.label)}`}>
               {tf} token volume
             </dt>
             {unavailable ? (
@@ -283,7 +296,7 @@ export const AssetCard = memo(function AssetCard({ a, timeframe, lpReady, others
                 —
               </dd>
             ) : (
-              <dd className="num strong" title={live && a.volumeIssue ? VOLUME_ISSUE_TEXT[a.volumeIssue](tf) : undefined}>
+              <dd className={`num strong${staleCls}`} title={live && a.volumeIssue ? VOLUME_ISSUE_TEXT[a.volumeIssue](tf) : (staleText ?? undefined)}>
                 {live ? formatUsdCompact(a.volume) : '—'}
               </dd>
             )}

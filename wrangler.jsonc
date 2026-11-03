@@ -39,7 +39,7 @@
   // nothing a cron writes is shown as a current market value.
   "triggers": {
     "crons": [
-      "* * * * *",          // market tick: Jupiter ranking refresh + background pool state
+      "* * * * *",          // market tick: background pool state; pings LiveMarket (central jobs: pools, history, token market)
       "*/15 * * * *",       // tokenized-asset source sync + DEX enrichment + transfer fees
       "5,20,35,50 * * * *", // pool discovery (Meteora DLMM / DAMM v2, Raydium, Orca)
       "40 * * * *"          // housekeeping
@@ -68,6 +68,11 @@
     "DEX_METEORA": "on",
     "DEX_RAYDIUM": "off",
     "DEX_ORCA": "off",
+    // Token-market provider (token price, token-wide volume, price change): jupiter | gmgn. Only the selected one is
+    // fetched — centrally, by the LiveMarket object's schedule; the other makes no request, is never blended in and is
+    // never an automatic fallback. GMGN stays implemented but dormant: from Cloudflare Workers its per-IP rate limit
+    // is shared with every other Worker and was found banned (edge test, Nov 2026). gmgn would need GMGN_API_KEY.
+    "TOKEN_MARKET_PROVIDER": "jupiter",
     // Support ("Buy me a coffee"): intentionally PUBLIC values served by GET /api/support — a Stripe hosted
     // Payment Link (https://buy.stripe.com/…) and the receiving Solana wallet address. Empty = not configured
     // (the Support page shows a "not set up yet" state). Never put a key or a private wallet here.

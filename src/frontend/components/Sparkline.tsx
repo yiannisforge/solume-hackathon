@@ -1,4 +1,5 @@
 import type { SparkPoint } from '../../shared/api-types';
+import { useTokenMarket } from '../lib/dexes';
 import { changeClass } from '../lib/format';
 
 interface Props {
@@ -65,8 +66,9 @@ export function Sparkline({ points, width = 96, height = 28, trend }: Props) {
  */
 export function TrendBox({ points, timeframeLabel, trend }: { points: SparkPoint[]; timeframeLabel: string; trend?: 'up' | 'down' | 'flat' }) {
   const cls = trend ?? seriesTrend(points);
+  const tm = useTokenMarket();
   return (
-    <div className={`trend-box trend-${cls}`} title={`Price over the last ${timeframeLabel} (Jupiter price samples); colour follows ${trend ? `the ${timeframeLabel} change` : 'the samples drawn'}`}>
+    <div className={`trend-box trend-${cls}`} title={`Price over the last ${timeframeLabel} (${tm.label} price samples); colour follows ${trend ? `the ${timeframeLabel} change` : 'the samples drawn'}`}>
       <span className="trend-label">
         Price trend <span className="trend-tf">{timeframeLabel}</span>
       </span>

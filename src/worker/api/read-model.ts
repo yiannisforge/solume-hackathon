@@ -25,11 +25,17 @@ export interface RankingColumns {
   t_price: number | null;
   /** When the stored token-market row was fetched (the sort-only fallback ignores short windows older than themselves). */
   t_at: number | null;
+  /** The provider that wrote the stored row (only the active provider's rows are ever used). */
+  t_source: string | null;
   t_vol_5m: number | null;
+  t_vol_15m: number | null;
+  t_vol_30m: number | null;
   t_vol_1h: number | null;
   t_vol_6h: number | null;
   t_vol_24h: number | null;
   t_chg_5m: number | null;
+  t_chg_15m: number | null;
+  t_chg_30m: number | null;
   t_chg_1h: number | null;
   t_chg_6h: number | null;
   t_chg_24h: number | null;
@@ -72,9 +78,9 @@ export function newPoolAddresses(pools: readonly Pick<PoolWithStateRow, 'address
 function assetSelect(now: number): string {
   return `SELECT a.*, s.pool_count, s.dex_ids, s.dex_breakdown_json, s.sparkline_json, s.liquidity_usd,
          ${newPoolExistsSql('a.mint', now - NEW_POOL_WINDOW_MS)} AS has_new_pool,
-         t.price_usd AS t_price, t.captured_at AS t_at,
-         t.volume_5m AS t_vol_5m, t.volume_1h AS t_vol_1h, t.volume_6h AS t_vol_6h, t.volume_24h AS t_vol_24h,
-         t.change_5m AS t_chg_5m, t.change_1h AS t_chg_1h, t.change_6h AS t_chg_6h, t.change_24h AS t_chg_24h`;
+         t.price_usd AS t_price, t.captured_at AS t_at, t.source AS t_source,
+         t.volume_5m AS t_vol_5m, t.volume_15m AS t_vol_15m, t.volume_30m AS t_vol_30m, t.volume_1h AS t_vol_1h, t.volume_6h AS t_vol_6h, t.volume_24h AS t_vol_24h,
+         t.change_5m AS t_chg_5m, t.change_15m AS t_chg_15m, t.change_30m AS t_chg_30m, t.change_1h AS t_chg_1h, t.change_6h AS t_chg_6h, t.change_24h AS t_chg_24h`;
 }
 const ASSET_FROM = `FROM assets a LEFT JOIN asset_market_summary s ON s.mint = a.mint LEFT JOIN token_market_state t ON t.mint = a.mint`;
 

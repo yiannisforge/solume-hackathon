@@ -15,7 +15,7 @@ import { Hono, type Context } from 'hono';
 import type { z } from 'zod';
 import type { ApiErrorBody, AppConfigResponse, AssetDetailResponse, StatusResponse, SupportConfigResponse } from '../../shared/api-types';
 import type { MarketStatusResponse } from '../../shared/underlying';
-import { LIVE_MAX_AGE_MS } from '../../shared/domain';
+import { LIVE_MAX_AGE_MS, TOKEN_MARKET_INFO } from '../../shared/domain';
 import { USDC_MINT } from '../../shared/eligibility';
 import { SUPPORT_LABEL, SUPPORT_MESSAGE } from '../../shared/support';
 import { parseDexParam } from '../../shared/venues';
@@ -175,10 +175,19 @@ export function createApp(opts: AppOptions = {}) {
 
   app.get('/api/filters', async (c) => c.json(await getFilters(c.env.DB, c.get('config'))));
 
-  // Product configuration the browser needs before rendering: the DEXes switched on (public, no secrets).
+  // Product configuration the browser needs before rendering: the DEXes switched on and the token-market provider (public, no secrets).
   app.get('/api/config', (c) => {
-    const body: AppConfigResponse = { dexes: c.get('config').dexes };
+    const config = c.get('config');
+    const info = TOKEN_MARKET_INFO[config.tokenMarketProvider];
+    const body: AppConfigResponse = { dexes: config.dexes, tokenMarket: { provider: config.tokenMarketProvider, label: info.label, timeframes: [...info.timeframes] } };
     return c.json(body, 200, { 'cache-control': 'no-store' });
+  });
+
+  // Central-fetch diagnostics (owner-only): token-market provider health, 429s, stale data, Meteora pool / history passes.
+  app.get('/api/live/diagnostics', async (c) => {
+    requireAdmin(c);
+    c.header('cache-control', 'no-store');
+    return c.json(await c.env.LIVE.get(c.env.LIVE.idFromName(LIVE_OBJECT_NAME)).diagnostics());
   });
 
   /** Global market-status strip: no secrets, no per-user data; a short shared cache keeps it cheap. */

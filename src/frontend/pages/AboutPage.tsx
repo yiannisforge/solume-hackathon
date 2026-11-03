@@ -2,7 +2,7 @@ import { Fragment, type ReactNode } from "react";
 import { dexFamilyName } from "../../shared/eligibility";
 import { familiesText } from "../../shared/venues";
 import { navigate } from "../hooks/useRouter";
-import { useDexes } from "../lib/dexes";
+import { useDexes, useTokenMarket } from "../lib/dexes";
 
 function Section({
   id,
@@ -87,6 +87,7 @@ function DexNames({ dexes, detail = false }: { dexes: readonly string[]; detail?
 export function AboutPage() {
   // Only the DEXes switched on are explained; with one, nothing cross-DEX is described.
   const dexes = useDexes();
+  const tm = useTokenMarket();
   const multi = dexes.length > 1;
   const onchain = dexes.filter((f) => f === "raydium" || f === "orca");
   const toc = TOC.map((t) => (t.id === "venues" && multi ? { ...t, title: "Tracked DEX pools" } : t));
@@ -257,9 +258,20 @@ export function AboutPage() {
           <Row term="15M · 30M">
             The last three and six <strong>complete</strong> five-minute
             intervals, built from the same Meteora history as 5M, so they too
-            end shortly before the fetch. Token volume and token price change
-            show — at these timeframes: Solume’s token-market source reports 5M,
-            1H, 6H and 24H only, and nothing is estimated from another window.
+            end shortly before the fetch.{" "}
+            {tm.timeframes.includes("15m") ? (
+              <>
+                Token volume and token price change at these timeframes come from{" "}
+                {tm.label}’s own five-minute candles of the token: the last three
+                and six complete candles, never from Meteora pools.
+              </>
+            ) : (
+              <>
+                Token volume and token price change show — at these timeframes:
+                Solume’s token-market source ({tm.label}) reports 5M, 1H, 6H and 24H
+                only, and nothing is estimated from another window.
+              </>
+            )}
           </Row>
           <Row term="1H · 24H">
             Meteora’s own rolling one-hour and 24-hour figures, current to the
@@ -380,17 +392,30 @@ export function AboutPage() {
       <Section id="live" title="Live data">
         <dl className="about-rows">
           <Row term="≤ 60 s">
-            Solume treats a current market value as live only when it was
-            refreshed within the last 60 seconds.
+            Solume’s background jobs fetch all market data centrally — pool
+            state every 30 seconds — and a pool value counts as live when it was
+            fetched within the last 60 seconds. Opening, filtering or sorting a
+            page never fetches anything from a provider: every reader sees the
+            same cached data.
+          </Row>
+          <Row term="Token market">
+            Token price, token volume and price change come from {tm.label} on
+            Solume’s own schedule:{" "}
+            {tm.provider === "gmgn"
+              ? "about every two minutes for assets with pools"
+              : "about every minute for assets with pools and actively traded tokens"}
+            , less often for quiet ones. Each card says when a figure is stale.
           </Row>
           <Row term="Updates">
             Routine background updates keep the existing, still-valid values
             visible until their replacements arrive — values are never flashed
             to “—” just because an update is in progress.
           </Row>
-          <Row term="Expiry">
-            If a value cannot be refreshed before it is older than 60 seconds,
-            Solume stops showing it as current.
+          <Row term="Stale">
+            If a refresh is late or a provider fails, the last valid values stay
+            visible, marked stale with the time they were fetched — never replaced
+            by zeros or by another source. Pool values are withdrawn after 15
+            minutes without a successful refresh.
           </Row>
           <Row term="Updated Xs">
             How fresh a pool row’s current values are (the time since they were

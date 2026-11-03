@@ -65,3 +65,59 @@ export interface NormalizedPool {
   /** Pool type / fee configuration, when the DEX-native source reports it. */
   enrichment?: PoolEnrichment | null;
 }
+
+/**
+ * Normalised token-level market data (token price, token-wide volume, token price change) from the active token-market
+ * provider (GMGN or Jupiter). Every figure in one snapshot comes from that one provider (`source`); a timeframe the
+ * provider cannot report is null (unavailable), never estimated or taken from another window or provider.
+ */
+export interface TokenMarketStats {
+  mint: string;
+  /** When Solume fetched it. */
+  capturedAt: number;
+  /** The provider's own update time for the token, when it reports one (Jupiter). */
+  providerUpdatedAt: number | null;
+  priceUsd: number | null;
+  liquidityUsd: number | null;
+  /** Token-wide USD volume per timeframe. */
+  volume: Record<Timeframe, number | null>;
+  /** Token price change (percent) per timeframe. */
+  priceChange: Record<Timeframe, number | null>;
+  /** Provider id (market:gmgn / market:jupiter). */
+  source?: string;
+  /**
+   * Exact interval behind a figure built from the provider's complete candles (GMGN 15M / 30M = the last 3 / 6
+   * complete 5-minute candles), unix seconds [start, end). Rolling windows (5M / 1H / 6H / 24H) have none.
+   */
+  windows?: Partial<Record<Timeframe, WindowBounds>> | null;
+  /** Token icon the provider lists (https only); a logo fallback for assets whose catalogue has none. */
+  iconUrl?: string | null;
+  /** Windows withheld (volume null) because the provider's nested figures contradict each other (Jupiter). */
+  volumeInconsistent?: Timeframe[];
+  /** Windows withheld because the provider last updated the token longer ago than the window (Jupiter). */
+  volumeStale?: Timeframe[];
+}
+
+/** A token-market provider adapter: maps one vendor into TokenMarketStats; nothing vendor-specific leaves it. */
+export interface TokenMarketProvider {
+  readonly id: string;
+  readonly label: string;
+  /** Mints per getTokenStats call (Jupiter 100; GMGN 1). */
+  readonly batchSize: number;
+  getTokenStats(mints: string[]): Promise<TokenMarketStats[]>;
+}
+
+/** 15M / 30M (and their bounds) from a provider's complete 5-minute candles, as of one bucket boundary. */
+export interface CandleWindows {
+  /** The boundary (unix ms) the windows end at: the start of the in-progress candle when fetched. */
+  boundary: number;
+  volume: Partial<Record<Timeframe, number>>;
+  priceChange: Partial<Record<Timeframe, number | null>>;
+  windows: Partial<Record<Timeframe, WindowBounds>>;
+}
+
+/** A provider that can also build windows from its own 5-minute candles (GMGN). */
+export interface CandleWindowProvider {
+  /** Windows over complete 5-minute candles ending at `boundary` (null = the provider has no candles for the token). */
+  candleWindows(mint: string, boundary: number): Promise<CandleWindows | null>;
+}

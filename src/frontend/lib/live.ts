@@ -1,11 +1,12 @@
 /**
  * Live indicator state: each visible part of the Markets view (the table, an
- * expanded asset) reports the oldest fetch time among the current values it
- * shows, or that some required value is being refreshed. The header shows
- * "Live · 23s" only while every reported part is within 60 s.
+ * expanded asset) reports the oldest fetch time among the pool values it
+ * shows, that some required value has not been fetched yet, or that some value
+ * is stale. The header shows "Live · 23s" only while every reported part is
+ * within 60 s.
  */
 import { useSyncExternalStore } from 'react';
-import { LIVE_MAX_AGE_MS } from '../../shared/domain';
+import { LIVE_MAX_AGE_MS, POOL_STALE_MAX_MS } from '../../shared/domain';
 import type { PoolView } from '../../shared/api-types';
 
 export interface LivePart {
@@ -13,6 +14,8 @@ export interface LivePart {
   oldestAt: number | null;
   /** A value this part needs is not live yet (being refreshed). */
   refreshing: boolean;
+  /** A value shown is the last valid snapshot of a late or failing refresh. */
+  stale?: boolean;
   /**
    * The measurement window of the visible timeframe when it is NOT rolling to the fetch (Meteora 5M = the last
    * complete 5-minute interval): shown beside "Live · Xs" so fetch freshness is not mistaken for window recency.
@@ -34,7 +37,7 @@ export function reportLive(key: string, part: LivePart | null): void {
     if (!prev) return;
     parts.delete(key);
   } else {
-    if (prev && prev.oldestAt === part.oldestAt && prev.refreshing === part.refreshing && (prev.window?.end ?? null) === (part.window?.end ?? null)) return;
+    if (prev && prev.oldestAt === part.oldestAt && prev.refreshing === part.refreshing && (prev.stale ?? false) === (part.stale ?? false) && (prev.window?.end ?? null) === (part.window?.end ?? null)) return;
     parts.set(key, part);
   }
   emit();
@@ -63,21 +66,29 @@ export function useLiveParts(): LivePart[] {
 export const isLiveAt = (at: number | null | undefined, now: number): boolean => at !== null && at !== undefined && now - at <= LIVE_MAX_AGE_MS;
 
 /**
- * "Live · 23s" while every visible current value is ≤ 60 s old; "Updating…" while some
- * value on screen has no live replacement yet (still-fresh values stay visible meanwhile).
+ * "Live · 23s" while every visible pool value is ≤ 60 s old; "Updating…" while some value on screen has not been
+ * fetched yet; "Stale · 2m" while a refresh is late or failing (the last valid values stay visible meanwhile).
  */
 export function liveLabel(list: LivePart[], now: number): { live: boolean; label: string } {
   const oldest = list.reduce<number | null>((m, p) => (p.oldestAt === null ? m : m === null ? p.oldestAt : Math.min(m, p.oldestAt)), null);
-  if (oldest === null || list.some((p) => p.refreshing) || !isLiveAt(oldest, now)) return { live: false, label: 'Updating…' };
+  if (list.some((p) => p.refreshing) && oldest === null) return { live: false, label: 'Updating…' };
+  if (list.some((p) => p.stale) || (oldest !== null && !isLiveAt(oldest, now))) return { live: false, label: oldest !== null && !isLiveAt(oldest, now) ? `Stale · ${ageText(now - oldest)}` : 'Stale' };
+  if (oldest === null || list.some((p) => p.refreshing)) return { live: false, label: 'Updating…' };
   return { live: true, label: `Live · ${Math.max(0, Math.floor((now - oldest) / 1000))}s` };
 }
 
-/** A pool's current values only while they are ≤ 60 s old; structure is kept. */
+const ageText = (ms: number) => (ms < 120_000 ? `${Math.floor(ms / 1000)}s` : `${Math.floor(ms / 60_000)}m`);
+
+/**
+ * A pool's values while its last snapshot is served: live ≤ 60 s, then stale (the last valid values, marked) up to
+ * 15 minutes; after that only its structure is kept.
+ */
 export function liveOnly(p: PoolView, now: number): PoolView {
-  if (isLiveAt(p.liveAt, now)) return p;
+  if (p.liveAt !== null && now - p.liveAt <= POOL_STALE_MAX_MS) return isLiveAt(p.liveAt, now) ? p : { ...p, stale: true };
   return {
     ...p,
     liveAt: null,
+    stale: false,
     volumes: { '5m': null, '15m': null, '30m': null, '1h': null, '6h': null, '24h': null },
     fees: { '5m': null, '15m': null, '30m': null, '1h': null, '6h': null, '24h': null },
     lp: null,

@@ -342,12 +342,16 @@ describe('pool table and labels', () => {
     expect(orca).not.toMatch(/>Orca<\/a>/);
     expect(h24).not.toMatch(/gecko/i);
     expect(h24).toContain('First eligible pool for this asset on Raydium');
-    // A value older than 60 s is never shown: volume, fees, liquidity become —, structure stays.
-    const old = html('24h', { ...basePool, liveAt: now - 61_000 });
+    // A value older than 60 s is the last valid one (its refresh is late or failing): still shown, marked stale…
+    const late = html('24h', { ...basePool, liveAt: now - 61_000 });
+    expect(late).toContain('$20.0k');
+    expect(late).toContain('is-stale');
+    // …and withdrawn after 15 minutes without a successful refresh: volume, fees, liquidity become —, structure stays.
+    const old = html('24h', { ...basePool, liveAt: now - 16 * 60_000 });
     expect(old).not.toContain('$20.0k');
     expect(old).not.toContain('$50');
     expect(old).toContain('CLMM · Tick 60 · 0.25%');
-    expect(old).toContain('Not refreshed within 60 s');
+    expect(old).toContain('Not refreshed within 15 minutes');
     // On-chain short windows: exact fees labelled as such; a warming window says so instead of —.
     const oc = { ...basePool, liveAt: now - 5_000, onchain: ['5m', '1h', '6h'] as Timeframe[], warming: ['6h'] as Timeframe[], volumes: { ...basePool.volumes, '6h': null }, fees: { ...basePool.fees, '1h': { usd: 2.5, estimated: false }, '6h': null } };
     expect(renderToStaticMarkup(createElement(PoolTable, { pools: [oc], timeframe: '1h', now }))).toContain("on-chain swap events: trade fees × the pool&#x27;s LP share (84%)");

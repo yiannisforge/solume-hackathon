@@ -19,13 +19,29 @@ export const TIMEFRAME_MS: Record<Timeframe, number> = {
 };
 
 /**
- * The windows the token-market source (Jupiter Tokens API: stats5m / stats1h / stats6h / stats24h) exposes. Token
- * volume and token price change exist only for these; at any other timeframe they are unavailable — never estimated,
- * interpolated or taken from another window.
+ * The windows Jupiter's Tokens API (stats5m / stats1h / stats6h / stats24h) exposes. With Jupiter as the token-market
+ * source, token volume and token price change exist only for these; at any other timeframe they are unavailable —
+ * never estimated, interpolated or taken from another window.
  */
 export const TOKEN_MARKET_TIMEFRAMES = ['5m', '1h', '6h', '24h'] as const satisfies readonly Timeframe[];
 export type TokenTimeframe = (typeof TOKEN_MARKET_TIMEFRAMES)[number];
-export const hasTokenMarket = (tf: Timeframe): tf is TokenTimeframe => (TOKEN_MARKET_TIMEFRAMES as readonly string[]).includes(tf);
+
+/**
+ * Token-market providers (token price, token-wide volume, token price change). Exactly one is active
+ * (TOKEN_MARKET_PROVIDER); the other stays in the code, makes no requests and is never blended in or used as a fallback.
+ *   gmgn    — GMGN OpenAPI: 5M / 1H / 6H / 24H from the token's rolling windows, 15M / 30M from its 5-minute candles
+ *   jupiter — Jupiter Tokens API: 5M / 1H / 6H / 24H only
+ */
+export const TOKEN_MARKET_PROVIDERS = ['gmgn', 'jupiter'] as const;
+export type TokenMarketProviderId = (typeof TOKEN_MARKET_PROVIDERS)[number];
+/** Unset TOKEN_MARKET_PROVIDER = Jupiter (works from Cloudflare Workers; GMGN is implemented but dormant: Nov 2026). */
+export const DEFAULT_TOKEN_MARKET_PROVIDER: TokenMarketProviderId = 'jupiter';
+export const TOKEN_MARKET_INFO: Record<TokenMarketProviderId, { label: string; source: string; timeframes: readonly Timeframe[] }> = {
+  gmgn: { label: 'GMGN', source: 'market:gmgn', timeframes: TIMEFRAMES },
+  jupiter: { label: 'Jupiter', source: 'market:jupiter', timeframes: TOKEN_MARKET_TIMEFRAMES },
+};
+/** Does the token-market provider report token volume / price change for this timeframe? */
+export const hasTokenMarket = (tf: Timeframe, provider: TokenMarketProviderId): boolean => TOKEN_MARKET_INFO[provider].timeframes.includes(tf);
 
 /**
  * Meteora short windows built from complete 5-minute history buckets ending at the last bucket boundary: 5M = 1,
@@ -154,11 +170,13 @@ export type SortDirection = 'asc' | 'desc';
 export type SourceHealth = 'healthy' | 'degraded' | 'failing' | 'disabled' | 'unknown';
 
 /**
- * The live rule: a current market value (price, change, volume, fees, volume
- * shares) is shown only if it was refreshed within the last 60 seconds.
- * Anything older is unavailable (—), never "stale" or "delayed".
+ * The live rule: pool state (volume, fees, TVL, volume shares) is current when refreshed within the last 60 seconds
+ * (Solume's background jobs refresh it every 30 s). When a refresh fails, the last successful snapshot is still served,
+ * marked stale with its fetch time, for up to POOL_STALE_MAX_MS; after that it is unavailable (—). Token-market
+ * values carry their own freshness (fetch time and status) from the token-market schedule.
  */
 export const LIVE_MAX_AGE_MS = 60_000;
+export const POOL_STALE_MAX_MS = 15 * 60_000;
 
 export function isLive(at: number | null | undefined, now: number): boolean {
   return at !== null && at !== undefined && now - at <= LIVE_MAX_AGE_MS;

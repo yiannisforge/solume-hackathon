@@ -644,14 +644,18 @@ describe('research capture reuses live state and batches Meteora listings', () =
       { mint: B, pools: [{ address: pb.address, dexId: 'meteora', baseMint: B, quoteMint: WSOL, poolCreatedAt: null }] },
       { mint: C, pools: [{ address: pc.address, dexId: 'meteora-damm-v2', baseMint: C, quoteMint: USDC, poolCreatedAt: null }] },
     ]);
+    // The central pool pass (LiveMarket alarm loop) keeps the universe current; the capture itself fetches nothing.
+    await core.refreshPools();
+    const before = calls.length;
     const r1 = await core.refreshForResearch();
-    core.rankNow('1h'); // as the live object does right after the capture's refresh
+    expect(calls.length).toBe(before);
+    core.rankNow('1h'); // as the live object does right after the capture
     const listCalls = () => calls.filter((u) => u.includes('filter_by='));
     const perAssetCalls = () => calls.filter((u) => u.includes('query='));
-    // DLMM: X side + Y side for {A, B}; DAMM v2: X + Y for {C} → 4 list calls, no per-asset listing, no Jupiter headline calls needed for the fake.
+    // DLMM: X side + Y side for {A, B}; DAMM v2: X + Y for {C} → 4 list calls, no per-asset listing.
     expect(listCalls()).toHaveLength(4);
     expect(perAssetCalls()).toHaveLength(0);
-    expect(r1).toMatchObject({ assets: 3, refreshedAssets: 3, calls: 5 }); // 4 list calls + 1 Jupiter headline batch
+    expect(r1).toMatchObject({ assets: 3, refreshedAssets: 3, calls: 0 });
     expect(listCalls().some((u) => decodeURIComponent(u).includes(`token_x=[${A},${B}]`))).toBe(true);
     const snap = core.snapshot({ tf: '1h', tokens: [A, B, C], assets: core.universeAssets(), mode: 'visible' });
     expect(core.pools.get(pa.address)?.volume['1h']).toBe(1_000);
@@ -671,14 +675,16 @@ describe('research capture reuses live state and batches Meteora listings', () =
     expect(mappings.filter((m) => m.priced)).toHaveLength(1);
     expect(rows).toHaveLength(1); // private assets are not research rows
     expect(rows[0]).toMatchObject({ mint: A, underlyingSymbol: 'AAA', bestUsdcPool: pa.address, bestSolPool: pa2.address, usdcVol1h: 1_000, usdcTvl: 20_000, solTvl: 8_000, unavailable: 'not_configured' });
-    // Within the universe cadence nothing is fetched again (someone viewing keeps the state fresh for free).
+    // Within the pool cadence the central pass fetches nothing again; a capture never does.
     t += 10_000;
+    await core.refreshPools();
     const r2 = await core.refreshForResearch();
-    expect(r2).toMatchObject({ refreshedAssets: 0, calls: 0 }); // headline still live too
-    expect(core.hasInterest()).toBe(false); // a capture registers no interest: an idle object sleeps again afterwards
+    expect(r2).toMatchObject({ calls: 0 });
+    expect(core.hasInterest()).toBe(false); // a capture registers no interest
     expect(listCalls()).toHaveLength(4);
-    // Past the cadence: another batched pass.
+    // Past the cadence: another batched central pass.
     t += 60_000;
+    await core.refreshPools();
     await core.refreshForResearch();
     expect(listCalls()).toHaveLength(8);
   });

@@ -1,0 +1,536 @@
+/**
+ * Central token-market schedule: the ONLY place token-level market data (price, token-wide volume, price change) is
+ * fetched. It runs inside the LiveMarket Durable Object's alarm loop, so there is exactly one fetcher and its limiter
+ * is global; Markets / API requests only read the snapshots it keeps (never a provider call).
+ *
+ * One provider is active (TOKEN_MARKET_PROVIDER). The inactive one has no scheduler, makes no request and is never a
+ * fallback: with GMGN selected and failing, the last GMGN snapshots are served, marked with their fetch time.
+ *
+ * Cadence by tier (every verified asset; assets with pools first at equal urgency):
+ *   listed  — the asset has eligible pools on an enabled DEX (the assets the Markets page normally shows)
+ *   hot     — the token traded in the last hour (provider's 1H volume, or any of its tracked pools)
+ *   warm    — traded in the last 24 hours
+ *   cold    — known to the provider, no volume in 24 hours
+ *   unknown — the provider has no data for it
+ * GMGN additionally builds 15M / 30M from 5-minute candles for hot tokens, once per 5-minute bucket shortly after it
+ * closes (one kline response serves both). A refresh that fails leaves the previous snapshot in place (never blanked,
+ * never zeroed) and is retried with backoff; a 429 pauses the provider until its reset time (ProviderLimiter).
+ */
+import type { TokenMarketProviderId } from '../../shared/domain';
+import type { AppConfig } from '../config';
+import { RateLimitedError, type HttpClient } from '../lib/http';
+import { errorMessage, type Logger } from '../lib/log';
+import { ProviderLimiter, ProviderPausedError } from '../lib/provider-limiter';
+import { CANDLE_MS, GMGN_WEIGHT, createGmgnMarketProvider } from '../providers/market/gmgn-tokens';
+import { createJupiterMarketProvider } from '../providers/market/jupiter-tokens';
+import type { CandleWindowProvider, CandleWindows, TokenMarketProvider, TokenMarketStats } from '../providers/market/types';
+import type { TokenSnapshotWrite } from '../services/token-markets';
+
+export type TokenTier = 'listed' | 'hot' | 'warm' | 'cold' | 'unknown';
+const TIERS: readonly TokenTier[] = ['listed', 'hot', 'warm', 'cold', 'unknown'];
+
+export interface TokenSchedule {
+  /** Token info refresh interval per tier. */
+  every: Record<TokenTier, number>;
+  /** Candle windows (15M / 30M) for hot tokens: once per 5-minute bucket, this long after it closes; null = none. */
+  candleDelayMs: number | null;
+  /**
+   * Candle windows are fetched every this many 5-minute buckets: listed assets every bucket; other traded tokens (shown
+   * only with "include assets without pools") may be spaced out to fit the rate budget — their 15M / 30M then carry the
+   * interval of the last fetched bucket (at most this many buckets behind, never older).
+   */
+  candleBuckets: { listed: number; other: number };
+  /** Candle fetches are staggered over this long after candleDelayMs (each token its own fixed slot): never one burst. */
+  candleSpreadMs: number;
+  /**
+   * Batch providers (Jupiter: 100 tokens per call): a call is sent once a full batch is due or the oldest due token has
+   * waited this long; spare slots take the tokens due within the same span. Few full calls instead of many small ones.
+   */
+  batchWaitMs: number;
+  /** Solume's limiter (units per second, burst) and the provider's documented limit it stays below. */
+  limit: { ratePerSec: number; burst: number; providerRatePerSec: number };
+}
+
+/**
+ * GMGN Free: a 5-unit bucket refilling ≈ 5 units/s, with MEASURED route weights token info = 2 and 5-minute kline = 3
+ * (gmgn-tokens.ts). A 60-second cadence for the listed assets alone would need ≈ 95 % of that, so the schedule is
+ * "Option A" (approved 2026-11-03): listed assets every 2 minutes with their 15M / 30M candles every bucket; other
+ * tokens traded in the last hour every 10 minutes (candles every 30 minutes); traded in 24 h every 30 minutes; known
+ * quiet tokens every 6 hours; GMGN-unknown tokens every 72 hours. Simulated for the production universe (Nov 2026):
+ * ≈ 3.6 units/s against Solume's own cap of 4 (80 % of GMGN's 5; burst 4, so Solume alone can never overflow GMGN's
+ * bucket). Under a heavier load the lower tiers stretch first (priority order), never the cap. Jupiter: one batched call
+ * per 100 tokens; a free key allows 1 request/s, keyless 0.5/s per IP — Solume uses half.
+ */
+export const TOKEN_SCHEDULES: Record<TokenMarketProviderId, TokenSchedule> = {
+  gmgn: {
+    every: { listed: 120_000, hot: 10 * 60_000, warm: 30 * 60_000, cold: 6 * 3_600_000, unknown: 72 * 3_600_000 },
+    candleDelayMs: 30_000,
+    candleBuckets: { listed: 1, other: 6 },
+    candleSpreadMs: 120_000,
+    batchWaitMs: 0,
+    // burst ≤ 4: never more than two token-info requests back to back (GMGN's bucket holds 5 units).
+    limit: { ratePerSec: 4, burst: 4, providerRatePerSec: 5 },
+  },
+  jupiter: {
+    every: { listed: 55_000, hot: 55_000, warm: 5 * 60_000, cold: 30 * 60_000, unknown: 30 * 60_000 },
+    candleDelayMs: null,
+    candleBuckets: { listed: 1, other: 1 },
+    candleSpreadMs: 0,
+    batchWaitMs: 15_000,
+    limit: { ratePerSec: 0.5, burst: 1, providerRatePerSec: 1 },
+  },
+};
+
+/** A snapshot is "live" until its next scheduled refresh plus this grace; afterwards it is served as stale. */
+export const TOKEN_FRESH_GRACE_MS = 60_000;
+/** Retry after a failed token refresh: 30 s doubling, never later than the tier's own cadence. */
+const RETRY_BASE_MS = 30_000;
+/**
+ * A token with valid data that the provider suddenly reports nothing for keeps its last valid snapshot (served stale,
+ * with its fetch time) and is asked again with backoff; only this many consecutive empty answers make it "unknown".
+ */
+const EMPTY_ANSWERS_BEFORE_UNKNOWN = 3;
+/** Candle attempts per token and bucket (then the previous bucket's windows stand, for one more bucket at most). */
+const CANDLE_ATTEMPTS = 3;
+const CANDLE_RETRY_MS = 30_000;
+
+/** What the live service serves per token: the latest snapshot of the active provider, with its fetch time. */
+export interface LiveToken {
+  /** When Solume fetched it. */
+  at: number;
+  /** null = the provider does not know this token. */
+  stats: TokenMarketStats | null;
+  /** Provider id of the snapshot (market:gmgn / market:jupiter). */
+  source?: string;
+  /** Live until this time (its next scheduled refresh + grace); later it is served as stale. */
+  freshUntil?: number;
+}
+
+interface Entry {
+  mint: string;
+  hasPools: boolean;
+  pinned: boolean;
+  /** Next token-info refresh. */
+  nextAt: number;
+  failures: number;
+  /** Consecutive empty answers for a token that had data (see EMPTY_ANSWERS_BEFORE_UNKNOWN). */
+  empty: number;
+  /** Bucket boundary (ms) whose candle windows are done (fetched, or given up after CANDLE_ATTEMPTS). */
+  candleFor: number;
+  /** Attempts for the bucket being fetched, and when the next one may run. */
+  candleTry: { boundary: number; attempts: number; nextAt: number };
+}
+
+/** A token's fixed offset within [0, spread): its candle fetch time in every bucket (a stable hash of the mint). */
+export function slot(mint: string, spread: number): number {
+  if (spread <= 0) return 0;
+  let h = 2166136261;
+  for (let i = 0; i < mint.length; i++) h = Math.imul(h ^ mint.charCodeAt(i), 16777619) >>> 0;
+  return h % spread;
+}
+
+type Work = { kind: 'info'; mints: string[] } | { kind: 'candles'; mint: string; boundary: number };
+
+export interface TokenSchedulerDeps {
+  provider: TokenMarketProvider & Partial<CandleWindowProvider>;
+  providerKey: TokenMarketProviderId;
+  schedule: TokenSchedule;
+  limiter: ProviderLimiter;
+  /** The snapshots the live service serves (shared with LiveMarketCore). */
+  store: Map<string, LiveToken>;
+  log: Logger;
+  now: () => number;
+  /** false = selected but not usable (no API key): nothing is requested, the reason is reported. */
+  configured: boolean;
+}
+
+/**
+ * The token-market schedule for the configured provider — and ONLY that provider: the other one is never constructed,
+ * so it can make no request and can never stand in for the selected one. GMGN without its key is selected but not
+ * configured (nothing is fetched; token figures are unavailable and the reason is reported).
+ */
+export function createTokenScheduler(config: Pick<AppConfig, 'tokenMarketProvider' | 'gmgnApiKey' | 'jupiterApiKey'> & Partial<Pick<AppConfig, 'gmgnUnitsPerSec'>>, deps: { http: HttpClient; store: Map<string, LiveToken>; log: Logger; now: () => number }): TokenScheduler {
+  const providerKey = config.tokenMarketProvider;
+  const base = TOKEN_SCHEDULES[providerKey];
+  // GMGN: an operator-set cap (GMGN_RATE_UNITS_PER_SEC) replaces the default; bursts never exceed the cap.
+  const cap = providerKey === 'gmgn' && config.gmgnUnitsPerSec ? config.gmgnUnitsPerSec : null;
+  const schedule = cap ? { ...base, limit: { ...base.limit, ratePerSec: cap, burst: Math.min(base.limit.burst, Math.max(GMGN_WEIGHT.kline, Math.floor(cap))) } } : base;
+  const keyless = providerKey === 'jupiter' && !config.jupiterApiKey;
+  const limiter = new ProviderLimiter({ provider: providerKey, ratePerSec: keyless ? schedule.limit.ratePerSec / 2 : schedule.limit.ratePerSec, burst: schedule.limit.burst, now: deps.now });
+  const provider =
+    providerKey === 'gmgn'
+      ? createGmgnMarketProvider({ http: deps.http, apiKey: config.gmgnApiKey, acquire: (w) => limiter.acquire(w), now: deps.now })
+      : createJupiterMarketProvider({ http: deps.http, apiKey: config.jupiterApiKey, now: deps.now, gate: { acquire: () => limiter.acquire(1), get granted() { return limiter.stats().granted; } } });
+  return new TokenScheduler({ provider, providerKey, schedule, limiter, store: deps.store, log: deps.log, now: deps.now, configured: providerKey === 'gmgn' ? config.gmgnApiKey !== null : true });
+}
+
+export class TokenScheduler {
+  private readonly entries = new Map<string, Entry>();
+  /** The provider's own token-info snapshot per mint (before candle windows are merged in). */
+  private readonly info = new Map<string, TokenMarketStats | null>();
+  private readonly candles = new Map<string, CandleWindows>();
+  /** Tracked pool activity per asset (scheduling priority only — never a token-market value). */
+  private poolActivity = new Map<string, '1h' | '24h'>();
+  /** Assets with eligible pools on an enabled DEX (the live pool universe): the 60-second tier. */
+  private listed = new Set<string>();
+  private readonly dirty = new Set<string>();
+  private running = false;
+  private readonly counters = {
+    infoRequests: 0,
+    candleRequests: 0,
+    tokensRefreshed: 0,
+    candlesRefreshed: 0,
+    failures: 0,
+    emptyAnswers: 0,
+    lastSuccessAt: null as number | null,
+    lastCandleSuccessAt: null as number | null,
+    lastFailure: null as { at: number; error: string } | null,
+    lastSlice: null as { at: number; ms: number; requests: number; stoppedBy: string | null } | null,
+  };
+
+  constructor(private readonly deps: TokenSchedulerDeps) {}
+
+  get providerId(): string {
+    return this.deps.provider.id;
+  }
+
+  /** The assets to keep current (reloaded from D1 every few minutes); new ones are due at once. */
+  setUniverse(rows: readonly { mint: string; hasPools: boolean }[]): void {
+    const wanted = new Set<string>();
+    for (const r of rows) {
+      wanted.add(r.mint);
+      const e = this.entries.get(r.mint);
+      if (e) e.hasPools = r.hasPools;
+      else this.entries.set(r.mint, this.entry(r.mint, r.hasPools, false));
+    }
+    for (const [mint, e] of this.entries) if (!wanted.has(mint) && !e.pinned) this.entries.delete(mint);
+  }
+
+  /** A token kept current regardless of the universe (e.g. SOL for the on-chain collector), at the hot cadence. */
+  pin(mint: string): void {
+    const e = this.entries.get(mint);
+    if (e) e.pinned = true;
+    else this.entries.set(mint, this.entry(mint, false, true));
+  }
+
+  private entry(mint: string, hasPools: boolean, pinned: boolean): Entry {
+    const known = this.deps.store.get(mint);
+    const e: Entry = { mint, hasPools, pinned, nextAt: 0, failures: 0, empty: 0, candleFor: 0, candleTry: { boundary: 0, attempts: 0, nextAt: 0 } };
+    // A restored snapshot is refreshed on its own schedule (not all at once after a restart).
+    if (known && known.source === this.deps.provider.id) e.nextAt = known.at + this.deps.schedule.every[this.tier(mint, e)];
+    return e;
+  }
+
+  /** Snapshots stored by this provider before a restart: served (with their fetch time) until refreshed. */
+  restore(rows: readonly { mint: string; at: number; stats: TokenMarketStats | null }[]): number {
+    let n = 0;
+    for (const r of rows) {
+      const cur = this.deps.store.get(r.mint);
+      if (cur && cur.at >= r.at) continue;
+      this.info.set(r.mint, r.stats);
+      this.put(r.mint, r.at, r.stats);
+      const e = this.entries.get(r.mint);
+      if (e) e.nextAt = r.at + this.deps.schedule.every[this.tier(r.mint, e)];
+      n++;
+    }
+    return n;
+  }
+
+  /**
+   * The assets with eligible pools on the enabled DEXes (reloaded with the live pool universe). A newly listed asset is
+   * brought forward to its listed cadence at once (never left waiting out a slower tier's interval).
+   */
+  setListed(mints: Iterable<string>): void {
+    this.listed = new Set(mints);
+    for (const mint of this.listed) {
+      const e = this.entries.get(mint);
+      const t = this.deps.store.get(mint);
+      if (e && t && t.source === this.deps.provider.id && this.tier(mint, e) === 'listed') {
+        e.nextAt = Math.min(e.nextAt, t.at + this.deps.schedule.every.listed);
+        t.freshUntil = Math.min(t.freshUntil ?? Number.POSITIVE_INFINITY, t.at + this.deps.schedule.every.listed + TOKEN_FRESH_GRACE_MS);
+      }
+    }
+  }
+
+  /** Assets whose tracked pools traded in the last hour / 24 hours (priority hint from the central pool refresh). */
+  setPoolActivity(activity: ReadonlyMap<string, '1h' | '24h'>): void {
+    this.poolActivity = new Map(activity);
+  }
+
+  tier(mint: string, e = this.entries.get(mint)): TokenTier {
+    if (e?.pinned) return 'hot';
+    // Listed: every 60 s — unless the provider has already answered that it does not know the token.
+    if (this.listed.has(mint) && !(this.info.has(mint) && this.info.get(mint) === null)) return 'listed';
+    const s = this.info.get(mint) ?? this.deps.store.get(mint)?.stats ?? null;
+    const pool = this.poolActivity.get(mint);
+    if ((s?.volume['1h'] ?? 0) > 0 || pool === '1h') return 'hot';
+    if ((s?.volume['24h'] ?? 0) > 0 || pool === '24h') return 'warm';
+    if (s && s.priceUsd !== null) return 'cold';
+    // Asked and answered "no data" → unknown; never asked yet → due like a warm token.
+    return this.info.has(mint) ? 'unknown' : 'warm';
+  }
+
+  /** Lower = sooner at equal due time: listed assets first, then by tier (assets with pools ahead), unknown tokens last. */
+  private rank(e: Entry): number {
+    const t = TIERS.indexOf(this.tier(e.mint, e));
+    return (e.hasPools || e.pinned || this.listed.has(e.mint) ? 0 : TIERS.length) + t;
+  }
+
+  /** The 15M / 30M candle windows apply to tokens the provider shows trading in the last hour. */
+  private wantsCandles(mint: string): boolean {
+    if (!this.deps.provider.candleWindows || this.deps.schedule.candleDelayMs === null) return false;
+    return (this.info.get(mint)?.volume['1h'] ?? 0) > 0;
+  }
+
+  private nextWork(now: number): Work | null {
+    let best: { e: Entry; due: number; rank: number; kind: 'info' | 'candles'; boundary?: number } | null = null;
+    const boundary = Math.floor(now / CANDLE_MS) * CANDLE_MS;
+    const consider = (e: Entry, due: number, kind: 'info' | 'candles', b?: number) => {
+      if (due > now) return;
+      // Within a group, a due candle fetch goes first (15M / 30M never starve behind token info); candle fetches are
+      // staggered across the bucket (slot), so they interleave with the info refreshes rather than queue as one burst.
+      const rank = this.rank(e) - (kind === 'candles' ? 0.5 : 0);
+      if (!best || rank < best.rank || (rank === best.rank && due < best.due)) best = { e, due, rank, kind, ...(b !== undefined ? { boundary: b } : {}) };
+    };
+    for (const e of this.entries.values()) {
+      consider(e, e.nextAt, 'info');
+      const every = this.listed.has(e.mint) ? this.deps.schedule.candleBuckets.listed : this.deps.schedule.candleBuckets.other;
+      if (e.candleFor <= boundary - every * CANDLE_MS && this.wantsCandles(e.mint)) {
+        const retry = e.candleTry.boundary === boundary ? e.candleTry : null;
+        consider(e, Math.max(boundary + this.deps.schedule.candleDelayMs! + slot(e.mint, this.deps.schedule.candleSpreadMs), retry?.nextAt ?? 0), 'candles', boundary);
+      }
+    }
+    const pick = best as { e: Entry; kind: 'info' | 'candles'; boundary?: number } | null;
+    if (!pick) return null;
+    if (pick.kind === 'candles') return { kind: 'candles', mint: pick.e.mint, boundary: pick.boundary! };
+    // Batch providers (Jupiter: 100 per call): wait until a full batch is due or the oldest due token has waited
+    // batchWaitMs; then take the due tokens (most urgent first) and fill spare slots with those due within that span.
+    const size = this.deps.provider.batchSize;
+    if (size <= 1) return { kind: 'info', mints: [pick.e.mint] };
+    const wait = this.deps.schedule.batchWaitMs;
+    const byUrgency = (a: Entry, b: Entry) => this.rank(a) - this.rank(b) || a.nextAt - b.nextAt;
+    const due = [...this.entries.values()].filter((e) => e.nextAt <= now).sort(byUrgency);
+    const oldest = Math.min(...due.map((e) => e.nextAt));
+    if (due.length < size && now - oldest < wait) return null;
+    const soon = due.length < size ? [...this.entries.values()].filter((e) => e.nextAt > now && e.nextAt <= now + wait).sort((a, b) => a.nextAt - b.nextAt) : [];
+    return { kind: 'info', mints: [...due, ...soon].slice(0, size).map((e) => e.mint) };
+  }
+
+  /** Every token due now (maintenance and tests: refresh the whole universe on the next slice, within the limiter). */
+  dueNow(): void {
+    for (const e of this.entries.values()) e.nextAt = 0;
+  }
+
+  /** Is the provider currently paused (429 / repeated failures), and until when. */
+  pausedUntil(now = this.deps.now()): number | null {
+    return this.deps.limiter.paused(now);
+  }
+
+  /**
+   * Fetch due work until `deadline` (the limiter spaces the requests), most urgent first. One slice at a time: a slow
+   * slice is never overlapped by the next alarm's, so a backlog drains at the limiter's rate instead of piling up.
+   */
+  async runSlice(deadline: number): Promise<{ requests: number; stoppedBy: string | null }> {
+    if (this.running || !this.deps.configured) return { requests: 0, stoppedBy: this.running ? 'running' : 'not_configured' };
+    this.running = true;
+    const t0 = this.deps.now();
+    let requests = 0;
+    let stoppedBy: string | null = null;
+    try {
+      while (this.deps.now() < deadline) {
+        const now = this.deps.now();
+        if (this.deps.limiter.paused(now) !== null) {
+          stoppedBy = 'paused';
+          break;
+        }
+        const work = this.nextWork(now);
+        if (!work) break;
+        requests++;
+        const outcome = work.kind === 'info' ? await this.refreshInfo(work.mints) : await this.refreshCandles(work.mint, work.boundary);
+        if (outcome !== 'ok' && outcome !== 'failed') {
+          stoppedBy = outcome;
+          break;
+        }
+      }
+    } finally {
+      this.running = false;
+      this.counters.lastSlice = { at: t0, ms: this.deps.now() - t0, requests, stoppedBy };
+    }
+    return { requests, stoppedBy };
+  }
+
+  /** A failure: 429 pauses everything; a pause stops the slice; anything else is retried later (data kept). */
+  private onError(err: unknown, what: string, mints: readonly string[]): 'rate_limited' | 'paused' | 'failed' {
+    if (err instanceof ProviderPausedError) return 'paused';
+    const now = this.deps.now();
+    if (err instanceof RateLimitedError) {
+      this.deps.limiter.rateLimited(err.retryAfterMs);
+      this.counters.failures++;
+      this.counters.lastFailure = { at: now, error: '429 rate limited' };
+      this.deps.log.warn('tokens.rate_limited', { provider: this.deps.provider.id, what, resumeAt: this.deps.limiter.paused() });
+      return 'rate_limited';
+    }
+    this.deps.limiter.failed();
+    this.counters.failures++;
+    this.counters.lastFailure = { at: now, error: errorMessage(err).slice(0, 160) };
+    this.deps.log.warn('tokens.refresh_failed', { provider: this.deps.provider.id, what, tokens: mints.length, error: errorMessage(err).slice(0, 160) });
+    return 'failed';
+  }
+
+  private async refreshInfo(mints: string[]): Promise<'ok' | 'failed' | 'rate_limited' | 'paused'> {
+    const started = this.deps.now();
+    let rows: TokenMarketStats[];
+    try {
+      this.counters.infoRequests++;
+      rows = await this.deps.provider.getTokenStats(mints);
+    } catch (err) {
+      const outcome = this.onError(err, 'info', mints);
+      if (outcome === 'failed') {
+        for (const m of mints) {
+          const e = this.entries.get(m);
+          if (!e) continue;
+          e.failures++;
+          e.nextAt = started + Math.min(this.deps.schedule.every[this.tier(m, e)], RETRY_BASE_MS * 2 ** (e.failures - 1));
+        }
+      }
+      return outcome;
+    }
+    const at = this.deps.now();
+    this.deps.limiter.succeeded();
+    this.counters.lastSuccessAt = at;
+    // Attributed by the exact mint the provider returned; a mint it did not return has no data (unknown).
+    const byMint = new Map(rows.map((r) => [r.mint, r]));
+    for (const m of mints) {
+      const stats = byMint.get(m) ?? null;
+      const e = this.entries.get(m);
+      // Valid data never gives way to an empty answer at once: the last snapshot stays (stale) and is asked again.
+      const hadData = (this.info.get(m) ?? null) !== null;
+      if (stats === null && hadData && e && e.empty + 1 < EMPTY_ANSWERS_BEFORE_UNKNOWN) {
+        e.empty++;
+        e.nextAt = at + Math.min(this.deps.schedule.every[this.tier(m, e)], RETRY_BASE_MS * 2 ** (e.empty - 1));
+        this.counters.emptyAnswers++;
+        continue;
+      }
+      this.info.set(m, stats);
+      this.put(m, at, stats);
+      if (e) {
+        e.failures = 0;
+        e.empty = 0;
+        e.nextAt = at + this.deps.schedule.every[this.tier(m, e)];
+      }
+      this.counters.tokensRefreshed++;
+    }
+    return 'ok';
+  }
+
+  private async refreshCandles(mint: string, boundary: number): Promise<'ok' | 'failed' | 'rate_limited' | 'paused'> {
+    const e = this.entries.get(mint);
+    if (!e) return 'ok';
+    if (e.candleTry.boundary !== boundary) e.candleTry = { boundary, attempts: 0, nextAt: 0 };
+    let w: CandleWindows | null;
+    try {
+      this.counters.candleRequests++;
+      e.candleTry.attempts++;
+      w = await this.deps.provider.candleWindows!(mint, boundary);
+    } catch (err) {
+      const outcome = this.onError(err, 'candles', [mint]);
+      e.candleTry.nextAt = this.deps.now() + CANDLE_RETRY_MS;
+      // Given up for this bucket: the previous bucket's windows stand (one bucket at most), then none.
+      if (e.candleTry.attempts >= CANDLE_ATTEMPTS) e.candleFor = boundary;
+      return outcome;
+    }
+    this.deps.limiter.succeeded();
+    e.candleFor = boundary;
+    this.counters.lastCandleSuccessAt = this.deps.now();
+    if (w) {
+      this.candles.set(mint, w);
+      this.counters.candlesRefreshed++;
+    } else this.candles.delete(mint);
+    const cur = this.deps.store.get(mint);
+    if (cur && cur.source === this.deps.provider.id) this.put(mint, cur.at, this.info.get(mint) ?? cur.stats);
+    return 'ok';
+  }
+
+  /**
+   * The served snapshot: the provider's token info with its candle windows (15M / 30M) merged in — the current bucket's,
+   * else the previous bucket's (its bounds say which interval). With newer token info showing no trade in the last
+   * hour, the info's own zeros stand over an older bucket's figures. No candle windows: the info's (zero or null).
+   */
+  private merge(mint: string, stats: TokenMarketStats | null, now: number): TokenMarketStats | null {
+    if (!stats) return null;
+    const c = this.candles.get(mint);
+    const boundary = Math.floor(now / CANDLE_MS) * CANDLE_MS;
+    const idle = stats.volume['1h'] === 0;
+    // The current bucket's windows; else the newest fetched within the token's candle cadence (+1 bucket while it is fetched).
+    const lag = this.listed.has(mint) ? this.deps.schedule.candleBuckets.listed : this.deps.schedule.candleBuckets.other;
+    const usable = c !== undefined && (c.boundary === boundary || (c.boundary >= boundary - lag * CANDLE_MS && !idle));
+    if (!usable) return { ...stats, windows: null };
+    const volume = { ...stats.volume };
+    const priceChange = { ...stats.priceChange };
+    for (const tf of Object.keys(c.windows) as (keyof typeof c.windows)[]) {
+      volume[tf] = c.volume[tf] ?? null;
+      priceChange[tf] = c.priceChange[tf] ?? null;
+    }
+    return { ...stats, volume, priceChange, windows: { ...c.windows } };
+  }
+
+  private put(mint: string, at: number, stats: TokenMarketStats | null) {
+    const e = this.entries.get(mint);
+    const every = this.deps.schedule.every[this.tier(mint, e)];
+    this.deps.store.set(mint, { at, stats: this.merge(mint, stats, this.deps.now()), source: this.deps.provider.id, freshUntil: at + every + TOKEN_FRESH_GRACE_MS });
+    this.dirty.add(mint);
+  }
+
+  /** Snapshots changed since the last call (successful refreshes only), for D1. */
+  takeDirty(): TokenSnapshotWrite[] {
+    const out: TokenSnapshotWrite[] = [];
+    for (const mint of this.dirty) {
+      const t = this.deps.store.get(mint);
+      if (!t || t.source !== this.deps.provider.id) continue;
+      out.push({ mint, stats: t.stats, at: t.at, nextAt: this.entries.get(mint)?.nextAt ?? t.at });
+    }
+    this.dirty.clear();
+    return out;
+  }
+
+  /** Put writes back after a failed D1 flush (retried next flush). */
+  requeue(rows: readonly TokenSnapshotWrite[]): void {
+    for (const r of rows) this.dirty.add(r.mint);
+  }
+
+  diagnostics(now = this.deps.now()) {
+    const byTier: Record<TokenTier, number> = { listed: 0, hot: 0, warm: 0, cold: 0, unknown: 0 };
+    let due = 0;
+    let stale = 0;
+    let withCandles = 0;
+    const listedAges: number[] = [];
+    for (const e of this.entries.values()) {
+      const tier = this.tier(e.mint, e);
+      byTier[tier]++;
+      if (tier === 'listed') {
+        const t = this.deps.store.get(e.mint);
+        if (t && t.source === this.deps.provider.id) listedAges.push(now - t.at);
+      }
+      if (e.nextAt <= now) due++;
+      const t = this.deps.store.get(e.mint);
+      if (t && (t.freshUntil ?? 0) < now) stale++;
+      if (this.candles.get(e.mint)?.boundary === Math.floor(now / CANDLE_MS) * CANDLE_MS) withCandles++;
+    }
+    listedAges.sort((a, b) => a - b);
+    const pct = (p: number) => (listedAges.length === 0 ? null : Math.round(listedAges[Math.min(listedAges.length - 1, Math.floor(p * listedAges.length))]! / 1000));
+    return {
+      provider: this.deps.providerKey,
+      source: this.deps.provider.id,
+      configured: this.deps.configured,
+      universe: this.entries.size,
+      byTier,
+      /** Age (s) of the listed assets' snapshots: the freshness the normal Markets universe gets. */
+      listedFreshness: { assets: listedAges.length, p50Sec: pct(0.5), p95Sec: pct(0.95), maxSec: pct(1) },
+      due,
+      stale,
+      candlesCurrentBucket: withCandles,
+      ...this.counters,
+      limiter: this.deps.limiter.stats(),
+    };
+  }
+}

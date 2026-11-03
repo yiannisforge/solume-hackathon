@@ -37,14 +37,11 @@ export default {
     if (controller.cron === '* * * * *' && new Date(controller.scheduledTime).getUTCMinutes() % 5 === 0) {
       ctx.waitUntil(runResearchJob(env).catch(() => undefined));
     }
-    // Keep the on-chain collector (inside LiveMarket) running after deploys / evictions.
-    // (Not while Raydium and Orca are both switched off: loadConfig then turns the layer off.)
-    if (controller.cron === '* * * * *' && loadConfig(env).onchainWindows !== 'off') {
-      ctx.waitUntil(
-        env.LIVE.get(env.LIVE.idFromName(LIVE_OBJECT_NAME))
-          .ensureCollector()
-          .catch(() => undefined),
-      );
+    // Keep the central jobs (LiveMarket: pool state, Meteora history, token market, rankings) running after deploys and
+    // evictions — and the on-chain collector when it is on (not while Raydium and Orca are both switched off).
+    if (controller.cron === '* * * * *') {
+      const live = env.LIVE.get(env.LIVE.idFromName(LIVE_OBJECT_NAME));
+      ctx.waitUntil((loadConfig(env).onchainWindows !== 'off' ? live.ensureCollector() : live.ensureScheduler()).catch(() => undefined));
     }
   },
 } satisfies ExportedHandler<Env>;

@@ -72,6 +72,7 @@ async function seed(opts: { now: () => number; extraAssets?: number }) {
       if (failing.has(q)) return new Response('unavailable', { status: 503 });
       if (held) await held;
     }
+    if (u.searchParams.get('filter_by') && held) await held;
     if ([...failing].some((m) => poolsOf(m).some((a) => u.pathname.endsWith(`/pools/${a}`)))) return new Response('unavailable', { status: 503 });
     const res = await inner(url, init);
     if (!u.searchParams.get('filter_by') || failing.size === 0) return res;
@@ -105,17 +106,19 @@ async function seed(opts: { now: () => number; extraAssets?: number }) {
 const usdcRow = (r: AssetListResponse) => r.items.find((a) => a.mint === TTWO)!.meteora!.usdc!;
 
 describe('stale-while-revalidate', () => {
-  it('a refresh in flight does not erase a still-valid value; the reply replaces it atomically when it lands', async () => {
+  it('a central refresh in flight does not erase a still-valid value; the reply replaces it atomically when it lands', async () => {
     let t = Date.now();
-    const { api, script, hold, release } = await seed({ now: () => t });
+    const { api, core, script, hold, release } = await seed({ now: () => t });
     const first = await api<AssetListResponse>('/api/assets?timeframe=24h');
     expect(usdcRow(first)).toMatchObject({ volumes: { '24h': 82_400 }, liveAt: t });
     const fetchedAt = t;
+    core.autoRefresh = false;
 
-    // 30 s later the visible page is due for a refresh; the upstream is slow (held). The request answers at once…
+    // 30 s later the central pool pass is due; the upstream is slow (held). Readers are answered at once…
     hold();
     t += 30_000;
     (script.dlmm![TTWO]![0] as { volume: Record<string, number> }).volume['24h'] = 90_000;
+    const pass = core.refreshPools();
     const during = await api<AssetListResponse>('/api/assets?timeframe=24h');
     // …with the previous value, still only 30 s old — not blank, not the new figure.
     expect(usdcRow(during)).toMatchObject({ volumes: { '24h': 82_400 }, liveAt: fetchedAt });
@@ -123,28 +126,33 @@ describe('stale-while-revalidate', () => {
 
     // The slow reply lands: the next read shows the new value with its own fetch time (one atomic replacement).
     release();
-    await new Promise((r) => setTimeout(r, 30));
+    await pass;
     t += 1_000;
     const after = await api<AssetListResponse>('/api/assets?timeframe=24h');
     expect(usdcRow(after)).toMatchObject({ volumes: { '24h': 90_000 }, liveAt: fetchedAt + 30_000 });
   });
 
-  it('a failed refresh keeps the previous value only until it is 60 s old, then shows —', async () => {
+  it('a failed refresh keeps the last valid value (marked stale, with its fetch time) — never zero, never another source — until pool values are withdrawn at 15 minutes', async () => {
     let t = Date.now();
     const { api, failing, tokens } = await seed({ now: () => t });
+    const fetchedAt = t;
     await api<AssetListResponse>('/api/assets?timeframe=24h');
     failing.add(TTWO);
     tokens.failWith = new Error('jupiter down');
     t += 45_000;
     const stillFresh = await api<AssetListResponse>('/api/assets?timeframe=24h');
-    expect(usdcRow(stillFresh).volumes['24h']).toBe(82_400); // 45 s old: still shown
+    expect(usdcRow(stillFresh).volumes['24h']).toBe(82_400); // 45 s old: still live
+    expect(usdcRow(stillFresh).stale).toBe(false);
     expect(stillFresh.items.find((a) => a.mint === TTWO)).toMatchObject({ headlineStatus: 'live', volume: 900_000 });
-    t += 16_000; // 61 s since the fetch
+    t += 16_000; // 61 s since the fetch: the last valid pool value, marked stale
+    const late = await api<AssetListResponse>('/api/assets?timeframe=24h');
+    expect(usdcRow(late)).toMatchObject({ volumes: { '24h': 82_400 }, liveAt: fetchedAt, stale: true });
+    t += 2 * 60_000; // the token refresh is overdue too: its last valid snapshot, stale
+    const row = (await api<AssetListResponse>('/api/assets?timeframe=24h')).items.find((a) => a.mint === TTWO)!;
+    expect(row).toMatchObject({ headlineStatus: 'stale', headlineAt: fetchedAt, volume: 900_000 });
+    t += 13 * 60_000; // past 15 minutes: pool values withdrawn
     const expired = await api<AssetListResponse>('/api/assets?timeframe=24h');
-    const row = expired.items.find((a) => a.mint === TTWO)!;
-    expect(row.headlineStatus).toBe('refreshing');
-    expect(row.volume).toBeNull();
-    expect(row.meteora!.usdc?.liveAt ?? null).toBeNull();
+    expect(expired.items.find((a) => a.mint === TTWO)!.meteora!.usdc?.liveAt ?? null).toBeNull();
   });
 
   it('a known pool the listing omits is re-fetched directly and keeps its values; a pool that is really gone becomes missing', async () => {

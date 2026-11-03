@@ -16,7 +16,7 @@ import { SortMenu, resolveSort, sortOptions, substituteSort } from '../component
 import { TIMEFRAME_SHORT, TimeframeSelect } from '../components/TimeframeSelect';
 import { useApi } from '../hooks/useApi';
 import { useQueryState } from '../hooks/useRouter';
-import { useDexes } from '../lib/dexes';
+import { useDexes, useTokenMarket, type TokenMarketView } from '../lib/dexes';
 import { tokenWindowUnavailable } from '../lib/timeframes';
 import { formatUsdCompact } from '../lib/format';
 import { BATCH, excludedBefore, hasMore, lastBatch, loadedCount, type BatchSummary, type Summaries } from '../lib/paging';
@@ -45,9 +45,9 @@ const QUOTE_OPTIONS: SegOption<QuoteKind>[] = [
  * selected DEXes, so a DEX change keeps it (older one-DEX / All-DEXes keys read as the same metric and quote); only a
  * deselected quote falls back.
  */
-export function effectiveSort(sort: string, timeframe: Timeframe, dexes: readonly TrackedFamily[], quotes: readonly QuoteKind[]): string {
-  const options = sortOptions(timeframe, dexes, quotes);
-  // A sort the timeframe cannot rank by (token volume / change at 15M / 30M) is replaced, visibly, by the same
+export function effectiveSort(sort: string, timeframe: Timeframe, dexes: readonly TrackedFamily[], quotes: readonly QuoteKind[], tm: TokenMarketView): string {
+  const options = sortOptions(timeframe, dexes, quotes, tm);
+  // A sort the timeframe cannot rank by (Jupiter: token volume / change at 15M / 30M) is replaced, visibly, by the same
   // timeframe's pool volume — never by another window of the same metric.
   const usable = (key: string) => {
     const o = resolveSort(key, options);
@@ -82,6 +82,8 @@ export function MarketStats({
   minFees: number;
 }) {
   const families = useDexes();
+  const tm = useTokenMarket();
+  const tokenWindow = hasTokenMarket(timeframe, tm.provider);
   const venues = families.length > 1 ? `a tracked DEX (${familiesText(families, 'or')})` : familiesText(families);
   const scope = narrowed
     ? `Assets with at least one eligible pool matching the selection (${narrowed})${includeAll ? ', plus assets without a matching pool' : ''}`
@@ -97,9 +99,9 @@ export function MarketStats({
           </span>
           <span
             className="stat stat-vol"
-            title={hasTokenMarket(timeframe) ? `Sum of live (≤ 60 s) token-level volume for the selected timeframe over ${stats.liveCount} assets with live data. ${tokenVolumeText(families)}` : tokenWindowUnavailable(timeframe)}
+            title={tokenWindow ? `Sum of the current ${tm.label} token-level volume for the selected timeframe over ${stats.liveCount} assets whose figures are within their scheduled refresh. ${tokenVolumeText(families, tm.label)}` : tokenWindowUnavailable(timeframe, tm)}
           >
-            <b>{hasTokenMarket(timeframe) ? formatUsdCompact(stats.totalVolume) : '—'}</b>
+            <b>{tokenWindow ? formatUsdCompact(stats.totalVolume) : '—'}</b>
             <span className="stat-label">{TIMEFRAME_SHORT[timeframe]} token volume</span>
           </span>
         </>
@@ -123,6 +125,7 @@ export function MarketsPage() {
   const quoteRaw = qs.get('quote');
   // Only the DEXes switched on exist here: a sleeping DEX gets no button, and in an old URL it selects nothing.
   const families = useDexes();
+  const tm = useTokenMarket();
   const multiDex = families.length > 1;
   const dexOptions = useMemo(() => ALL_DEX_OPTIONS.filter((o) => families.includes(o.value)), [families]);
   const dexes = useMemo(() => parseDexParam(dexRaw, families), [dexRaw, families]);
@@ -134,7 +137,7 @@ export function MarketsPage() {
   const minFees = parseMinFees(qs.get('minFees'));
   // A pool sort follows the DEX selection (it ranks over the selected DEXes); one whose quote is no longer selected falls
   // back to token volume (the URL keeps the saved sort, so re-selecting the quote brings it back).
-  const sort = effectiveSort(savedSort, timeframe, dexes, quotes);
+  const sort = effectiveSort(savedSort, timeframe, dexes, quotes, tm);
   const [search, setSearch] = useState(qs.get('q') ?? '');
   const [debounced, setDebounced] = useState(search);
   const [selOpen, setSelOpen] = useState(false);

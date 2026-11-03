@@ -15,8 +15,9 @@ export default defineConfig(async () => {
       cloudflareTest({
         wrangler: { configPath: './wrangler.jsonc' },
         // Every DEX on in tests (production may switch some off in wrangler.jsonc): the multi-DEX suites keep running.
+        // The scripted token provider (tests/helpers.ts) is Jupiter-shaped, so suites default to Jupiter; GMGN suites set gmgn.
         miniflare: {
-          bindings: { TEST_MIGRATIONS: migrations, TEST_STYLES: styles, TEST_WRANGLER: wrangler, ENVIRONMENT: 'test', LOG_LEVEL: 'error', ADMIN_TOKEN: '', COINGECKO_API_KEY: '', TOKENS_XYZ_API_KEY: '', JUPITER_API_KEY: '', ONCHAIN_WINDOWS: 'off', LIVE_DEX_SCOPE: 'all', DEX_METEORA: 'on', DEX_RAYDIUM: 'on', DEX_ORCA: 'on' },
+          bindings: { TEST_MIGRATIONS: migrations, TEST_STYLES: styles, TEST_WRANGLER: wrangler, ENVIRONMENT: 'test', LOG_LEVEL: 'error', ADMIN_TOKEN: '', COINGECKO_API_KEY: '', TOKENS_XYZ_API_KEY: '', JUPITER_API_KEY: '', GMGN_API_KEY: '', TOKEN_MARKET_PROVIDER: 'jupiter', ONCHAIN_WINDOWS: 'off', LIVE_DEX_SCOPE: 'all', DEX_METEORA: 'on', DEX_RAYDIUM: 'on', DEX_ORCA: 'on' },
         },
       }),
     ],

@@ -28,7 +28,7 @@ describe('scheduled pool work follows the product scope', () => {
 
   it('the job label describes its actual scope', () => {
     expect(jobLabel('reconcile', { dexes: ['meteora'] })).toBe('Pool discovery (Meteora DLMM / DAMM v2)');
-    expect(jobLabel('market-tick', { dexes: ['meteora'] })).toBe('Jupiter ranking refresh + background Meteora pool state');
+    expect(jobLabel('market-tick', { dexes: ['meteora'] })).toBe('Background Meteora pool state');
     expect(jobLabel('reconcile', { dexes: ['meteora', 'raydium', 'orca'] })).toBe('Pool discovery (Meteora DLMM / DAMM v2, Raydium, Orca)');
     expect(jobLabel('reconcile', { dexes: ['meteora', 'orca'] })).toBe('Pool discovery (Meteora DLMM / DAMM v2, Orca)');
     expect(jobLabel('housekeeping', { dexes: ['meteora'] })).toBe('Housekeeping');

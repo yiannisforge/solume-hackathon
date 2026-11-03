@@ -28,7 +28,7 @@ export const JOB_NAMES = ['market-tick', 'source-sync', 'reconcile', 'housekeepi
 export type JobName = (typeof JOB_NAMES)[number];
 
 export const JOB_LABELS: Record<JobName, string> = {
-  'market-tick': 'Jupiter ranking refresh + background pool state',
+  'market-tick': 'Background pool state',
   'source-sync': 'Tokenized-asset source sync + DEX enrichment + transfer fees',
   reconcile: 'Pool discovery (Meteora DLMM / DAMM v2, Raydium, Orca)',
   housekeeping: 'Housekeeping',
@@ -40,7 +40,7 @@ const DISCOVERY_NAMES: Record<string, string> = { meteora: 'Meteora DLMM / DAMM 
 export function jobLabel(name: JobName, config: Pick<AppConfig, 'dexes'>): string {
   if (config.dexes.length === TRACKED_FAMILIES.length) return JOB_LABELS[name];
   if (name === 'reconcile') return `Pool discovery (${config.dexes.map((f) => DISCOVERY_NAMES[f]).join(', ')})`;
-  if (name === 'market-tick' && config.dexes.length === 1) return `Jupiter ranking refresh + background ${dexFamilyName(config.dexes[0]!)} pool state`;
+  if (name === 'market-tick' && config.dexes.length === 1) return `Background ${dexFamilyName(config.dexes[0]!)} pool state`;
   return JOB_LABELS[name];
 }
 
@@ -74,6 +74,7 @@ export function createJobContext(env: Env, opts: { fetchFn?: FetchFn; log?: Logg
     rwaSources: createRwaSources(config),
     enrichers: dexEnrichmentProviders,
     poolSources: scheduledPoolSources(config),
+    // One-shot Jupiter refresh for maintenance and tests (refreshTokenMarkets); no scheduled job uses it.
     tokenMarket: (maxCalls) =>
       createJupiterMarketProvider({
         http,

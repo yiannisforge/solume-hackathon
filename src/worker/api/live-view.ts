@@ -1,20 +1,21 @@
 /**
- * Composes API responses from D1 structure + live values (≤ 60 s).
+ * Composes API responses from D1 structure + the live service's cache (kept current by Solume's central jobs).
  *
- *   /api/assets              rank with live headline values, then make the
- *                            visible page's pools live (Meteora share, top DEX)
- *   /api/assets/:mint/pools  expanded asset: refresh its pools now, Meteora first
+ *   /api/assets              rank with the cached headline values, then the visible page's cached pools
+ *   /api/assets/:mint/pools  one asset's cached pools
  *
- * Any value without a live (≤ 60 s) refresh is returned as null, never an older
- * figure. Structural data (pool identity, DEX, type, bin/tick, configured fee,
- * creation time) comes from D1 and is never erased by a missing live value.
+ * A request never causes an upstream call: it reads what the central jobs cached. Values carry their fetch time; a
+ * value whose refresh is late or failing is the last valid snapshot, marked stale (pools: unavailable after 15
+ * minutes). Token-market figures come only from the active provider (TOKEN_MARKET_PROVIDER), never blended. Structural
+ * data (pool identity, DEX, type, bin/tick, configured fee, creation time) comes from D1 and is never erased by a
+ * missing live value.
  */
 import type { AssetListItem, AssetListResponse, AssetPoolsResponse, BestLpView, LpBestQuoteView, LpBestView, LpVenueView, PoolMetricView, PoolEnrichmentView, PoolView, VenueView, VolumeSplitView } from '../../shared/api-types';
 import { LP_MIN_UNIVERSE_POOLS, LP_VENUES, MIN_SCORE_LIQUIDITY_USD, bestAmongVenues, type BestPool, type LpRankingState } from '../../shared/lp-score';
 import { NOT_MONITORED_REASON } from '../../shared/venues';
 import type { UnderlyingUnavailable, UnderlyingView } from '../../shared/underlying';
 import { mapUnderlying, type UnderlyingMapping } from '../underlying/mapping';
-import { LIVE_MAX_AGE_MS, LP_SORT_ALIASES, TIMEFRAMES, TIMEFRAME_LABEL_SHORT, hasTokenMarket, type Timeframe, type TokenTimeframe, parsePoolSort, parseVenueSort, type AssetSortField } from '../../shared/domain';
+import { LIVE_MAX_AGE_MS, LP_SORT_ALIASES, POOL_STALE_MAX_MS, TIMEFRAMES, TIMEFRAME_LABEL_SHORT, TOKEN_MARKET_INFO, hasTokenMarket, type Timeframe, type TokenMarketProviderId, parsePoolSort, parseVenueSort, type AssetSortField } from '../../shared/domain';
 import { dexDisplayName, dexFamily, dexFamilyName, displayPair, isEligiblePool } from '../../shared/eligibility';
 import { computeVolumeSplit, selectMeteoraPools, type SplitPoolInput } from '../../shared/markets';
 import { TRACKED_FAMILIES, isTrackedFamily, selectVenuePools, parseDexParam, parseQuoteParam } from '../../shared/venues';
@@ -25,7 +26,7 @@ import { poolsForMints, presentFeeInfo, sourceEnrichmentStatement, type PoolWith
 import { runBatched } from '../db/events';
 import type { JobContext } from '../jobs/context';
 import { safeJsonParse } from '../lib/util';
-import { liveSourceFor, type LiveAssetRequest, type LivePool, type LiveRequest, type LiveResponse, type PoolWinner } from '../live/core';
+import { liveSourceFor, type LiveAssetRequest, type LivePool, type LiveRequest, type LiveResponse, type LiveToken, type PoolWinner } from '../live/core';
 import { isLiveMarket } from '../services/aggregation';
 import { isLivePool } from '../services/free-pools';
 import { ingestPools } from '../services/pool-ingest';
@@ -58,10 +59,20 @@ export function underlyingFallback(m: UnderlyingMapping, reason: UnderlyingUnava
 
 /** Headline tokens kept live per list request (all assets with markets fit; "include all" is capped). */
 const MAX_LIVE_TOKENS = 400;
-/** The longest a stored (cron) token volume still orders an asset that is not live: the window's own length. */
-const STORED_VOLUME_MAX_AGE_MS: Record<TokenTimeframe, number> = { '5m': 5 * 60_000, '1h': 3_600_000, '6h': 6 * 3_600_000, '24h': 24 * 3_600_000 };
+/** The longest a stored token volume still orders an asset outside the live response: the window's own length. */
+const STORED_VOLUME_MAX_AGE_MS: Record<Timeframe, number> = { '5m': 5 * 60_000, '15m': 15 * 60_000, '30m': 30 * 60_000, '1h': 3_600_000, '6h': 6 * 3_600_000, '24h': 24 * 3_600_000 };
 
-const isLive = (at: number | null | undefined, now: number) => at !== null && at !== undefined && now - at <= LIVE_MAX_AGE_MS;
+/** A pool snapshot still served: refreshed within 15 minutes (stale after 60 s). */
+const isServed = (at: number | null | undefined, now: number) => at !== null && at !== undefined && now - at <= POOL_STALE_MAX_MS;
+
+/** The active provider's cached snapshot for a token (a snapshot of another provider is never used: no blending). */
+function activeToken(live: LiveResponse, mint: string, provider: TokenMarketProviderId): LiveToken | undefined {
+  const t = live.tokens[mint];
+  return t && (t.source === undefined || t.source === TOKEN_MARKET_INFO[provider].source) ? t : undefined;
+}
+
+/** Is a token snapshot within its scheduled freshness (else it is served as stale)? */
+const tokenFresh = (t: LiveToken, now: number) => (t.freshUntil ?? t.at + LIVE_MAX_AGE_MS) >= now;
 
 // ---- Structure ------------------------------------------------------------------
 
@@ -159,7 +170,7 @@ function isDisplayable(r: PoolWithStateRow, live: LivePool | undefined, tf: Time
  */
 function lpUnscoreableReason(live: LivePool | undefined, tf: Timeframe, family: string, lpFeeShare: number | null, model: FeeModel | null, ready: boolean, familyName: string, universe = Number.POSITIVE_INFINITY, state?: LpRankingState): string {
   const label = TIMEFRAME_LABEL_SHORT[tf];
-  if (!live) return 'Not refreshed within 60 s';
+  if (!live) return 'Not refreshed within 15 minutes';
   if (live.windowDown && tf !== '24h') return `No LP Score right now: ${streamDownReason(familyName, label)}`;
   if (!ready && state?.shortWindows === 'unavailable') return `No ${familyName} ${label} LP Score right now: ${streamDownReason(familyName, label)}`;
   if (!ready && state?.status === 'expired') return `${familyName} ${label} LP Scores expired: the last complete ranking is too old and no replacement has been ranked yet`;
@@ -202,7 +213,7 @@ export function insufficientUniverseReason(familyName: string, label: string, un
 }
 
 function poolView(r: PoolWithStateRow, mint: string, symbol: string, liveRaw: LivePool | undefined, newPools: Set<string>, now: number, lp: LiveResponse['lp'], readyByVenue: Record<string, boolean> = {}, universeByVenue: Record<string, number> = {}, stateByVenue: Record<string, LpRankingState> = {}): PoolView {
-  const live = liveRaw && isLive(liveRaw.at, now) && !liveRaw.missing ? liveRaw : undefined;
+  const live = liveRaw && isServed(liveRaw.at, now) && !liveRaw.missing ? liveRaw : undefined;
   const { view: enrichment, model, lpFeeShare } = enrichmentFor(r, liveRaw);
   const volumes = Object.fromEntries(TIMEFRAMES.map((t) => [t, live ? live.volume[t] : null])) as Record<Timeframe, number | null>;
   const assetIsLiveBase = live ? live.baseMint === mint : false;
@@ -230,6 +241,7 @@ function poolView(r: PoolWithStateRow, mint: string, symbol: string, liveRaw: Li
     quoteKind: (r.quote_kind as PoolView['quoteKind']) ?? null,
     measured: liveSourceFor(r.dex_id) !== null,
     liveAt: live?.at ?? null,
+    stale: live !== undefined && now - live.at > LIVE_MAX_AGE_MS,
     volumes,
     fees,
     lpFeeShare,
@@ -265,7 +277,7 @@ function splitFor(rows: PoolWithStateRow[], live: Record<string, LivePool>, tf: 
     const l = live[r.address];
     if (!isDisplayable(r, l, tf)) continue;
     const measured = liveSourceFor(r.dex_id) !== null;
-    const fresh = l !== undefined && isLive(l.at, now) && !l.missingWindows.includes(tf);
+    const fresh = l !== undefined && isServed(l.at, now) && !l.missingWindows.includes(tf);
     inputs.push({
       family: dexFamily(r.dex_id),
       measured,
@@ -319,21 +331,23 @@ export async function persistLiveStructure(ctx: JobContext, live: LiveResponse, 
 
 // ---- /api/assets ----------------------------------------------------------------
 
-function rankValue(r: AssetWithRanking, live: LiveResponse, q: AssetListQuery, dexes: readonly string[]): number | string | null {
-  const t = live.tokens[r.mint]?.stats;
+function rankValue(r: AssetWithRanking, live: LiveResponse, q: AssetListQuery, dexes: readonly string[], provider: TokenMarketProviderId): number | string | null {
+  const t = activeToken(live, r.mint, provider)?.stats;
+  // Outside the live response (beyond its token cap), the stored row orders the asset — only the active provider's.
+  const stored = r.t_source === TOKEN_MARKET_INFO[provider].source;
   const tf = q.timeframe;
   switch (q.sort) {
     case 'volume':
-      // Token volume exists only for the token-market source's windows: at 15M / 30M every asset is unavailable (no
-      // ranking from another window). Not live: the stored figure orders the asset only while it still describes its
-      // window (a 5M volume fetched 20 minutes ago describes nothing now); otherwise it sorts with the unavailable, last.
-      if (!hasTokenMarket(tf)) return null;
-      return t ? t.volume[tf] : r.t_at !== null && live.now - r.t_at <= STORED_VOLUME_MAX_AGE_MS[tf] ? r[`t_vol_${tf}` as const] : null;
+      // Token volume exists only for the provider's windows (Jupiter: none at 15M / 30M — no ranking from another window).
+      // The stored figure orders the asset only while it still describes its window (a 5M volume fetched 20 minutes ago
+      // describes nothing now); otherwise it sorts with the unavailable, last.
+      if (!hasTokenMarket(tf, provider)) return null;
+      return t ? t.volume[tf] : stored && r.t_at !== null && live.now - r.t_at <= STORED_VOLUME_MAX_AGE_MS[tf] ? r[`t_vol_${tf}` as const] : null;
     case 'change':
-      if (!hasTokenMarket(tf)) return null;
-      return t ? t.priceChange[tf] : r[`t_chg_${tf}` as const];
+      if (!hasTokenMarket(tf, provider)) return null;
+      return t ? t.priceChange[tf] : stored ? r[`t_chg_${tf}` as const] : null;
     case 'price':
-      return t ? t.priceUsd : r.t_price;
+      return t ? t.priceUsd : stored ? r.t_price : null;
     case 'liquidity':
       // Current TVL (≤ 60 s) summed over the asset's live Meteora pools; the stored summary only while the live universe
       // warms up (or while a Durable Object still on the previous code version answers without the field, right after a deploy).
@@ -486,8 +500,11 @@ function assetItem(
   venues: VenueView[] = [],
   dexes: readonly string[] = LP_VENUES,
 ): AssetListItem {
-  const tok = live.tokens[r.mint];
-  const stats = tok && isLive(tok.at, now) ? tok.stats : null;
+  // The active provider's latest snapshot, live or stale (its fetch time and freshness travel with it).
+  const provider = config.tokenMarketProvider;
+  const tok = activeToken(live, r.mint, provider);
+  const stats = tok?.stats ?? null;
+  const tokenWindow = hasTokenMarket(tf, provider);
   const mapping = mapUnderlying(r);
   const lpVenues = lpVenuesFor(r, live, rows, config);
   return {
@@ -503,10 +520,12 @@ function assetItem(
     // The catalogue's logo, else the icon Jupiter lists for the mint (structural, not a market value).
     logoUrl: r.logo_url ?? tok?.stats?.iconUrl ?? null,
     headlineAt: stats ? tok!.at : null,
-    headlineStatus: stats ? 'live' : tok && isLive(tok.at, now) ? 'none' : 'refreshing',
+    headlineStatus: stats ? (tokenFresh(tok!, now) ? 'live' : 'stale') : tok ? 'none' : 'refreshing',
+    headlineFreshUntil: stats ? (tok!.freshUntil ?? tok!.at + LIVE_MAX_AGE_MS) : null,
+    headlineWindow: stats && tokenWindow ? (stats.windows?.[tf] ?? null) : null,
     priceUsd: stats?.priceUsd ?? null,
-    priceChange: stats?.priceChange[tf] ?? null,
-    volume: stats ? stats.volume[tf] : null,
+    priceChange: stats && tokenWindow ? (stats.priceChange[tf] ?? null) : null,
+    volume: stats && tokenWindow ? stats.volume[tf] : null,
     volumeIssue: stats?.volumeStale?.includes(tf) ? 'source_stale' : stats?.volumeInconsistent?.includes(tf) ? 'source_inconsistent' : null,
     poolCount: r.pool_count ?? 0,
     // Structural presence of the DEXes switched on only (a sleeping DEX's pools are not described).
@@ -576,7 +595,7 @@ export async function listAssetsLive(
 
   // 2. Rank with live values (background values only order assets that are not live).
   const ranked = rows
-    .map((r) => ({ r, v: rankValue(r, headline, q, scopeDexes) }))
+    .map((r) => ({ r, v: rankValue(r, headline, q, scopeDexes, config.tokenMarketProvider) }))
     .sort((a, b) => compareRanked(a.v, b.v, q.direction) || a.r.symbol.localeCompare(b.r.symbol) || a.r.mint.localeCompare(b.r.mint))
     .map((x) => x.r);
   const page = ranked.slice(q.offset, q.offset + q.limit);
@@ -627,11 +646,12 @@ export async function listAssetsLive(
   const t = merged.now;
   currentTf = tf;
 
-  let totalVolume: number | null = hasTokenMarket(tf) ? 0 : null;
+  // Σ token volume over assets whose snapshot is live (within its scheduled refresh), from the active provider only.
+  let totalVolume: number | null = hasTokenMarket(tf, config.tokenMarketProvider) ? 0 : null;
   let liveCount = 0;
   for (const r of rows) {
-    const tok = tokens[r.mint];
-    if (tok?.stats && isLive(tok.at, t)) {
+    const tok = activeToken(merged, r.mint, config.tokenMarketProvider);
+    if (tok?.stats && tokenFresh(tok, t)) {
       liveCount++;
       if (totalVolume !== null) totalVolume += tok.stats.volume[tf] ?? 0;
     }
@@ -657,7 +677,8 @@ export async function listAssetsLive(
         scopeDexes,
       );
     }),
-    totalVolume,
+    // No asset with a live snapshot: unknown (—), never a "$0" total.
+    totalVolume: liveCount > 0 ? totalVolume : null,
     liveCount,
     lpReady: merged.lpReady,
     lpReadyByVenue: merged.lpReadyByVenue ?? {},

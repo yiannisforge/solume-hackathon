@@ -2,6 +2,7 @@ import { useCallback, useEffect, useRef, useState, type KeyboardEvent } from 're
 import { TIMEFRAME_LABEL_SHORT, hasTokenMarket, poolSortKey, poolSortOf, type SortDirection, type Timeframe, type VenueSortKind } from '../../shared/domain';
 import { dexFamilyName } from '../../shared/eligibility';
 import { QUOTE_KINDS, TRACKED_FAMILIES, type QuoteKind, type TrackedFamily } from '../../shared/venues';
+import { useTokenMarket, type TokenMarketView } from '../lib/dexes';
 import { tokenWindowUnavailable } from '../lib/timeframes';
 import { Icon } from './Icon';
 import { Popover } from './Popover';
@@ -48,14 +49,14 @@ export function scopeText(dexes: readonly TrackedFamily[]): string {
  * is the BEST pool's own venue score (the highest among the selected DEXes; a single DEX is its venue score), LP fees /
  * Pool volume / Vol/TVL are the highest single pool among them.
  */
-export function sortOptions(timeframe: Timeframe, dexes: readonly TrackedFamily[], quotes: readonly QuoteKind[]): SortOption[] {
+export function sortOptions(timeframe: Timeframe, dexes: readonly TrackedFamily[], quotes: readonly QuoteKind[], tm: TokenMarketView): SortOption[] {
   const tf = TIMEFRAME_LABEL_SHORT[timeframe];
   const out: SortOption[] = ASSET_SORTS.map((s) => ({
     key: s.key,
     label: s.label(tf),
     group: 'Asset',
     naturalDirection: s.naturalDirection,
-    ...(TOKEN_SORTS.has(s.key) && !hasTokenMarket(timeframe) ? { unavailable: tokenWindowUnavailable(timeframe) } : {}),
+    ...(TOKEN_SORTS.has(s.key) && !hasTokenMarket(timeframe, tm.provider) ? { unavailable: tokenWindowUnavailable(timeframe, tm) } : {}),
   }));
   const group = `Pool metrics · ${tf} · ${scopeText(dexes)}`;
   for (const quote of QUOTE_KINDS.filter((q) => quotes.includes(q))) {
@@ -117,7 +118,8 @@ interface SortMenuProps {
  */
 export function SortMenu({ timeframe, dexes, quotes, sort, requested, direction, onChange, initialOpen = false }: SortMenuProps) {
   const [open, setOpen] = useState(initialOpen);
-  const options = sortOptions(timeframe, dexes, quotes);
+  const tm = useTokenMarket();
+  const options = sortOptions(timeframe, dexes, quotes, tm);
   const active = resolveSort(sort, options);
   const activeKey = active?.key ?? sort;
   // The requested sort cannot rank at this timeframe: say so, and what ranks instead.

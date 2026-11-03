@@ -9,7 +9,7 @@ import { createElement } from 'react';
 import { renderToStaticMarkup } from 'react-dom/server';
 import { beforeEach, describe, expect, it, vi } from 'vitest';
 import type { AssetListItem, AssetListResponse, AssetPoolsResponse, FiltersResponse } from '../src/shared/api-types';
-import { DexesProvider } from '../src/frontend/lib/dexes';
+import { DexesProvider, TokenMarketProvider, tokenMarketView } from '../src/frontend/lib/dexes';
 import { LP_MIN_UNIVERSE_POOLS, LP_WEIGHTS, bestAmongVenues, bestByAssetVenueQuote, isScoreable, scoreByVenue as scoreByVenueStrict, scoreUniverse as scoreUniverseStrict, type LpInput, type LpScore } from '../src/shared/lp-score';
 
 /** Small fixtures: the production minimum percentile population (LP_MIN_UNIVERSE_POOLS) is tested separately. */
@@ -935,10 +935,11 @@ describe('LP Score rankings: stale-while-revalidate, atomic replacement, restart
       return complete(ALL_WINDOWS)(a, n);
     };
     const t = Date.now();
-    const { api, calls } = await seed({ windows, now: () => t });
+    const { api, core, calls } = await seed({ windows, now: () => t });
     await api<AssetListResponse>('/api/assets?timeframe=1h');
     const sourceCalls = calls.length;
     reads = 0;
+    core.autoRefresh = false; // from here on, only reader requests
     for (let i = 0; i < 20; i++) await api<AssetListResponse>('/api/assets?timeframe=1h');
     // Within the refresh cadence, 20 page loads fetch nothing new from the DEX sources…
     expect(calls.length).toBe(sourceCalls);
@@ -961,16 +962,16 @@ describe('LP Score rankings run in the background, with no user session', () => 
       let reads = 0;
       const windows: Windows = (a, n) => (reads++, complete(ALL_WINDOWS)(a, n));
       const { core, calls } = await seed({ windows, now: () => t, request: false });
-      expect(core.stats().interestedAssets).toBe(0); // nobody has ever asked
+      expect(core.hasInterest()).toBe(false); // nobody has ever asked (and requests register none)
       for (const tf of TFS) expect(core.lpUniverse(tf, t).stateByVenue[family]).toEqual({ status: 'ranked', rankedAt: t });
       expect(core.lpUniverse('1h', t).scores.get(address)).toMatchObject({ family, feeSource: 'onchain' });
       expect(calls.some((u) => hostRe.test(host(u)))).toBe(true);
       expect(reads).toBeGreaterThan(0); // verified on-chain windows, read from the collector
-      // 30 s later nothing is due: no source call, no new ranking.
+      // 30 s later the central pool refresh runs (every 30 s, whoever is looking), but no ranking is due yet.
       const n = calls.length;
       t += 30_000;
       await core.tick();
-      expect(calls.length).toBe(n);
+      expect(calls.slice(n).some((u) => hostRe.test(host(u)))).toBe(true);
       expect(core.lpUniverse('1h', t).stateByVenue[family]!.rankedAt).toBe(t - 30_000);
       // One minute after the first pass: 5M and 1H are re-ranked from re-fetched pools; 6H and 24H keep theirs (5 min).
       t += 30_000;
@@ -998,6 +999,7 @@ describe('LP Score rankings run in the background, with no user session', () => 
     // The first visitor of the morning: scores at once, ranked by the background pass (not by this request).
     t += 5_000;
     const rankNow = vi.spyOn(core, 'rankNow');
+    core.autoRefresh = false; // the visitor's request alone: the background loop is not run by it
     const list = await api<AssetListResponse>('/api/assets?timeframe=1h');
     expect(rankNow).not.toHaveBeenCalled();
     for (const f of ['meteora', 'raydium', 'orca']) expect(list.lpStateByVenue![f]).toEqual({ status: 'ranked', rankedAt: lastPass });
@@ -1006,7 +1008,8 @@ describe('LP Score rankings run in the background, with no user session', () => 
     expect(venueOf(nv, 'raydium').usdc!.address).toBe(R_USDC);
     expect(venueOf(nv, 'orca').usdc!.address).toBe(O_USDC);
     expect(renderToStaticMarkup(createElement(AssetCard, { a: nv, timeframe: '1h', lpReady: true, othersOpen: false, onToggleOthers: () => undefined }))).not.toMatch(/scores (warming up|expired)/);
-    // Twenty more page loads: still no ranking, and nothing is fetched again within the refresh cadence.
+    // Twenty more page loads: still no ranking, and nothing is fetched by them.
+    core.autoRefresh = false;
     const afterFirst = calls.length;
     for (let i = 0; i < 20; i++) await api<AssetListResponse>('/api/assets?timeframe=1h');
     expect(rankNow).not.toHaveBeenCalled();
@@ -1576,7 +1579,7 @@ describe('DEX feature flags: Raydium and Orca asleep (Meteora-only product)', ()
       expect(Object.keys(pools.lpReadyByVenue)).toEqual(['meteora']);
       for (const addr of SLEEPING) expect(JSON.stringify(pools)).not.toContain(addr);
     }
-    expect(await api<{ dexes: string[] }>('/api/config')).toEqual({ dexes: ['meteora'] });
+    expect(await api<{ dexes: string[] }>('/api/config')).toEqual({ dexes: ['meteora'], tokenMarket: { provider: 'jupiter', label: 'Jupiter', timeframes: ['5m', '1h', '6h', '24h'] } });
     const filters = await api<FiltersResponse>('/api/filters');
     expect(filters.dexes.map((d) => d.id).filter((id) => /raydium|orca/.test(id))).toEqual([]);
     // No refresh, discovery or listing call ever went to a sleeping DEX's API.
@@ -1686,7 +1689,7 @@ describe('15M / 30M through the API: Meteora from complete history buckets; toke
       }
       // The card: — with the reason, no number from another window.
       const nv = list.items.find((a) => a.mint === NVDAX)!;
-      const html = renderToStaticMarkup(createElement(AssetCard, { a: nv, timeframe: tf as '15m', lpReady: true, othersOpen: false, onToggleOthers: () => undefined }));
+      const html = renderToStaticMarkup(createElement(TokenMarketProvider, { value: tokenMarketView('jupiter') }, createElement(AssetCard, { a: nv, timeframe: tf as '15m', lpReady: true, othersOpen: false, onToggleOthers: () => undefined })));
       const reason = 'Not available at ' + tf.toUpperCase() + ': Solume&#x27;s token-market source (Jupiter) reports 5M, 1H, 6H and 24H only';
       // The token volume and change cells hold a dash (with the reason), never NVDAx's 5M $5,000 or 1H $100k.
       const cell = (cls: string) => html.slice(html.indexOf(`<dd class="${cls}"`), html.indexOf('</dd>', html.indexOf(`<dd class="${cls}"`)) + 5);

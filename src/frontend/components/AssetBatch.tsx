@@ -98,22 +98,25 @@ export function AssetBatch({ filterKey, offset, params, timeframe, openMint, onT
     if (!shown) return reportLive(key, { oldestAt: null, refreshing: true });
     let oldest: number | null = null;
     let waiting = false;
+    let stale = false;
     let window: { label: string; start: number; end: number } | null = null;
     const take = (at: number | null) => {
       if (at !== null) oldest = oldest === null ? at : Math.min(oldest, at);
     };
     for (const a of shown.items) {
+      // Token figures follow the token-market schedule (their own freshness); the age shown is the pools'.
       if (a.headlineStatus === 'refreshing') waiting = true;
-      take(a.headlineAt);
+      if (a.headlineStatus === 'stale') stale = true;
       for (const p of [a.meteora?.usdc, a.meteora?.sol, ...(a.venues ?? []).flatMap((v) => [v.usdc, v.sol])]) {
         if (!p) continue;
         if (p.liveAt === null) waiting = true;
+        if (p.stale) stale = true;
         take(p.liveAt);
         const w = p.windows?.[shown.timeframe];
         if (!window && w && !w.partial && p.liveAt !== null) window = { label: `${TIMEFRAME_SHORT[shown.timeframe]} pools measure`, start: w.start, end: w.end };
       }
     }
-    reportLive(key, { oldestAt: oldest, refreshing: waiting, window });
+    reportLive(key, { oldestAt: oldest, refreshing: waiting, stale, window });
   }, [active, shown, offset]);
   useEffect(() => () => reportLive(`markets:${offset}`, null), [offset]);
 

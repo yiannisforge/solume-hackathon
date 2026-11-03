@@ -1,12 +1,13 @@
 /**
- * Token-level (headline) market refresh from the Jupiter Tokens API.
+ * Token-level (headline) market state in D1: what the active token-market provider (GMGN or Jupiter) last reported per
+ * asset, tagged with that provider, plus the price series behind the sparklines.
  *
- * Adaptive cadence keeps the ranking fresh without wasting calls or D1 writes:
- *   active  (traded in the last hour)        → every ~60 s
- *   quiet   (traded in 24h, not last hour)   → every 5 min
- *   dormant (no volume / unknown to Jupiter) → every 30 min
- * Requests are batched 100 mints per call. Price points for sparklines are
- * appended only for assets that are actually trading.
+ * Scheduled fetching happens in one place only — the LiveMarket object's token scheduler (live/token-scheduler.ts),
+ * which persists its snapshots here (persistTokenSnapshots) and restores them after a restart (loadTokenSnapshots).
+ * refreshTokenMarkets below is a one-shot fetch-and-store (tests, maintenance); no cron or request runs it.
+ *
+ * Price points for sparklines are appended only for assets that are actually trading, and a series is restarted when
+ * the provider changes: points from two providers are never mixed in one trend.
  */
 import type { SparkPoint } from '../../shared/api-types';
 import { runBatched } from '../db/events';
@@ -15,7 +16,8 @@ import { RateLimitedError } from '../lib/http';
 import { errorMessage } from '../lib/log';
 import { BudgetExhaustedError } from '../lib/rate-budget';
 import { chunk, safeJsonParse, sleep } from '../lib/util';
-import type { TokenMarketProvider, TokenMarketStats } from '../providers/market/jupiter-tokens';
+import { JUPITER_MARKET_ID } from '../providers/market/jupiter-tokens';
+import type { TokenMarketProvider, TokenMarketStats } from '../providers/market/types';
 import type { JobContext } from '../jobs/context';
 import { allSparklines, appendPoint } from './price-series';
 
@@ -39,13 +41,15 @@ function stateStatement(db: D1Database, s: TokenMarketStats, source: string, nex
   return db
     .prepare(
       `INSERT INTO token_market_state (mint, captured_at, provider_updated_at, source, price_usd, liquidity_usd,
-         volume_5m, volume_1h, volume_6h, volume_24h, change_5m, change_1h, change_6h, change_24h, next_refresh_at)
-       VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14, ?15)
+         volume_5m, volume_1h, volume_6h, volume_24h, change_5m, change_1h, change_6h, change_24h, next_refresh_at,
+         volume_15m, volume_30m, change_15m, change_30m)
+       VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14, ?15, ?16, ?17, ?18, ?19)
        ON CONFLICT (mint) DO UPDATE SET captured_at = excluded.captured_at, provider_updated_at = excluded.provider_updated_at,
          source = excluded.source, price_usd = excluded.price_usd, liquidity_usd = excluded.liquidity_usd,
          volume_5m = excluded.volume_5m, volume_1h = excluded.volume_1h, volume_6h = excluded.volume_6h, volume_24h = excluded.volume_24h,
          change_5m = excluded.change_5m, change_1h = excluded.change_1h, change_6h = excluded.change_6h, change_24h = excluded.change_24h,
-         next_refresh_at = excluded.next_refresh_at`,
+         next_refresh_at = excluded.next_refresh_at, volume_15m = excluded.volume_15m, volume_30m = excluded.volume_30m,
+         change_15m = excluded.change_15m, change_30m = excluded.change_30m`,
     )
     .bind(
       s.mint,
@@ -63,7 +67,109 @@ function stateStatement(db: D1Database, s: TokenMarketStats, source: string, nex
       s.priceChange['6h'],
       s.priceChange['24h'],
       nextAt,
+      s.volume['15m'],
+      s.volume['30m'],
+      s.priceChange['15m'],
+      s.priceChange['30m'],
     );
+}
+
+/** A token the provider does not know: recorded (no price, no volume) so the check is not repeated at once. */
+export function unknownToken(mint: string, capturedAt: number): TokenMarketStats {
+  return {
+    mint,
+    capturedAt,
+    providerUpdatedAt: null,
+    priceUsd: null,
+    liquidityUsd: null,
+    volume: { '5m': 0, '15m': 0, '30m': 0, '1h': 0, '6h': 0, '24h': 0 },
+    priceChange: { '5m': null, '15m': null, '30m': null, '1h': null, '6h': null, '24h': null },
+  };
+}
+
+export interface TokenSnapshotWrite {
+  mint: string;
+  /** null = the provider does not know the token. */
+  stats: TokenMarketStats | null;
+  at: number;
+  nextAt: number;
+}
+
+/**
+ * Store the scheduler's latest snapshots (one row per token, tagged with the provider) and append the price points of
+ * trading assets to their series. Only successful fetches reach here: a failed refresh never writes.
+ */
+export async function persistTokenSnapshots(db: D1Database, rows: readonly TokenSnapshotWrite[], source: string): Promise<{ stored: number; sparklines: number }> {
+  if (rows.length === 0) return { stored: 0, sparklines: 0 };
+  await runBatched(
+    db,
+    rows.map((r) => stateStatement(db, r.stats ?? unknownToken(r.mint, r.at), source, r.nextAt)),
+  );
+  const trading = rows.flatMap((r) => (r.stats && r.stats.priceUsd !== null && (r.stats.volume['24h'] ?? 0) >= SPARKLINE_MIN_24H_VOLUME ? [r.stats] : []));
+  return { stored: rows.length, sparklines: await appendSparklines(db, trading, source) };
+}
+
+interface StoredTokenRow {
+  mint: string;
+  captured_at: number;
+  provider_updated_at: number | null;
+  price_usd: number | null;
+  liquidity_usd: number | null;
+  volume_5m: number | null;
+  volume_15m: number | null;
+  volume_30m: number | null;
+  volume_1h: number | null;
+  volume_6h: number | null;
+  volume_24h: number | null;
+  change_5m: number | null;
+  change_15m: number | null;
+  change_30m: number | null;
+  change_1h: number | null;
+  change_6h: number | null;
+  change_24h: number | null;
+}
+
+/**
+ * The last stored snapshot of every token from ONE provider (after a restart the scheduler serves these, with their
+ * fetch time, until it refreshes them). Rows another provider wrote are never returned. null stats = unknown token.
+ */
+export async function loadTokenSnapshots(db: D1Database, source: string): Promise<{ mint: string; at: number; stats: TokenMarketStats | null }[]> {
+  const { results } = await db
+    .prepare(
+      `SELECT mint, captured_at, provider_updated_at, price_usd, liquidity_usd, volume_5m, volume_15m, volume_30m, volume_1h, volume_6h,
+              volume_24h, change_5m, change_15m, change_30m, change_1h, change_6h, change_24h
+         FROM token_market_state WHERE source = ?1`,
+    )
+    .bind(source)
+    .all<StoredTokenRow>();
+  return results.map((r) => ({
+    mint: r.mint,
+    at: r.captured_at,
+    stats:
+      r.price_usd === null
+        ? null
+        : {
+            mint: r.mint,
+            capturedAt: r.captured_at,
+            providerUpdatedAt: r.provider_updated_at,
+            priceUsd: r.price_usd,
+            liquidityUsd: r.liquidity_usd,
+            volume: { '5m': r.volume_5m, '15m': r.volume_15m, '30m': r.volume_30m, '1h': r.volume_1h, '6h': r.volume_6h, '24h': r.volume_24h },
+            priceChange: { '5m': r.change_5m, '15m': r.change_15m, '30m': r.change_30m, '1h': r.change_1h, '6h': r.change_6h, '24h': r.change_24h },
+            source,
+          },
+  }));
+}
+
+/** The token-market universe: every verified asset, and whether it has pools (assets with markets come first). */
+export async function loadTokenUniverse(db: D1Database): Promise<{ mint: string; hasPools: boolean }[]> {
+  const { results } = await db
+    .prepare(
+      `SELECT a.mint, COALESCE(s.pool_count, 0) > 0 AS has_pools FROM assets a LEFT JOIN asset_market_summary s ON s.mint = a.mint
+        WHERE a.verification_status IN ('verified', 'corroborated')`,
+    )
+    .all<{ mint: string; has_pools: number }>();
+  return results.map((r) => ({ mint: r.mint, hasPools: r.has_pools === 1 }));
 }
 
 export interface TokenRefreshStats {
@@ -142,14 +248,7 @@ export async function refreshTokenMarkets(
       if (!s) {
         // Unknown to Jupiter: record the check so it is not re-requested every minute.
         stats.missing++;
-        stmts.push(
-          stateStatement(
-            db,
-            { mint, capturedAt: now, providerUpdatedAt: null, priceUsd: null, liquidityUsd: null, volume: { '5m': 0, '15m': null, '30m': null, '1h': 0, '6h': 0, '24h': 0 }, priceChange: { '5m': null, '15m': null, '30m': null, '1h': null, '6h': null, '24h': null } },
-            provider.id,
-            now + TOKEN_REFRESH_MS.dormant,
-          ),
-        );
+        stmts.push(stateStatement(db, { ...unknownToken(mint, now), volume: { '5m': 0, '15m': null, '30m': null, '1h': 0, '6h': 0, '24h': 0 } }, provider.id, now + TOKEN_REFRESH_MS.dormant));
         continue;
       }
       stmts.push(stateStatement(db, s, provider.id, now + TOKEN_REFRESH_MS[tokenTier(s)]));
@@ -157,7 +256,7 @@ export async function refreshTokenMarkets(
       if (s.priceUsd !== null && (s.volume['24h'] ?? 0) >= SPARKLINE_MIN_24H_VOLUME) sparkMints.push(s);
     }
     await runBatched(db, stmts);
-    stats.sparklines += await appendSparklines(ctx, sparkMints, now);
+    stats.sparklines += await appendSparklines(db, sparkMints, provider.id, now);
   }
 
   if (stats.calls > 0 && stats.stopped !== 'error') {
@@ -166,28 +265,35 @@ export async function refreshTokenMarkets(
   return stats;
 }
 
-/** Append headline prices to each asset's bounded series and refresh its sparkline. */
-async function appendSparklines(ctx: JobContext, rows: TokenMarketStats[], now: number): Promise<number> {
+/**
+ * Append headline prices to each asset's bounded series and refresh its sparkline. Each point is stamped with its fetch
+ * time (`now`, else the snapshot's own); a series another provider started (or one stored before series were tagged)
+ * is restarted, never extended.
+ */
+async function appendSparklines(db: D1Database, rows: TokenMarketStats[], source: string, now?: number): Promise<number> {
   if (rows.length === 0) return 0;
-  const { db } = ctx;
   let written = 0;
   for (const part of chunk(rows, 90)) {
     const ph = part.map((_, i) => `?${i + 1}`).join(',');
     const { results } = await db
-      .prepare(`SELECT mint, points_json FROM price_series WHERE mint IN (${ph})`)
+      .prepare(`SELECT mint, points_json, source FROM price_series WHERE mint IN (${ph})`)
       .bind(...part.map((r) => r.mint))
-      .all<{ mint: string; points_json: string }>();
-    const existing = new Map(results.map((r) => [r.mint, safeJsonParse<SparkPoint[]>(r.points_json, [])]));
+      .all<{ mint: string; points_json: string; source: string | null }>();
+    // A series stored before series were tagged (source NULL, migration 0011) was written by Jupiter — the only
+    // provider before then — so Jupiter extends it; any other provider starts its own.
+    const own = (r: { source: string | null }) => r.source === source || (r.source === null && source === JUPITER_MARKET_ID);
+    const existing = new Map(results.filter(own).map((r) => [r.mint, safeJsonParse<SparkPoint[]>(r.points_json, [])]));
     const stmts: D1PreparedStatement[] = [];
     for (const r of part) {
-      const points = appendPoint(existing.get(r.mint) ?? [], now, r.priceUsd!, now);
+      const at = now ?? r.capturedAt;
+      const points = appendPoint(existing.get(r.mint) ?? [], at, r.priceUsd!, at);
       stmts.push(
         db
           .prepare(
-            `INSERT INTO price_series (mint, updated_at, points_json) VALUES (?1, ?2, ?3)
-             ON CONFLICT (mint) DO UPDATE SET updated_at = excluded.updated_at, points_json = excluded.points_json`,
+            `INSERT INTO price_series (mint, updated_at, points_json, source) VALUES (?1, ?2, ?3, ?4)
+             ON CONFLICT (mint) DO UPDATE SET updated_at = excluded.updated_at, points_json = excluded.points_json, source = excluded.source`,
           )
-          .bind(r.mint, now, JSON.stringify(points)),
+          .bind(r.mint, at, JSON.stringify(points), source),
       );
       // Sparkline lives on the summary row so the scanner reads one table.
       stmts.push(
@@ -196,7 +302,7 @@ async function appendSparklines(ctx: JobContext, rows: TokenMarketStats[], now: 
             `INSERT INTO asset_market_summary (mint, computed_at, sparkline_json) VALUES (?1, ?2, ?3)
              ON CONFLICT (mint) DO UPDATE SET sparkline_json = excluded.sparkline_json`,
           )
-          .bind(r.mint, now, JSON.stringify(allSparklines(points, now))),
+          .bind(r.mint, at, JSON.stringify(allSparklines(points, at))),
       );
       written++;
     }

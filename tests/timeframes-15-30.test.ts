@@ -9,6 +9,10 @@ import { describe, expect, it } from 'vitest';
 import { SortMenu, resolveSort, sortOptions } from '../src/frontend/components/SortMenu';
 import { DexesProvider } from '../src/frontend/lib/dexes';
 import { tokenWindowUnavailable } from '../src/frontend/lib/timeframes';
+import { TokenMarketProvider, tokenMarketView } from '../src/frontend/lib/dexes';
+
+/** These suites describe Jupiter as the token-market provider (5M / 1H / 6H / 24H only). */
+const JUP = tokenMarketView('jupiter');
 import { MarketStats, effectiveSort } from '../src/frontend/pages/MarketsPage';
 import { BUCKET_WINDOWS, TIMEFRAMES, TOKEN_MARKET_TIMEFRAMES, hasTokenMarket } from '../src/shared/domain';
 import { sparklineFor } from '../src/worker/api/read-model';
@@ -95,7 +99,8 @@ describe('price trend at 15M / 30M: the stored price samples of the window', () 
 describe('token-market volume and price change at 15M / 30M: unavailable, never estimated', () => {
   it('Jupiter has 5M / 1H / 6H / 24H windows only: 15M and 30M are null; the four existing windows are unchanged', () => {
     expect(TOKEN_MARKET_TIMEFRAMES).toEqual(['5m', '1h', '6h', '24h']);
-    expect(TIMEFRAMES.filter((tf) => !hasTokenMarket(tf))).toEqual(['15m', '30m']);
+    expect(TIMEFRAMES.filter((tf) => !hasTokenMarket(tf, 'jupiter'))).toEqual(['15m', '30m']);
+    expect(TIMEFRAMES.filter((tf) => !hasTokenMarket(tf, 'gmgn'))).toEqual([]);
     const raw = (jupiter as unknown[])[0] as Record<string, { buyVolume?: number; sellVolume?: number; priceChange?: number }>;
     const s = normalizeJupiterStats(raw, Date.parse(String((raw as { updatedAt?: string }).updatedAt ?? '2026-01-01T00:00:00Z')) || NOW)!;
     for (const tf of ['15m', '30m'] as const) {
@@ -111,11 +116,11 @@ describe('token-market volume and price change at 15M / 30M: unavailable, never 
 
   it('the scanner summary shows — for 15M / 30M token volume, with the reason; 1H unchanged', () => {
     const stats = (timeframe: '15m' | '30m' | '1h', totalVolume: number | null) =>
-      renderToStaticMarkup(createElement(DexesProvider, { value: ['meteora'] }, createElement(MarketStats, { refreshing: false, stats: { total: 3, totalVolume, liveCount: 3 }, timeframe, narrowed: null, includeAll: false, minFees: 0 })));
+      renderToStaticMarkup(createElement(TokenMarketProvider, { value: JUP }, createElement(DexesProvider, { value: ['meteora'] }, createElement(MarketStats, { refreshing: false, stats: { total: 3, totalVolume, liveCount: 3 }, timeframe, narrowed: null, includeAll: false, minFees: 0 }))));
     for (const tf of ['15m', '30m'] as const) {
       const html = stats(tf, null);
       expect(html).toContain('<b>—</b>');
-      expect(html).toContain(tokenWindowUnavailable(tf).replace(/'/g, '&#x27;'));
+      expect(html).toContain(tokenWindowUnavailable(tf, JUP).replace(/'/g, '&#x27;'));
       expect(html).toContain(`${tf.toUpperCase()} token volume`);
     }
     expect(stats('1h', 1_234_567)).toContain('<b>$1.23m</b>');
@@ -125,11 +130,11 @@ describe('token-market volume and price change at 15M / 30M: unavailable, never 
 describe('sorting at 15M / 30M: an unavailable token sort is never ranked from another window', () => {
   it('token volume and token change are listed but unavailable at 15M / 30M (with the reason); available at 5M / 1H / 6H / 24H', () => {
     for (const tf of TIMEFRAMES) {
-      const opts = sortOptions(tf, ['meteora'], ['SOL', 'USDC']);
+      const opts = sortOptions(tf, ['meteora'], ['SOL', 'USDC'], JUP);
       for (const key of ['volume', 'change']) {
         const o = opts.find((x) => x.key === key)!;
-        if (hasTokenMarket(tf)) expect(o.unavailable).toBeUndefined();
-        else expect(o.unavailable).toBe(tokenWindowUnavailable(tf));
+        if (hasTokenMarket(tf, 'jupiter')) expect(o.unavailable).toBeUndefined();
+        else expect(o.unavailable).toBe(tokenWindowUnavailable(tf, JUP));
       }
       // Pool metrics are available at every timeframe.
       for (const o of opts.filter((x) => x.group !== 'Asset')) expect(o.unavailable).toBeUndefined();
@@ -139,23 +144,23 @@ describe('sorting at 15M / 30M: an unavailable token sort is never ranked from a
   it('the requested token sort is replaced, explicitly, by the same timeframe’s pool volume — never by 5M / 1H token volume', () => {
     for (const tf of ['15m', '30m'] as const) {
       for (const requested of ['volume', 'change']) {
-        expect(effectiveSort(requested, tf, ['meteora'], ['SOL', 'USDC'])).toBe('pool_volume:usdc');
-        expect(effectiveSort(requested, tf, ['meteora'], ['SOL'])).toBe('pool_volume:sol');
+        expect(effectiveSort(requested, tf, ['meteora'], ['SOL', 'USDC'], JUP)).toBe('pool_volume:usdc');
+        expect(effectiveSort(requested, tf, ['meteora'], ['SOL'], JUP)).toBe('pool_volume:sol');
       }
       // A pool sort is kept as it is.
-      expect(effectiveSort('lp_fees:usdc', tf, ['meteora'], ['SOL', 'USDC'])).toBe('lp_fees:usdc');
+      expect(effectiveSort('lp_fees:usdc', tf, ['meteora'], ['SOL', 'USDC'], JUP)).toBe('lp_fees:usdc');
     }
     // Existing timeframes: unchanged.
     for (const tf of ['5m', '1h', '6h', '24h'] as const) {
-      expect(effectiveSort('volume', tf, ['meteora'], ['SOL', 'USDC'])).toBe('volume');
-      expect(effectiveSort('change', tf, ['meteora'], ['SOL', 'USDC'])).toBe('change');
+      expect(effectiveSort('volume', tf, ['meteora'], ['SOL', 'USDC'], JUP)).toBe('volume');
+      expect(effectiveSort('change', tf, ['meteora'], ['SOL', 'USDC'], JUP)).toBe('change');
     }
-    expect(resolveSort('volume', sortOptions('15m', ['meteora'], ['USDC']))!.unavailable).toBeDefined();
+    expect(resolveSort('volume', sortOptions('15m', ['meteora'], ['USDC'], JUP))!.unavailable).toBeDefined();
   });
 
   it('the sort menu marks them n/a and says what ranks instead', () => {
     const html = renderToStaticMarkup(
-      createElement(SortMenu, { timeframe: '15m', dexes: ['meteora'], quotes: ['SOL', 'USDC'], sort: 'pool_volume:usdc', requested: 'volume', direction: 'desc', onChange: () => undefined, initialOpen: true }),
+      createElement(TokenMarketProvider, { value: JUP }, createElement(SortMenu, { timeframe: '15m', dexes: ['meteora'], quotes: ['SOL', 'USDC'], sort: 'pool_volume:usdc', requested: 'volume', direction: 'desc', onChange: () => undefined, initialOpen: true })),
     );
     expect(html).toContain('15M USDC Pool volume'); // the trigger names the sort actually applied
     expect(html.match(/n\/a at 15M/g)).toHaveLength(2);

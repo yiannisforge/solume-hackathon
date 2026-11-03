@@ -1,6 +1,6 @@
 import { memo } from 'react';
 import type { ExternalLink, PoolView, TransferFeeView } from '../../shared/api-types';
-import { TIMEFRAME_LABEL_SHORT, isBucketWindow, type Timeframe } from '../../shared/domain';
+import { LIVE_MAX_AGE_MS, TIMEFRAME_LABEL_SHORT, isBucketWindow, type Timeframe } from '../../shared/domain';
 import { formatFeePct, type FeeValue } from '../../shared/pools';
 import { dexFamilyName } from '../../shared/eligibility';
 import { familiesText } from '../../shared/venues';
@@ -81,7 +81,7 @@ export function FeeCell({ fee, tf, timeframe, pool, now }: { fee: FeeValue | nul
     const why = !pool.measured
       ? 'No free data source for this DEX'
       : pool.liveAt === null
-        ? 'Not refreshed within 60 s'
+        ? 'Not refreshed within 15 minutes'
         : pool.warming.includes(timeframe)
           ? `Measured on-chain; the ${tf} window has not been fully observed yet (${warmingText(pool, timeframe)})`
           : pool.unverified.includes(timeframe)
@@ -148,17 +148,17 @@ export function UpdatedCell({ pool }: { pool: PoolView }) {
   const now = useSecond();
   if (pool.liveAt === null) {
     return (
-      <span className="muted" title={pool.measured ? 'Not refreshed within 60 s' : 'No free data source for this DEX'}>
+      <span className="muted" title={pool.measured ? 'Not refreshed within 15 minutes' : 'No free data source for this DEX'}>
         —
       </span>
     );
   }
   const what =
     pool.family === 'meteora'
-      ? 'the current TVL and the 1H / 24H volume and fees from one Meteora pool-state response, the 5M / 15M / 30M / 6H windows from the history call of the same refresh'
+      ? "the current TVL and the 1H / 24H volume and fees from one Meteora pool-state response (refreshed every 30 s by Solume's background jobs); the 5M / 15M / 30M / 6H windows from Meteora's 5-minute history, fetched once per 5-minute bucket"
       : `the current TVL, price and the 24H volume and fees from one ${pool.familyName} API response; the 5M / 15M / 30M / 1H / 6H windows come from Solume's on-chain swap-event collector and are current to a few seconds`;
   return (
-    <span className="tabular" title={`Data freshness: these values were fetched ${formatDate(pool.liveAt)} — ${what}. The interval each figure measures is in the Volume, Fees and LP Score tooltips; the TVL is current pool state, not a timeframe figure.`}>
+    <span className={`tabular${pool.stale ? ' is-stale' : ''}`} title={`Data freshness: these values were fetched ${formatDate(pool.liveAt)} — ${what}.${pool.stale ? ' Stale: the latest refresh is late or failing, so these are the last valid values.' : ''} The interval each figure measures is in the Volume, Fees and LP Score tooltips; the TVL is current pool state, not a timeframe figure.`}>
       {Math.max(0, Math.floor((now - pool.liveAt) / 1000))}s
     </span>
   );
@@ -170,9 +170,10 @@ export function FreshnessStamp({ pools }: { pools: readonly PoolView[] }) {
   const ats = pools.map((p) => p.liveAt).filter((t): t is number => t !== null);
   if (ats.length === 0) return null;
   const oldest = Math.min(...ats);
+  const stale = now - oldest > LIVE_MAX_AGE_MS;
   return (
-    <span className="pools-fresh" title="Age of the oldest value in these rows (always ≤ 60 s; the live rule). Each figure's measurement interval is in its tooltip.">
-      live · {Math.max(0, Math.floor((now - oldest) / 1000))}s
+    <span className={`pools-fresh${stale ? ' is-stale' : ''}`} title={stale ? 'Age of the oldest value in these rows: a refresh is late or failing, so the last valid values are shown (withdrawn after 15 minutes). Each figure\'s measurement interval is in its tooltip.' : "Age of the oldest value in these rows (≤ 60 s while Solume's background refresh keeps up). Each figure's measurement interval is in its tooltip."}>
+      {stale ? 'stale' : 'live'} · {Math.max(0, Math.floor((now - oldest) / 1000))}s
     </span>
   );
 }
@@ -215,7 +216,7 @@ export function venueState(pools: readonly PoolView[], tf: Timeframe, now: numbe
   const label = TIMEFRAME_LABEL_SHORT[tf];
   const n = live.length;
   const rows = n === 1 ? 'pool' : `${n} pools`;
-  if (live.every((p) => p.liveAt === null)) return { kind: 'reconnecting', text: 'not refreshed within 60 s · values withheld', short: 'not refreshed' };
+  if (live.every((p) => p.liveAt === null)) return { kind: 'reconnecting', text: 'not refreshed within 15 minutes · values withheld', short: 'not refreshed' };
   if (live.every((p) => p.warming.includes(tf))) {
     const observed = Math.max(...live.map((p) => p.warmingObservedMs?.[tf] ?? 0));
     return { kind: 'warming', text: `${label} windows warming · ${durText(observed)} of ${WINDOW_LABEL[tf]} observed`, short: `warming · ${durText(observed)}/${WINDOW_LABEL[tf]}` };
@@ -369,7 +370,7 @@ export const PoolRow = memo(function PoolRow({ pool, timeframe, now, lpReady = t
             verifying
           </span>
         ) : (
-          <span className="muted" title={p.liveAt === null ? 'Not refreshed within 60 s' : p.family !== 'meteora' && timeframe !== '24h' ? (p.windowsDown ? STREAM_DOWN_TEXT : NOT_MONITORED_TEXT) : 'Not available'}>
+          <span className="muted" title={p.liveAt === null ? 'Not refreshed within 15 minutes' : p.family !== 'meteora' && timeframe !== '24h' ? (p.windowsDown ? STREAM_DOWN_TEXT : NOT_MONITORED_TEXT) : 'Not available'}>
             —
           </span>
         )}

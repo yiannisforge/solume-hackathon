@@ -168,15 +168,19 @@ describe('Token volume through the API: timeframes, caches and freshness', () =>
     expect(hour).toMatchObject({ volume: 60, volumeIssue: null });
   });
 
-  it('a cached token object is served for at most 60 s: past that its short-window figures are not shown, whatever it held', async () => {
+  it('a cached token snapshot carries its fetch time and freshness: live within its scheduled refresh, then served as stale (never blanked)', async () => {
     let t = Date.now();
     const tokens = new FakeTokenProvider();
     tokens.set(PST, { '5m': 150_000, '1h': 250_000, '6h': 1e6, '24h': 1e6 });
     const { core } = await seed(tokens, () => t);
     await core.refreshTokens([PST]);
-    expect(core.snapshot({ tf: '5m', tokens: [PST], assets: [], mode: 'visible' }).tokens[PST]!.stats!.volume['5m']).toBe(150_000);
-    t += 61_000;
-    expect(core.snapshot({ tf: '5m', tokens: [PST], assets: [], mode: 'visible' }).tokens[PST]).toBeUndefined();
+    const fetched = core.snapshot({ tf: '5m', tokens: [PST], assets: [], mode: 'visible' }).tokens[PST]!;
+    expect(fetched).toMatchObject({ at: t, stats: { volume: { '5m': 150_000 } } });
+    expect(fetched.freshUntil).toBe(t + 55_000 + 60_000); // Jupiter hot cadence + grace
+    t += 10 * 60_000;
+    const later = core.snapshot({ tf: '5m', tokens: [PST], assets: [], mode: 'visible' }).tokens[PST]!;
+    expect(later.at).toBe(fetched.at); // the same snapshot, now past its freshness
+    expect(later.freshUntil!).toBeLessThan(t);
   });
 
   it('a stored (cron) short-window volume older than its window never orders a non-live asset', async () => {

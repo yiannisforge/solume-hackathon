@@ -526,6 +526,7 @@ describe('LP score universe (API)', () => {
 
   it('no score at all while the universe is warming up (never ranked against a partial universe)', async () => {
     const core = liveCore({ tokens: new FakeTokenProvider(), fetchFn: dexApis({}) });
+    core.autoRefresh = false; // right after a start: the central jobs have not run yet
     const api = testApp(core);
     const res = await api<AssetListResponse>('/api/assets?timeframe=1h');
     expect(res.lpReady).toBe(false);
@@ -628,10 +629,12 @@ describe('LP score UI', () => {
     expect([96, 90, 89, 75, 74, 50, 49, 0].map(lpTier)).toEqual(['lp-t1', 'lp-t1', 'lp-t2', 'lp-t2', 'lp-t3', 'lp-t3', 'lp-t4', 'lp-t4']);
   });
 
-  it('PoolView carries the selected-timeframe score; a stale pool loses it in the browser', async () => {
+  it('PoolView carries the selected-timeframe score; a stale pool keeps its last valid one (marked stale) until withdrawn at 15 minutes', async () => {
     const { liveOnly } = await import('../src/frontend/lib/live');
     const p = { liveAt: Date.now() - 61_000, lp: score(), volumes: {}, fees: {} } as unknown as PoolView;
-    expect(liveOnly(p, Date.now()).lp).toBeNull();
+    expect(liveOnly(p, Date.now())).toMatchObject({ lp: score(), stale: true });
     expect(liveOnly({ ...p, liveAt: Date.now() - 20_000 }, Date.now()).lp).toEqual(score());
+    expect(liveOnly({ ...p, liveAt: Date.now() - 20_000 }, Date.now()).stale).toBeUndefined();
+    expect(liveOnly({ ...p, liveAt: Date.now() - 16 * 60_000 }, Date.now())).toMatchObject({ lp: null, liveAt: null });
   });
 });

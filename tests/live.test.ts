@@ -266,45 +266,59 @@ describe('live service', () => {
     expect(after.pools.find((p) => p.address === RAY)!.enrichment?.summary).toBe('CLMM · Tick 60 · 0.25%');
   });
 
-  it('14/15. values older than 60 s are unavailable, never shown as current', async () => {
+  it('14/15. when every provider fails, the last valid values stay — marked stale with their fetch time, never zeroed; pool values are withdrawn after 15 minutes', async () => {
     let t = Date.now();
     const { api, script, tokens } = await seed({ now: () => t });
+    const fetchedAt = t;
     const live = await api<AssetPoolsResponse>(`/api/assets/${TTWO}/pools?timeframe=24h`);
     expect(live.pools.find((p) => p.address === M_USDC_BIG)!.volumes['24h']).toBe(82_400);
-    // Every source fails from now on; 61 s later nothing old is presented as current.
+    // Every source fails from now on: 61 s later the last valid values are served, marked stale.
     script.fail = { dlmm: 99, damm: 99, raydium: 99, orca: 99 };
     tokens.failWith = new Error('jupiter down');
     t += 61_000;
     const later = await api<AssetPoolsResponse>(`/api/assets/${TTWO}/pools?timeframe=24h`);
-    for (const p of later.pools) {
-      expect(p.liveAt).toBeNull();
-      expect(p.volumes['24h']).toBeNull();
-      expect(p.fees['24h']).toBeNull();
-      expect(p.liquidityUsd).toBeNull();
-    }
-    expect(later.pools.find((p) => p.address === M_USDC_BIG)!.enrichment?.summary).toBe('DLMM · Bin 4 · 0.04%'); // structure stays
-    expect(later.split).toMatchObject({ status: 'unavailable', refreshing: true });
+    const big = later.pools.find((p) => p.address === M_USDC_BIG)!;
+    expect(big).toMatchObject({ liveAt: fetchedAt, stale: true, volumes: { '24h': 82_400 } });
+    expect(big.liquidityUsd).not.toBeNull();
+    // Token figures: the last valid snapshot, live until its scheduled refresh is overdue, then stale — never another source.
+    t += 3 * 60_000;
     const list = await api<AssetListResponse>('/api/assets?timeframe=24h');
     const row = list.items.find((a) => a.mint === TTWO)!;
-    expect(row).toMatchObject({ headlineAt: null, headlineStatus: 'refreshing', volume: null, priceUsd: null });
-    expect(list.totalVolume).toBe(0);
+    expect(row).toMatchObject({ headlineAt: fetchedAt, headlineStatus: 'stale' });
+    expect(row.volume).toBeGreaterThan(0);
+    expect(row.priceUsd).not.toBeNull();
+    // 15 minutes without a successful refresh: pool values are withdrawn (structure stays); token figures stay stale.
+    t += 12 * 60_000;
+    const gone = await api<AssetPoolsResponse>(`/api/assets/${TTWO}/pools?timeframe=24h`);
+    for (const p of gone.pools) {
+      expect(p.liveAt).toBeNull();
+      expect(p.volumes['24h']).toBeNull();
+      expect(p.liquidityUsd).toBeNull();
+    }
+    expect(gone.pools.find((p) => p.address === M_USDC_BIG)!.enrichment?.summary).toBe('DLMM · Bin 4 · 0.04%'); // structure stays
+    expect(gone.split).toMatchObject({ status: 'unavailable', refreshing: true });
+    const still = (await api<AssetListResponse>('/api/assets?timeframe=24h')).items.find((a) => a.mint === TTWO)!;
+    expect(still).toMatchObject({ headlineAt: fetchedAt, headlineStatus: 'stale' });
   });
 
-  it('3. the visible page is prioritised: only its assets get live pool refreshes; interest lapses when nobody looks', async () => {
+  it('3. what is on screen changes nothing upstream: requests register no interest and fetch nothing; the central jobs refresh every asset on their own cadence', async () => {
     let t = Date.now();
     const { api, core, calls } = await seed({ now: () => t });
-    await api<AssetListResponse>('/api/assets?timeframe=24h&limit=1'); // only TTWO is visible
-    await new Promise((r) => setTimeout(r, 30));
-    expect(calls.some((u) => u.includes(`query=${TTWO}`))).toBe(true);
-    expect(calls.some((u) => u.includes(`query=${SPCX}`))).toBe(false);
-    // Background pass refreshes what is still visible...
+    await api<AssetListResponse>('/api/assets?timeframe=24h&limit=1'); // the central jobs ran once (harness)
+    core.autoRefresh = false;
     calls.length = 0;
+    for (const tf of ['5m', '15m', '30m', '1h', '6h', '24h']) {
+      await api<AssetListResponse>(`/api/assets?timeframe=${tf}&limit=1`);
+      await api<AssetPoolsResponse>(`/api/assets/${TTWO}/pools?timeframe=${tf}`);
+      await api<AssetPoolsResponse>(`/api/assets/${SPCX}/pools?timeframe=${tf}`);
+    }
+    expect(calls).toEqual([]);
+    expect(core.hasInterest()).toBe(false);
+    // The background pass refreshes every universe asset — visible or not — in batched listings, 30 s apart.
     t += 30_000;
-    expect(await core.tick()).not.toBeNull();
-    expect(calls.length).toBeGreaterThan(0);
-    // ...and stops once interest lapses.
-    t += 60_000;
-    expect(await core.tick()).toBeNull();
+    await core.tick();
+    expect(calls.some((u) => u.includes('filter_by=') && decodeURIComponent(u).includes(TTWO) && decodeURIComponent(u).includes(SPCX))).toBe(true);
+    expect(calls.some((u) => u.includes('query='))).toBe(false); // never one listing per viewed asset
   });
 
   it('a Meteora pool the live listing discovers is shown at once and stored as structure', async () => {

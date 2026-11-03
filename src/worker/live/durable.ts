@@ -1,9 +1,10 @@
 /**
- * LiveMarket Durable Object: one instance holds the live service in memory.
- * Requests (from the API Worker) register interest and get ≤ 60 s values; an
- * alarm loop keeps refreshing whatever is still being looked at every few
- * seconds and stops by itself once nobody is viewing. Live refreshes cost no
- * D1 writes.
+ * LiveMarket Durable Object: one instance holds Solume's market cache in memory and runs the central jobs that keep it
+ * current — the ONLY place market data is fetched for readers. Requests (from the API Worker) read the cache and never
+ * cause an upstream call. The alarm loop (every ~5 s, kept alive by a cron ping every minute) runs, independent of
+ * readers: pool state and the paced Meteora history pass (live/core.ts), the active token-market provider's schedule
+ * (live/token-scheduler.ts; its snapshots persisted to D1 every minute and restored after a restart), the underlying
+ * references for every mapped asset (underlying/service.ts), and the LP Score rankings.
  *
  * It also hosts the on-chain collector (ONCHAIN_WINDOWS = shadow | on): a
  * free Solana WebSocket stream of Raydium / Orca swap events giving exact
@@ -17,7 +18,7 @@ import { DurableObject } from 'cloudflare:workers';
 import { WSOL_MINT } from '../../shared/eligibility';
 import { loadConfig, type AppConfig } from '../config';
 import type { Env } from '../env';
-import { createHttpClient } from '../lib/http';
+import { createHttpClient, type HttpClient } from '../lib/http';
 import { createLogger, errorMessage, type Logger } from '../lib/log';
 import { OnchainCollector, type SocketLike } from '../onchain/collector';
 import { loadCandidates, resolvePools, restoreRegistry, savedRegistry, selectPools, type PoolCandidate } from '../onchain/registry';
@@ -25,13 +26,17 @@ import { heliusConfig, heliusEndpoints, heliusUsage } from '../onchain/helius';
 import { RANKING_PREFIX, decodeRankings, encodeRanking, staleRankingKeys } from './lp-rankings';
 import { createRpcClient, rpcEndpoints, type CreditUsage, type RpcClient } from '../onchain/rpc';
 import type { TrackedPool } from '../onchain/turnover';
-import { createJupiterMarketProvider } from '../providers/market/jupiter-tokens';
+import { TOKEN_MARKET_INFO } from '../../shared/domain';
+import { recordFailure, recordSuccess } from '../db/sync-state';
+import { loadTokenSnapshots, loadTokenUniverse, persistTokenSnapshots } from '../services/token-markets';
+import { createTokenScheduler, type TokenScheduler } from './token-scheduler';
+import { mapUnderlying } from '../underlying/mapping';
 import type { MarketStatusResponse, UnderlyingView } from '../../shared/underlying';
 import { AlpacaClient, type CalendarDay } from '../underlying/alpaca';
 import { buildResearchRows, loadResearchAssets, type ResearchAsset, type ResearchTickResult } from '../underlying/capture';
 import { bucketOf, storeResearch } from '../underlying/research';
 import { UNDERLYING_TIMING, UnderlyingService, type UnderlyingDiagnostics } from '../underlying/service';
-import { createSpacingGate, LiveMarketCore, type LiveRequest, type LiveResponse } from './core';
+import { LIVE_TIMING, createSpacingGate, LiveMarketCore, type LiveRequest, type LiveResponse } from './core';
 import { loadLiveUniverse } from './universe';
 import { LP_UNIVERSE_FAMILIES } from './core';
 import { dexFamily } from '../../shared/eligibility';
@@ -56,6 +61,14 @@ const UNIVERSE_EVERY_MS = 10 * 60_000;
 const RESEARCH_ASSETS_EVERY_MS = 10 * 60_000;
 /** Longest one research capture may take (partial rows are still stored). */
 const RESEARCH_TIMEOUT_MS = 100_000;
+/** Token scheduler: a slice runs until nothing is due (at most this long; the limiter spaces its requests); the alarm starts the next one. */
+const TOKEN_SLICE_MS = 5 * 60_000;
+/** Token snapshots are written to D1 (state + price series) this often. */
+const TOKEN_FLUSH_MS = 60_000;
+/** Underlying references are kept current for every mapped asset with markets (re-registered this often). */
+const UNDERLYING_INTEREST_MS = 10 * 60_000;
+/** One line of central-job diagnostics per minute (no keys, no URLs). */
+const CENTRAL_STATS_MS = 60_000;
 
 /** Outbound WebSocket from a Worker: fetch with Upgrade, then accept. */
 async function connectWebSocket(url: string): Promise<SocketLike> {
@@ -74,6 +87,15 @@ export class LiveMarket extends DurableObject<Env> {
   private readonly rpc: RpcClient | null = null;
   /** Underlying market intelligence (Alpaca Basic): references, sessions, research capture. */
   private readonly underlying: UnderlyingService;
+  /** The one outbound HTTP client of the object (its per-provider request counters feed the diagnostics). */
+  private readonly http: HttpClient;
+  /** The active token-market provider's central schedule (the only token-market fetcher). */
+  private readonly tokenScheduler: TokenScheduler;
+  private tokenSlice: Promise<unknown> | null = null;
+  private lastTokenFlush = 0;
+  private lastTokenHealth = 0;
+  private lastUnderlyingInterest = 0;
+  private lastCentralStats = 0;
   private researchAssets: { rows: ResearchAsset[]; at: number } | null = null;
   private lastResearchBucket = 0;
   private researchRunning: Promise<ResearchTickResult> | null = null;
@@ -106,6 +128,7 @@ export class LiveMarket extends DurableObject<Env> {
     this.config = loadConfig(env);
     this.log = createLogger(this.config.logLevel, { app: 'solume', component: 'live' });
     const http = createHttpClient(this.log);
+    this.http = http;
     const now = Date.now;
     if (this.config.onchainWindows !== 'off') {
       // The Helius key (HELIUS_LANE=on) first, with its own pace and credit budget; the keyless endpoints as fallback.
@@ -132,15 +155,8 @@ export class LiveMarket extends DurableObject<Env> {
       http,
       log: this.log,
       now,
-      jupiter: createJupiterMarketProvider({
-        http,
-        apiKey: this.config.jupiterApiKey,
-        now,
-        // keyless ≈ 0.5 req/s per IP; a free key allows 1 req/s per organisation
-        gate: createSpacingGate(this.config.jupiterApiKey ? 1_100 : 2_100, now),
-      }),
-      // Meteora history calls (5m / 6h on screen): ≤ 20 per second in total (Meteora's Data API allows 30).
-      historyGate: createSpacingGate(50, now),
+      // The central Meteora history pass: one call per pool per 5-minute bucket, ≤ 2.5 per second (the Data API allows 30).
+      historyGate: createSpacingGate(LIVE_TIMING.historySpacingMs, now),
       // Authoritative only when switched on; in shadow mode values are collected and compared, not shown.
       ...(collector && this.config.onchainWindows === 'on' ? { windows: (address: string, t: number) => collector.windows(address, t), windowTracked: (address: string) => collector.tracks(address) } : {}),
       // The last complete LP Score ranking per DEX and timeframe survives restarts (served at once after a deploy).
@@ -149,6 +165,22 @@ export class LiveMarket extends DurableObject<Env> {
       venues: this.config.dexes,
     });
     const core = this.core;
+    // Token-market data: ONLY the selected provider exists here (TOKEN_MARKET_PROVIDER); the other is never built, so it
+    // can make no request and can never stand in. GMGN without a key is selected-but-unconfigured: nothing is fetched.
+    this.tokenScheduler = createTokenScheduler(this.config, { http, store: core.tokens, log: this.log, now });
+    // The on-chain collector values swaps in USD with SOL's price: kept current at the hot cadence while it runs.
+    if (collector) this.tokenScheduler.pin(WSOL_MINT);
+    const tokens = this.tokenScheduler;
+    void ctx.blockConcurrencyWhile(async () => {
+      try {
+        // The last stored snapshots of THIS provider (never another's): served with their fetch time until refreshed.
+        tokens.setUniverse(await loadTokenUniverse(env.DB));
+        const restored = tokens.restore(await loadTokenSnapshots(env.DB, tokens.providerId));
+        this.log.info('tokens.restored', { provider: this.config.tokenMarketProvider, snapshots: restored });
+      } catch (err) {
+        this.log.warn('tokens.restore_failed', { error: errorMessage(err) });
+      }
+    });
     void ctx.blockConcurrencyWhile(async () => {
       try {
         const stored = await ctx.storage.list({ prefix: RANKING_PREFIX });
@@ -180,24 +212,17 @@ export class LiveMarket extends DurableObject<Env> {
     });
   }
 
+  /** A reader's request: the cached values only — never an upstream call (no refresh, no wait, no interest). */
   async request(req: LiveRequest): Promise<LiveResponse> {
     this.loop.minuteRequests++;
     const res = await this.core.request(req);
-    if (req.underlying && req.underlying.length > 0) res.underlying = await this.underlyingViews(req.underlying, res);
-    void this.refreshUniverse();
+    if (req.underlying && req.underlying.length > 0) res.underlying = this.underlyingViews(req.underlying, res);
     await this.ensureLoop();
     return res;
   }
 
-  /** Underlying reference views for mapped assets, with the live token price from the same snapshot. */
-  private async underlyingViews(mappings: NonNullable<LiveRequest['underlying']>, res: LiveResponse): Promise<Record<string, UnderlyingView>> {
-    const priced = mappings.filter((m) => m.priced && m.providerSymbol);
-    const cold = priced.some((m) => !this.underlying.states.get(m.providerSymbol!)?.snapshot);
-    try {
-      await this.underlying.request(priced, { wait: cold });
-    } catch (err) {
-      this.log.warn('underlying.request_failed', { error: errorMessage(err) });
-    }
+  /** Underlying reference views for mapped assets (from the centrally refreshed references), with the cached token price. */
+  private underlyingViews(mappings: NonNullable<LiveRequest['underlying']>, res: LiveResponse): Record<string, UnderlyingView> {
     const now = Date.now();
     const out: Record<string, UnderlyingView> = {};
     for (const m of mappings) {
@@ -207,11 +232,9 @@ export class LiveMarket extends DurableObject<Env> {
     return out;
   }
 
-  /** Global market-status strip (US from the Alpaca calendar; others from the embedded exchange calendars). */
+  /** Global market-status strip (US from the cached Alpaca calendar; others from the embedded exchange calendars). Read-only. */
   async marketStatus(): Promise<MarketStatusResponse> {
-    if (this.underlying.configured && !this.underlying.session()) {
-      await Promise.race([this.underlying.refreshNow().catch(() => undefined), new Promise((r) => setTimeout(r, 3_000))]);
-    }
+    await this.ensureLoop();
     return this.underlying.marketStatus();
   }
 
@@ -245,6 +268,7 @@ export class LiveMarket extends DurableObject<Env> {
     if (!this.researchAssets || now - this.researchAssets.at >= RESEARCH_ASSETS_EVERY_MS) this.researchAssets = { rows: await loadResearchAssets(this.env.DB), at: now };
     if (!this.core.hasUniverse() || now - this.universeAt >= UNIVERSE_EVERY_MS) {
       this.core.setUniverse(await loadLiveUniverse(this.env.DB, this.universeFamilies()));
+      this.tokenScheduler.setListed(this.core.universeAssets().map((a) => a.mint));
       this.universeAt = now;
     }
     const timeout = <T>(p: Promise<T>) => Promise.race([p, new Promise<undefined>((r) => setTimeout(() => r(undefined), RESEARCH_TIMEOUT_MS))]);
@@ -275,6 +299,30 @@ export class LiveMarket extends DurableObject<Env> {
 
   async stats() {
     return { ...this.core.stats(), onchain: this.collector ? this.config.onchainWindows : 'off', underlying: { configured: this.underlying.configured, session: this.underlying.session()?.session ?? null, symbols: this.underlying.states.size } };
+  }
+
+  /**
+   * Central-fetch diagnostics (owner route /api/live/diagnostics): the active token-market provider, its last successful
+   * refresh, rate-limit responses and stale tokens; the Meteora pool and history passes; reader requests this minute.
+   * Never a key or a URL.
+   */
+  async diagnostics() {
+    await this.ensureLoop();
+    const now = Date.now();
+    return {
+      now,
+      tokenMarket: this.tokenScheduler.diagnostics(now),
+      // Every upstream request this object has sent since it started, by provider (requests never add to these).
+      upstreamRequests: this.http.requests?.() ?? {},
+      live: this.core.stats(),
+      underlying: { configured: this.underlying.configured, session: this.underlying.session(now)?.session ?? null, symbols: this.underlying.states.size },
+      loop: { ...this.loop, uptimeSec: Math.round((now - this.loop.startedAt) / 1000) },
+    };
+  }
+
+  /** Cron ping (every minute): keeps the central jobs running across deploys and evictions. */
+  async ensureScheduler(): Promise<void> {
+    await this.ensureLoop();
   }
 
   /** Admin restart (validation of restart recovery): flush the checkpoint, then reset the object. */
@@ -389,11 +437,12 @@ export class LiveMarket extends DurableObject<Env> {
           this.loop[key] = Date.now() - s0;
         }
       };
-      const [core, onchain, under] = await Promise.allSettled([timed(() => this.core.tick(), 'coreMs'), timed(() => this.onchainTick(), 'onchainMs'), this.underlying.tick()]);
+      const [core, onchain, under, tokens] = await Promise.allSettled([timed(() => this.core.tick(), 'coreMs'), timed(() => this.onchainTick(), 'onchainMs'), this.underlyingTick(), this.tokenTick()]);
       next = core.status === 'fulfilled' ? core.value : 5_000;
       const underNext = under.status === 'fulfilled' ? under.value : 5_000;
       if (underNext !== null) next = next === null ? underNext : Math.min(next, underNext);
-      const failed = [core, onchain, under].find((r) => r.status === 'rejected');
+      this.logCentralStats(Date.now());
+      const failed = [core, onchain, under, tokens].find((r) => r.status === 'rejected');
       if (failed) this.loop.lastError = errorMessage((failed as PromiseRejectedResult).reason).slice(0, 200);
     } finally {
       this.loop.lastAlarmMs = Date.now() - t0;
@@ -407,6 +456,87 @@ export class LiveMarket extends DurableObject<Env> {
   }
 
   /**
+   * Token-market schedule: start the next slice when none is running (it runs on in the background, paced by the
+   * provider's limiter, so a slow provider never stacks slices), and write changed snapshots to D1 every minute.
+   */
+  private async tokenTick(): Promise<void> {
+    const now = Date.now();
+    this.tokenScheduler.setPoolActivity(this.core.poolActivity(now));
+    if (!this.tokenSlice) {
+      const slice = this.tokenScheduler
+        .runSlice(now + TOKEN_SLICE_MS)
+        .catch((err: unknown) => this.log.warn('tokens.slice_failed', { error: errorMessage(err) }))
+        .finally(() => {
+          this.tokenSlice = null;
+        });
+      this.tokenSlice = slice;
+      this.ctx.waitUntil(slice);
+    }
+    if (now - this.lastTokenFlush >= TOKEN_FLUSH_MS) {
+      this.lastTokenFlush = now;
+      await this.flushTokens(now);
+    }
+  }
+
+  /** Persist changed token snapshots (successful refreshes only) and the provider's health row. */
+  private async flushTokens(now: number): Promise<void> {
+    const rows = this.tokenScheduler.takeDirty();
+    try {
+      if (rows.length > 0) await persistTokenSnapshots(this.env.DB, rows, this.tokenScheduler.providerId);
+    } catch (err) {
+      this.tokenScheduler.requeue(rows);
+      this.log.warn('tokens.persist_failed', { rows: rows.length, error: errorMessage(err) });
+    }
+    const d = this.tokenScheduler.diagnostics(now);
+    const label = `${TOKEN_MARKET_INFO[d.provider].label} token market (central schedule)`;
+    try {
+      if (!d.configured) await recordFailure(this.env.DB, d.source, 'market_provider', label, now, 'not configured (API key missing)', null);
+      else if (d.lastSuccessAt !== null && d.lastSuccessAt > this.lastTokenHealth) {
+        this.lastTokenHealth = d.lastSuccessAt;
+        await recordSuccess(this.env.DB, d.source, 'market_provider', label, d.lastSuccessAt, { refreshed: d.tokensRefreshed, candles: d.candlesRefreshed, rateLimited: d.limiter.rateLimited, stale: d.stale }, d.limiter.pausedUntil ? 'degraded' : 'healthy');
+      } else if (d.lastFailure && (d.lastSuccessAt === null || now - d.lastSuccessAt > 5 * 60_000)) {
+        await recordFailure(this.env.DB, d.source, 'market_provider', label, now, d.lastFailure.error, d.limiter.pausedUntil);
+      }
+    } catch (err) {
+      this.log.warn('tokens.health_failed', { error: errorMessage(err) });
+    }
+  }
+
+  /**
+   * Underlying references, centrally: every mapped, priced asset with markets is kept registered (re-registered every
+   * 10 minutes from D1), so the service refreshes them on its session cadence whether or not anyone is viewing.
+   */
+  private async underlyingTick(): Promise<number | null> {
+    const now = Date.now();
+    if (this.underlying.configured && now - this.lastUnderlyingInterest >= UNDERLYING_INTEREST_MS) {
+      this.lastUnderlyingInterest = now;
+      try {
+        if (!this.researchAssets || now - this.researchAssets.at >= RESEARCH_ASSETS_EVERY_MS) this.researchAssets = { rows: await loadResearchAssets(this.env.DB), at: now };
+        await this.underlying.request(this.researchAssets.rows.map(mapUnderlying).filter((m) => m.priced), { ttlMs: UNDERLYING_INTEREST_MS + 5 * 60_000 });
+      } catch (err) {
+        this.lastUnderlyingInterest = now - UNDERLYING_INTEREST_MS + 60_000;
+        this.log.warn('underlying.interest_failed', { error: errorMessage(err) });
+      }
+    }
+    return this.underlying.tick();
+  }
+
+  /** One line a minute for measuring the central jobs from the log stream: provider calls, 429s, passes, staleness. */
+  private logCentralStats(now: number) {
+    if (now - this.lastCentralStats < CENTRAL_STATS_MS) return;
+    this.lastCentralStats = now;
+    const t = this.tokenScheduler.diagnostics(now);
+    const s = this.core.stats();
+    this.log.info('live.central_stats', {
+      upstreamRequests: this.http.requests?.() ?? {},
+      tokenMarket: { provider: t.provider, configured: t.configured, universe: t.universe, byTier: t.byTier, listedFreshness: t.listedFreshness, due: t.due, stale: t.stale, infoRequests: t.infoRequests, candleRequests: t.candleRequests, units: t.limiter.units, rateLimited: t.limiter.rateLimited, failures: t.failures, pausedUntil: t.limiter.pausedUntil, lastSuccessAt: t.lastSuccessAt },
+      pools: { cached: s.pools, stale: s.stalePools, lastPass: s.universe.lastPass },
+      history: s.history,
+      liveRequests: this.loop.minuteRequests,
+    });
+  }
+
+  /**
    * Reload the LP score universe from D1 (every 10 min; a failure is retried after a minute), whether or not anyone is
    * using Solume: the background rankings rank it on their own cadence.
    */
@@ -416,9 +546,12 @@ export class LiveMarket extends DurableObject<Env> {
     if (this.core.hasUniverse() && now - this.universeAt < UNIVERSE_EVERY_MS) return Promise.resolve();
     if (now - this.universeAttempt < 60_000) return Promise.resolve();
     this.universeAttempt = now;
-    this.universeLoading = loadLiveUniverse(this.env.DB, this.universeFamilies())
-      .then((u) => {
+    this.universeLoading = Promise.all([loadLiveUniverse(this.env.DB, this.universeFamilies()), loadTokenUniverse(this.env.DB)])
+      .then(([u, tokens]) => {
         this.core.setUniverse(u);
+        this.tokenScheduler.setUniverse(tokens);
+        // Assets with eligible pools on the enabled DEXes: the 60-second token tier.
+        this.tokenScheduler.setListed(u.map((a) => a.mint));
         this.universeAt = now;
       })
       .catch((err: unknown) => this.log.warn('live.universe_failed', { error: errorMessage(err) }))
@@ -444,7 +577,7 @@ export class LiveMarket extends DurableObject<Env> {
     }
     if (now - this.lastSolPrice >= SOL_PRICE_EVERY_MS) {
       this.lastSolPrice = now;
-      await this.core.refreshTokens([WSOL_MINT]);
+      // SOL is pinned in the token schedule (hot cadence): read from the cache, never fetched here.
       const sol = this.core.tokens.get(WSOL_MINT);
       if (sol?.stats?.priceUsd) collector.addSolPrice(sol.at, sol.stats.priceUsd);
     }

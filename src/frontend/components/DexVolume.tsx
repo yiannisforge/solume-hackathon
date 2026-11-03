@@ -2,7 +2,7 @@ import type { VolumeSplitView } from '../../shared/api-types';
 import { TIMEFRAME_LABEL_SHORT, isBucketWindow, type Timeframe } from '../../shared/domain';
 import { dexFamilyName } from '../../shared/eligibility';
 import { TRACKED_FAMILIES, familiesText, volumeAttribution } from '../../shared/venues';
-import { useDexes } from '../lib/dexes';
+import { useDexes, useTokenMarket } from '../lib/dexes';
 import { formatUsdCompact } from '../lib/format';
 import { Tip } from './Underlying';
 
@@ -14,9 +14,9 @@ export function trackedCoverageText(families: readonly string[]): string {
 /** A Raydium / Orca pool outside the live observation set (same wording as the pool rows). */
 const NOT_MONITORED_TIP = "This pool is outside Solume's current live observation set. Protocol-level 24H data may still be available.";
 
-/** Token volume vs pool volume, naming the tracked DEXes switched on (one DEX: its pools, no DEX shares). */
-export function tokenVolumeText(families: readonly string[] = TRACKED_FAMILIES): string {
-  const head = 'TOKEN VOLUME is asset-level trading activity from Solume’s token-market source (Jupiter), across every venue it indexes.';
+/** Token volume vs pool volume, naming the tracked DEXes switched on (one DEX: its pools, no DEX shares) and the token-market provider. */
+export function tokenVolumeText(families: readonly string[] = TRACKED_FAMILIES, provider = 'Jupiter'): string {
+  const head = `TOKEN VOLUME is asset-level trading activity from Solume’s token-market source (${provider}), across every venue it indexes.`;
   if (families.length <= 1) return `${head} POOL VOLUME is activity observed in specific Solume-tracked ${familiesText(families)} pools. The two are not expected to sum exactly: coverage and measurement differ.`;
   return `${head} DEX / POOL VOLUME is activity observed in specific Solume-tracked pools on ${familiesText(families)}. The two are not expected to sum exactly: coverage and measurement differ, so Solume shows tracked DEX volume and token volume side by side rather than inventing a residual.`;
 }
@@ -35,8 +35,9 @@ export const TOKEN_SOURCE_COMPATIBLE = false;
  */
 export function DexVolume({ split, tokenVolume, timeframe, tokenLive }: { split: VolumeSplitView | null; tokenVolume: number | null; timeframe: Timeframe; tokenLive: boolean }) {
   const families = useDexes();
+  const tm = useTokenMarket();
   const TRACKED_COVERAGE_TEXT = trackedCoverageText(families);
-  const TOKEN_VOLUME_TEXT = tokenVolumeText(families);
+  const TOKEN_VOLUME_TEXT = tokenVolumeText(families, tm.label);
   const tf = TIMEFRAME_LABEL_SHORT[timeframe];
   // Meteora 5M / 15M / 30M are complete five-minute buckets, not rolling windows: never comparable with a rolling token figure.
   const attribution = volumeAttribution({ split, tokenVolume: tokenLive ? tokenVolume : null, timeframe, tokenTimeframe: timeframe, poolWindowsRolling: !isBucketWindow(timeframe), tokenSourceCompatible: TOKEN_SOURCE_COMPATIBLE });

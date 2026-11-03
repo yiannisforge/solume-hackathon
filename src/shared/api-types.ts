@@ -8,7 +8,7 @@
  * past 60 s. Structural data (identity, DEX, pool type, bin/tick, configured
  * fee, creation time) has no such limit.
  */
-import type { AssetStatus, AssetType, CandidateStatus, SourceHealth, Timeframe } from './domain';
+import type { AssetStatus, AssetType, CandidateStatus, SourceHealth, Timeframe, TokenMarketProviderId } from './domain';
 import type { LpRankingState, LpRankingStatus, LpScore } from './lp-score';
 import type { VolumeSplit } from './markets';
 import type { FeeModel, FeeValue } from './pools';
@@ -72,11 +72,18 @@ export interface AssetListItem {
   underlyingName: string | null;
   status: AssetStatus;
   logoUrl: string | null;
-  /** When the headline (Jupiter token-level) values were fetched; null = not live. */
+  /** When the headline (token-market provider) values were fetched by Solume's central schedule; null = no snapshot. */
   headlineAt: number | null;
-  /** live; refreshing = requested but not refreshed within 60 s; none = Jupiter has no data for this token. */
-  headlineStatus: 'live' | 'refreshing' | 'none';
-  /** Headline values for the selected timeframe (null unless live). */
+  /**
+   * live = within its scheduled refresh; stale = the latest valid snapshot, served while its refresh is late or failing
+   * (headlineAt says when it was fetched); refreshing = not fetched yet; none = the provider has no data for this token.
+   */
+  headlineStatus: 'live' | 'stale' | 'refreshing' | 'none';
+  /** The snapshot counts as live until this time (its next scheduled refresh + grace); null without a snapshot. */
+  headlineFreshUntil?: number | null;
+  /** The interval behind a candle-built figure for the selected timeframe (GMGN 15M / 30M: complete 5-minute candles). */
+  headlineWindow?: { start: number; end: number; buckets: number } | null;
+  /** Headline values for the selected timeframe (null without a snapshot, or when the provider has no such window). */
   priceUsd: number | null;
   priceChange: number | null;
   volume: number | null;
@@ -132,6 +139,8 @@ export interface AssetListItem {
 export interface AppConfigResponse {
   /** Tracked DEX families switched on (feature flags), in Meteora, Raydium, Orca order. */
   dexes: TrackedFamily[];
+  /** The token-market provider (TOKEN_MARKET_PROVIDER) and the timeframes it reports token volume / price change for. */
+  tokenMarket?: { provider: TokenMarketProviderId; label: string; timeframes: Timeframe[] };
 }
 
 export interface AssetListResponse {
@@ -249,8 +258,10 @@ export interface PoolView {
   quoteKind: 'USDC' | 'SOL' | null;
   /** A free live source measures this DEX (Meteora, Raydium, Orca). */
   measured: boolean;
-  /** When the current values were fetched (≤ 60 s); null = not live (values are null). */
+  /** When the values were fetched; null = no snapshot within 15 minutes (values are null). */
   liveAt: number | null;
+  /** The values are the last successful snapshot, older than 60 s (a refresh is late or failing). */
+  stale?: boolean;
   volumes: TimeframeValues<number | null>;
   /** LP-attributable fees per timeframe (Raydium / Orca totals scaled by the LP share; null when that share is unknown). */
   fees: TimeframeValues<FeeValue | null>;

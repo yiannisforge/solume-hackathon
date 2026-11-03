@@ -15,6 +15,9 @@ import { LpMatrix } from '../src/frontend/components/LpMatrix';
 import { PoolRow, VenueStateRow, poolLabel, retainedText, venueState } from '../src/frontend/components/PoolRows';
 import { SortMenu, resolveSort, scopeText, sortLabel, sortOptions } from '../src/frontend/components/SortMenu';
 import { MarketStats, effectiveSort } from '../src/frontend/pages/MarketsPage';
+import { tokenMarketView } from '../src/frontend/lib/dexes';
+
+const GMGN = tokenMarketView('gmgn');
 
 const pool = (over: Partial<PoolView> = {}): PoolView =>
   ({
@@ -59,7 +62,7 @@ describe('contextual sort menu', () => {
   const SEVEN = [['meteora'], ['raydium'], ['orca'], ['meteora', 'raydium'], ['meteora', 'orca'], ['raydium', 'orca'], ['meteora', 'raydium', 'orca']] as const;
 
   it('two groups only — Asset, then ONE pool-metrics group whose heading names the timeframe and the selected DEXes; no per-DEX or All-DEXes sections', () => {
-    const all = sortOptions('5m', ALL, ['SOL', 'USDC']);
+    const all = sortOptions('5m', ALL, ['SOL', 'USDC'], GMGN);
     expect([...new Set(all.map((o) => o.group))]).toEqual(['Asset', 'Pool metrics · 5M · 3 DEXes']);
     expect(all.filter((o) => o.group === 'Asset').map((o) => o.key)).toEqual(['volume', 'change', 'price', 'liquidity', 'first_seen', 'symbol']);
     expect(all.filter((o) => o.group !== 'Asset').map((o) => [o.key, o.label])).toEqual([
@@ -74,7 +77,7 @@ describe('contextual sort menu', () => {
     ]);
     // Every one of the seven DEX selections: the same eight pool metrics, the heading naming the scope; never a DEX name per option.
     const headings = SEVEN.map((dexes) => {
-      const opts = sortOptions('1h', dexes, ['SOL', 'USDC']);
+      const opts = sortOptions('1h', dexes, ['SOL', 'USDC'], GMGN);
       expect(opts.filter((o) => o.group !== 'Asset').map((o) => o.key)).toEqual(['lp:sol', 'lp_fees:sol', 'pool_volume:sol', 'vol_tvl:sol', 'lp:usdc', 'lp_fees:usdc', 'pool_volume:usdc', 'vol_tvl:usdc']);
       expect(opts.some((o) => /meteora|raydium|orca/i.test(o.label))).toBe(false);
       return opts[opts.length - 1]!.group;
@@ -89,7 +92,7 @@ describe('contextual sort menu', () => {
       'Pool metrics · 1H · 3 DEXes',
     ]);
     // Only the selected quote's metrics.
-    expect(sortOptions('6h', ['orca'], ['SOL']).filter((o) => o.group !== 'Asset').map((o) => o.key)).toEqual(['lp:sol', 'lp_fees:sol', 'pool_volume:sol', 'vol_tvl:sol']);
+    expect(sortOptions('6h', ['orca'], ['SOL'], GMGN).filter((o) => o.group !== 'Asset').map((o) => o.key)).toEqual(['lp:sol', 'lp_fees:sol', 'pool_volume:sol', 'vol_tvl:sol']);
     expect(scopeText(['orca', 'meteora'])).toBe('Meteora + Orca');
   });
 
@@ -113,18 +116,18 @@ describe('contextual sort menu', () => {
 
   it('an active pool sort survives every DEX selection change (it re-ranks within the new scope); only a deselected quote falls back to token volume', () => {
     for (const key of ['lp:usdc', 'lp_fees:usdc', 'pool_volume:usdc', 'vol_tvl:usdc']) {
-      for (const dexes of SEVEN) expect(effectiveSort(key, '5m', dexes, ['SOL', 'USDC'])).toBe(key);
-      expect(effectiveSort(key, '5m', ['meteora', 'orca'], ['SOL'])).toBe('volume'); // the quote itself is gone
-      expect(effectiveSort(key, '5m', ['meteora', 'orca'], ['USDC'])).toBe(key); // and comes back with it
+      for (const dexes of SEVEN) expect(effectiveSort(key, '5m', dexes, ['SOL', 'USDC'], GMGN)).toBe(key);
+      expect(effectiveSort(key, '5m', ['meteora', 'orca'], ['SOL'], GMGN)).toBe('volume'); // the quote itself is gone
+      expect(effectiveSort(key, '5m', ['meteora', 'orca'], ['USDC'], GMGN)).toBe(key); // and comes back with it
     }
     // Older keys (one-DEX, All-DEXes, Meteora-only names) become the same metric over the selected DEXes.
-    expect(effectiveSort('lp:usdc:raydium', '1h', ['meteora', 'orca'], ['SOL', 'USDC'])).toBe('lp:usdc');
-    expect(effectiveSort('lp_fees:sol:overall', '1h', ['raydium'], ['SOL'])).toBe('lp_fees:sol');
-    expect(effectiveSort('lp_usdc', '1h', ['meteora'], ['USDC'])).toBe('lp:usdc');
-    expect(effectiveSort('lp:usdc:raydium', '1h', ['raydium'], ['SOL'])).toBe('volume');
-    expect(effectiveSort('change', '1h', ['orca'], ['SOL'])).toBe('change');
-    expect(effectiveSort('nonsense', '1h', ['orca'], ['SOL'])).toBe('volume');
-    expect(resolveSort('lp:usdc:orca', sortOptions('1h', ALL, ['USDC']))?.key).toBe('lp:usdc');
+    expect(effectiveSort('lp:usdc:raydium', '1h', ['meteora', 'orca'], ['SOL', 'USDC'], GMGN)).toBe('lp:usdc');
+    expect(effectiveSort('lp_fees:sol:overall', '1h', ['raydium'], ['SOL'], GMGN)).toBe('lp_fees:sol');
+    expect(effectiveSort('lp_usdc', '1h', ['meteora'], ['USDC'], GMGN)).toBe('lp:usdc');
+    expect(effectiveSort('lp:usdc:raydium', '1h', ['raydium'], ['SOL'], GMGN)).toBe('volume');
+    expect(effectiveSort('change', '1h', ['orca'], ['SOL'], GMGN)).toBe('change');
+    expect(effectiveSort('nonsense', '1h', ['orca'], ['SOL'], GMGN)).toBe('volume');
+    expect(resolveSort('lp:usdc:orca', sortOptions('1h', ALL, ['USDC'], GMGN))?.key).toBe('lp:usdc');
   });
 
   it('renders a trigger that states sort and direction, with listbox / option / aria-selected semantics and the two groups', () => {
@@ -276,7 +279,7 @@ describe('scanner bar layout contract (measured in a real browser at 1100–1920
     // ASSETS / TOKEN VOLUME never shrink or move to make room.
     expect(css).toMatch(/\n\.market-stats \{\s*flex-shrink: 0;/);
     // Every trigger label at every timeframe fits the measured budget (≤ 20 characters = "24H USDC Pool volume").
-    const labels = (['5m', '1h', '6h', '24h'] as const).flatMap((tf) => sortOptions(tf, ['meteora', 'raydium', 'orca'], ['SOL', 'USDC']).map((o) => sortLabel(o.key, tf)));
+    const labels = (['5m', '1h', '6h', '24h'] as const).flatMap((tf) => sortOptions(tf, ['meteora', 'raydium', 'orca'], ['SOL', 'USDC'], GMGN).map((o) => sortLabel(o.key, tf)));
     expect(Math.max(...labels.map((l) => l.length))).toBeLessThanOrEqual(20);
   });
 

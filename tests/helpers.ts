@@ -8,6 +8,12 @@ import { createApp } from '../src/worker/api/app';
 import { loadConfig } from '../src/worker/config';
 import type { Env } from '../src/worker/env';
 import { LiveMarketCore, type LiveDeps } from '../src/worker/live/core';
+import { TOKEN_SCHEDULES, TokenScheduler } from '../src/worker/live/token-scheduler';
+import { loadLiveUniverse } from '../src/worker/live/universe';
+import { ProviderLimiter } from '../src/worker/lib/provider-limiter';
+import { loadTokenUniverse } from '../src/worker/services/token-markets';
+import type { CandleWindowProvider } from '../src/worker/providers/market/types';
+import type { TokenMarketProviderId } from '../src/shared/domain';
 import type { JobContext } from '../src/worker/jobs/context';
 import { createHttpClient, type FetchFn } from '../src/worker/lib/http';
 import { silentLogger } from '../src/worker/lib/log';
@@ -196,27 +202,67 @@ export async function count(table: string, where = '1=1', ...binds: unknown[]): 
 
 // ---- Live service + API ------------------------------------------------------------
 
+/**
+ * The live service with its central jobs runnable on demand (production runs them from the LiveMarket alarm loop):
+ * runCentralJobs() loads the universe from D1, refreshes every pool and the current bucket's Meteora history, ranks
+ * every timeframe and runs the token schedule (every token due). Requests themselves never fetch anything.
+ */
+export class TestLiveCore extends LiveMarketCore {
+  /** Run the central jobs before each testApp request (the harness stands in for the background loop). */
+  autoRefresh = true;
+  /** The token schedule writing this core's `tokens` (set right after construction). */
+  scheduler!: TokenScheduler;
+
+  /** The token schedule for these mints only, now (as its central slice would fetch them). */
+  async refreshTokens(mints: string[]): Promise<void> {
+    this.scheduler.setUniverse(mints.map((mint) => ({ mint, hasPools: true })));
+    this.scheduler.dueNow();
+    await this.scheduler.runSlice(Number.MAX_SAFE_INTEGER); // until nothing is due (on any test clock)
+  }
+
+  /** `families`: the DEXes switched on (production loads the universe for those only). */
+  async runCentralJobs(families?: readonly string[]): Promise<void> {
+    this.setUniverse(await loadLiveUniverse(env.DB, families));
+    this.scheduler.setUniverse(await loadTokenUniverse(env.DB));
+    this.scheduler.setListed(this.universeAssets().map((a) => a.mint));
+    await this.refreshAll();
+    this.scheduler.setPoolActivity(this.poolActivity());
+    this.scheduler.dueNow();
+    await this.scheduler.runSlice(Number.MAX_SAFE_INTEGER); // until nothing is due (on any test clock)
+  }
+}
+
 /** Fixtures hold a handful of pools per DEX, so the production minimum percentile population (20) is lowered to 1 unless a test sets `lpMinUniverse`. */
-export function liveCore(opts: { tokens?: FakeTokenProvider; fetchFn?: FetchFn; now?: () => number; windows?: LiveDeps['windows']; awaitBackground?: boolean; lpMinUniverse?: number; lpPendingMax?: number; saveRanking?: LiveDeps['saveRanking']; windowTracked?: LiveDeps['windowTracked']; venues?: LiveDeps['venues'] } = {}): LiveMarketCore {
-  return new LiveMarketCore({
-    http: createHttpClient(silentLogger, opts.fetchFn ?? fetchFrom({}), async () => undefined),
-    log: silentLogger,
-    now: opts.now ?? Date.now,
-    jupiter: opts.tokens ?? new FakeTokenProvider(),
-    ...(opts.windows ? { windows: opts.windows } : {}),
-    ...(opts.awaitBackground ? { awaitBackground: true } : {}),
+export function liveCore(opts: { tokens?: TokenMarketProvider & Partial<CandleWindowProvider>; provider?: TokenMarketProviderId; fetchFn?: FetchFn; now?: () => number; windows?: LiveDeps['windows']; awaitBackground?: boolean; historyDelayMs?: number; lpMinUniverse?: number; lpPendingMax?: number; saveRanking?: LiveDeps['saveRanking']; windowTracked?: LiveDeps['windowTracked']; venues?: LiveDeps['venues'] } = {}): TestLiveCore {
+  const now = opts.now ?? Date.now;
+  const providerKey = opts.provider ?? 'jupiter';
+  const provider = opts.tokens ?? new FakeTokenProvider();
+  const core = new TestLiveCore({
+      http: createHttpClient(silentLogger, opts.fetchFn ?? fetchFrom({}), async () => undefined),
+      log: silentLogger,
+      now,
+      ...(opts.windows ? { windows: opts.windows } : {}),
+    // Deterministic background: tick() awaits the history pass, which starts as soon as a bucket opens (production:
+    // not awaited, 20 s after the bucket opens).
+    awaitBackground: opts.awaitBackground ?? true,
+    historyDelayMs: opts.historyDelayMs ?? 0,
     lpMinUniverse: opts.lpMinUniverse ?? 1,
     ...(opts.lpPendingMax !== undefined ? { lpPendingMax: opts.lpPendingMax } : {}),
     ...(opts.saveRanking ? { saveRanking: opts.saveRanking } : {}),
     ...(opts.windowTracked ? { windowTracked: opts.windowTracked } : {}),
     ...(opts.venues ? { venues: opts.venues } : {}),
   });
+  // A limiter far above any test's needs (the production limits are tested in central-fetch.test.ts).
+  const limiter = new ProviderLimiter({ provider: providerKey, ratePerSec: 1_000, burst: 1_000, now });
+  core.scheduler = new TokenScheduler({ provider, providerKey, schedule: TOKEN_SCHEDULES[providerKey], limiter, store: core.tokens, log: silentLogger, now, configured: true });
+  return core;
 }
 
 /** The API app with an injected live service; `vars` override environment variables (e.g. LIVE_DEX_SCOPE). */
 export function testApp(core: LiveMarketCore, vars: Record<string, string> = {}) {
   const app = createApp({ live: () => core });
   return async <T>(path: string, expectStatus = 200, init: RequestInit = {}): Promise<T> => {
+    if (core instanceof TestLiveCore && core.autoRefresh) await core.runCentralJobs(loadConfig({ ...env, ...vars } as unknown as Env).dexes);
     const res = await app.request(path, init, { ...env, ...vars });
     if (res.status !== expectStatus) throw new Error(`${path} -> ${res.status}: ${await res.text()}`);
     return (await res.json()) as T;

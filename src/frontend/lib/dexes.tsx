@@ -1,7 +1,34 @@
 import { createContext, useContext, useEffect, useState } from 'react';
 import type { AppConfigResponse } from '../../shared/api-types';
+import { DEFAULT_TOKEN_MARKET_PROVIDER, TIMEFRAMES, TOKEN_MARKET_INFO, TOKEN_MARKET_PROVIDERS, type Timeframe, type TokenMarketProviderId } from '../../shared/domain';
 import { TRACKED_FAMILIES, type TrackedFamily } from '../../shared/venues';
 import { apiGet } from './api';
+
+/** The token-market provider (server TOKEN_MARKET_PROVIDER, from GET /api/config): its name and the timeframes it reports. */
+export interface TokenMarketView {
+  provider: TokenMarketProviderId;
+  label: string;
+  timeframes: readonly Timeframe[];
+}
+
+export function tokenMarketView(provider: TokenMarketProviderId): TokenMarketView {
+  return { provider, label: TOKEN_MARKET_INFO[provider].label, timeframes: TOKEN_MARKET_INFO[provider].timeframes };
+}
+
+/** Outside a provider (component tests): the default provider. */
+const TokenMarketContext = createContext<TokenMarketView>(tokenMarketView(DEFAULT_TOKEN_MARKET_PROVIDER));
+export const TokenMarketProvider = TokenMarketContext.Provider;
+
+export function useTokenMarket(): TokenMarketView {
+  return useContext(TokenMarketContext);
+}
+
+function readTokenMarket(r: AppConfigResponse): TokenMarketView {
+  const p = r.tokenMarket?.provider;
+  if (!p || !(TOKEN_MARKET_PROVIDERS as readonly string[]).includes(p)) return tokenMarketView(DEFAULT_TOKEN_MARKET_PROVIDER);
+  const timeframes = TIMEFRAMES.filter((tf) => r.tokenMarket!.timeframes.includes(tf));
+  return { provider: p, label: r.tokenMarket!.label || TOKEN_MARKET_INFO[p].label, timeframes };
+}
 
 /**
  * The DEXes switched on (server feature flags DEX_METEORA / DEX_RAYDIUM / DEX_ORCA, served by GET /api/config). Every
@@ -19,9 +46,9 @@ export function useDexes(): readonly TrackedFamily[] {
 /** Retry a failed config read this many times (1 s, 2 s, 4 s) before rendering with every tracked DEX. */
 const RETRIES = 3;
 
-/** The enabled DEXes from the server; null until known (the app renders its content only once it is). */
-export function useEnabledDexes(): readonly TrackedFamily[] | null {
-  const [dexes, setDexes] = useState<readonly TrackedFamily[] | null>(null);
+/** The enabled DEXes and the token-market provider from the server; null until known (the app renders its content only once it is). */
+export function useAppConfig(): { dexes: readonly TrackedFamily[]; tokenMarket: TokenMarketView } | null {
+  const [config, setConfig] = useState<{ dexes: readonly TrackedFamily[]; tokenMarket: TokenMarketView } | null>(null);
   useEffect(() => {
     let cancelled = false;
     let timer: ReturnType<typeof setTimeout> | undefined;
@@ -29,12 +56,12 @@ export function useEnabledDexes(): readonly TrackedFamily[] | null {
       apiGet<AppConfigResponse>('/api/config')
         .then((r) => {
           const on = TRACKED_FAMILIES.filter((f) => r.dexes?.includes(f));
-          if (!cancelled) setDexes(on.length > 0 ? on : TRACKED_FAMILIES);
+          if (!cancelled) setConfig({ dexes: on.length > 0 ? on : TRACKED_FAMILIES, tokenMarket: readTokenMarket(r) });
         })
         .catch(() => {
           if (cancelled) return;
-          // The server still serves only the DEXes switched on; this only decides which controls are drawn.
-          if (attempt >= RETRIES) setDexes(TRACKED_FAMILIES);
+          // The server still serves only the DEXes switched on and its own provider's figures; this only decides labels.
+          if (attempt >= RETRIES) setConfig({ dexes: TRACKED_FAMILIES, tokenMarket: tokenMarketView(DEFAULT_TOKEN_MARKET_PROVIDER) });
           else timer = setTimeout(() => load(attempt + 1), 1_000 * 2 ** attempt);
         });
     };
@@ -44,5 +71,5 @@ export function useEnabledDexes(): readonly TrackedFamily[] | null {
       if (timer) clearTimeout(timer);
     };
   }, []);
-  return dexes;
+  return config;
 }

@@ -1,25 +1,21 @@
 /**
- * Live market service: current market values (≤ 60 s) for what is on screen.
+ * Live market service: the cache every Markets / API request reads, kept current by Solume's central background jobs.
  *
- * Holds the latest Jupiter headline per token and the latest snapshot per pool
- * in memory, each with the time it was fetched. It refreshes only what someone
- * is looking at, in priority order:
- *   1. expanded assets — pools refreshed immediately on request (Meteora
- *      first) and every ~15 s while open;
- *   2. the visible Markets page — headline every ~20 s, pools every ~25 s;
- *   3. the LP score universe — while anyone uses Solume (and 10 minutes after),
- *      every displayable eligible pool of a live source is refreshed every ~40 s
- *      in the background (3 assets at a time), so LP Opportunity Scores rank against
- *      all scoreable pools, not just what is on screen;
- *   4. nothing else: interest expires ~45 s after the last request.
- * Background assets are left to the cron jobs (D1), whose values are never
- * displayed as current.
- *
- * Sources (all free, keyless): Jupiter Tokens API; Meteora DLMM and DAMM v2
- * Data APIs (per asset, plus 5-minute candles for 5m/6h when that timeframe is
- * on screen); Raydium v3 and Orca (batched by pool address).
+ * REQUESTS NEVER CALL AN UPSTREAM PROVIDER. request() only reads what the central jobs cached — whatever is on
+ * screen, however many readers, whichever filter, sort or timeframe — so reader traffic never adds upstream calls.
+ * The central jobs (tick(), driven by the LiveMarket Durable Object's alarm loop, independent of readers):
+ *   1. pool state — every displayable eligible pool of the DEXes switched on (the LP Score universe, from D1) is
+ *      refreshed every 30 s over the DEXes' own free HTTP APIs (Meteora: batched listings, 40 assets per call);
+ *   2. Meteora history — once per 5-minute bucket per pool that traded (one 5-minute volume/fees history call serves
+ *      5M / 15M / 30M / 6H), paced across the start of the bucket (historyGate), never a burst; every reader uses the
+ *      same cached result;
+ *   3. LP Score rankings on their own cadence (lp-rankings.ts);
+ *   4. token-market data — the active provider only (GMGN or Jupiter), by the token scheduler (token-scheduler.ts),
+ *      written to `tokens`.
+ * A failed refresh never blanks or zeroes what was cached: the last successful snapshot is served with its fetch time
+ * (pools: marked stale after 60 s, unavailable after 15 minutes; rankings: their retained lifetime).
  */
-import { LIVE_MAX_AGE_MS, TIMEFRAMES, TIMEFRAME_MS, type Timeframe } from '../../shared/domain';
+import { LIVE_MAX_AGE_MS, POOL_STALE_MAX_MS, TIMEFRAMES, TIMEFRAME_MS, type Timeframe } from '../../shared/domain';
 import { USDC_MINT, WSOL_MINT, dexFamily, eligibleQuote, type QuoteKind } from '../../shared/eligibility';
 import { LP_MIN_UNIVERSE_POOLS, LP_VENUES, MIN_SCORE_LIQUIDITY_USD, activeUniverseSize, canonicalVenues, isScoreable, maxTurnoverByAsset, scoreUniverse, type BestPool, type LpInput, type LpScore } from '../../shared/lp-score';
 import type { FeeValue } from '../../shared/pools';
@@ -34,12 +30,14 @@ import { BUCKET_MS } from '../onchain/rolling';
 import { chunk, mapWithConcurrency } from '../lib/util';
 import { LP_PENDING_MAX, LP_RETAIN_MS, publishRanking, rankingFrom, type LpRanking, type LpRankingState, type PublishedRanking } from './lp-rankings';
 import type { PoolEnrichment } from '../providers/dex/types';
-import type { TokenMarketProvider, TokenMarketStats } from '../providers/market/jupiter-tokens';
 import type { NormalizedPool, WindowBounds } from '../providers/market/types';
-import { DAMM_V2, DLMM, MINTS_PER_LIST_CALL, applyMeteoraWindows, fetchHistoryWindows, fetchMeteoraPool, historyRange, listEligibleMeteoraPools, listMeteoraPoolsForMints, type MeteoraWindows } from '../providers/pools/meteora-pools';
+import { BUCKET_S, DAMM_V2, DLMM, MINTS_PER_LIST_CALL, applyMeteoraWindows, fetchHistoryWindows, fetchMeteoraPool, historyRange, listEligibleMeteoraPools, listMeteoraPoolsForMints, type MeteoraWindows } from '../providers/pools/meteora-pools';
+import type { LiveToken } from './token-scheduler';
 import { orcaPoolSource } from '../providers/pools/orca-pools';
 import { raydiumPoolSource } from '../providers/pools/raydium-pools';
 import type { KnownPool } from '../providers/pools/types';
+
+export type { LiveToken } from './token-scheduler';
 
 /**
  * Meteora windows built from the pool's 5-minute history buckets (one call serves all of them): the MeteoraWindows key,
@@ -53,20 +51,15 @@ const HISTORY_WINDOW: Partial<Record<Timeframe, { key: 'm5' | 'm15' | 'm30' | 'h
 };
 
 export const LIVE_TIMING = {
-  tokenRefreshAfterMs: 20_000,
-  visiblePoolRefreshAfterMs: 25_000,
-  expandedPoolRefreshAfterMs: 15_000,
-  /** Interest lapses this long after the last request (the browser polls every ~10 s). */
-  interestTtlMs: 45_000,
-  /** Longest a request waits for a refresh before answering with what it has. */
-  waitTimeoutMs: 6_000,
-  /** A visible page with no live pool values yet waits this long for the first refresh. */
-  coldStartWaitMs: 2_500,
-  /** LP score universe: background pool refresh cadence (values stay ≤ 60 s even with the 5m/6h history calls). */
+  /** Central pool-state cadence: every universe pool is refreshed this often (values stay ≤ 60 s old). */
   universeRefreshAfterMs: 30_000,
-  /** The universe keeps refreshing this long after the last request. */
-  universeTtlMs: 10 * 60_000,
-  universeConcurrency: 4,
+  /** Meteora history pass: starts this long after a 5-minute bucket closes (Meteora serves the new bucket by then)… */
+  historyDelayMs: 20_000,
+  /** …one call per pool at most this often (LiveMarket's historyGate; Meteora's Data API allows 30/s)… */
+  historySpacingMs: 400,
+  /** …and a pool whose newest bucket is not served yet is asked again after this long, up to historyAttempts times. */
+  historyRetryMs: 30_000,
+  historyAttempts: 3,
   /** A DEX's LP Score ranking is (re)published once this share of its universe's pools is live (for the timeframe)… */
   universeReadyShare: 0.9,
   /** …while its pool-data sort keys (liquidity, Vol/TVL) stay served down to this share (no flicker on a transient dip). */
@@ -77,10 +70,8 @@ export const LIVE_TIMING = {
    * minute, so every 5 minutes. A pass refreshes only sources not answered within universeRefreshAfterMs.
    */
   rankingEveryMs: { '5m': 60_000, '15m': 60_000, '30m': 60_000, '1h': 60_000, '6h': 5 * 60_000, '24h': 5 * 60_000 } as Readonly<Record<Timeframe, number>>,
-  /** Longest a background ranking pass waits for its pool refresh before ranking what is live (incomplete: retained). */
-  rankingRefreshTimeoutMs: 40_000,
-  /** With nobody looking, the alarm loop checks this often whether a timeframe's background ranking is due. */
-  rankingCheckMs: 10_000,
+  /** The alarm loop runs the central jobs this often (each job keeps its own cadence). */
+  rankingCheckMs: 5_000,
   /** A complete ranking is checkpointed at most this often per DEX and timeframe (restored after a restart). */
   rankingPersistMs: 5 * 60_000,
   /** Known pools a Meteora listing omits are re-fetched one by one, up to this many per asset and refresh. */
@@ -106,7 +97,7 @@ export interface LiveRequest {
   tokens: string[];
   /** Assets whose eligible pools must be live. */
   assets: LiveAssetRequest[];
-  /** expanded = refresh this asset's pools now and wait for them. */
+  /** visible page or expanded asset: the same cached values either way (a request never refreshes anything). */
   mode: 'visible' | 'expanded';
   /** Underlying references wanted for these mapped assets (served by the LiveMarket object; ignored by the core). */
   underlying?: UnderlyingMapping[];
@@ -133,8 +124,12 @@ export interface LivePool {
   at: number;
   /** The source answered (at `at`) but no longer lists this pool. */
   missing: boolean;
-  /** Timeframes whose window (from 5-minute candles) could not be fetched for this snapshot. */
+  /** Timeframes whose window (from 5-minute history buckets) is not available for this snapshot. */
   missingWindows: Timeframe[];
+  /** The 5-minute bucket boundary (unix s) of the Meteora history windows on this snapshot; null = none applied. */
+  historyAt?: number | null;
+  /** Served from a snapshot older than 60 s (the last successful refresh; see `at`), set by snapshot(). */
+  stale?: boolean;
   baseMint: string;
   quoteMint: string;
   volume: Record<Timeframe, number | null>;
@@ -160,12 +155,6 @@ export interface LivePool {
   windowRetained?: Partial<Record<Timeframe, string>>;
   /** In the on-chain observation set, but no short window can be served (its stream is down): not "outside the set". */
   windowDown?: boolean;
-}
-
-export interface LiveToken {
-  at: number;
-  /** null = Jupiter does not know this token. */
-  stats: TokenMarketStats | null;
 }
 
 export interface LiveResponse {
@@ -242,14 +231,15 @@ export interface LiveDeps {
   http: HttpClient;
   log: Logger;
   now: () => number;
-  jupiter: TokenMarketProvider;
   /** On-chain short-window values for a pool (Raydium / Orca), when that layer is authoritative. */
   windows?: (address: string, now: number) => OnchainWindowView | null;
   /** Is the pool in the on-chain observation set? A tracked pool without a window view has its stream down. */
   windowTracked?: (address: string) => boolean;
-  /** Spacing for Meteora history calls (one per pool while 5M / 6H is on screen), so bursts stay polite. */
+  /** Spacing for the central Meteora history pass (one call per pool and 5-minute bucket): no burst. */
   historyGate?: RequestGate;
-  /** Tests: tick() waits for the background universe pass. */
+  /** The history pass starts this long after a bucket opens (default LIVE_TIMING.historyDelayMs; tests 0). */
+  historyDelayMs?: number;
+  /** Tests: tick() waits for the history pass and the rankings too (production lets the paced pass run on). */
   awaitBackground?: boolean;
   /** Minimum percentile population per DEX and timeframe before scores are published (default LP_MIN_UNIVERSE_POOLS; tests lower it). */
   lpMinUniverse?: number;
@@ -322,15 +312,6 @@ export function liveSourceFor(dexId: string): Source | null {
   return LIVE_SOURCES.find((s) => s.handles(dexId)) ?? null;
 }
 
-interface AssetInterest {
-  pools: LivePoolRef[];
-  until: number;
-  expanded: boolean;
-  tfs: Map<Timeframe, number>;
-  /** LP score universe only (nobody is looking at this asset): slower cadence, no collector priority. */
-  background?: boolean;
-}
-
 /** Spacing between calls to one provider (Jupiter keyless ≈ 0.5 req/s per IP). */
 export function createSpacingGate(minSpacingMs: number, now: () => number = Date.now): RequestGate {
   let next = 0;
@@ -349,24 +330,34 @@ export function createSpacingGate(minSpacingMs: number, now: () => number = Date
   };
 }
 
+interface HistoryJob {
+  source: Source;
+  address: string;
+  attempts: number;
+  nextAt: number;
+}
+
 export class LiveMarketCore {
+  /** Token-market snapshots: written only by the central token scheduler (token-scheduler.ts), read by requests. */
   readonly tokens = new Map<string, LiveToken>();
   readonly pools = new Map<string, LivePool>();
   /** Per asset and source: when that source last answered for the asset. */
   readonly sourceAt = new Map<string, Map<string, number>>();
-  private readonly tokenInterest = new Map<string, number>();
-  private readonly assetInterest = new Map<string, AssetInterest>();
   private readonly inflight = new Map<string, Promise<void>>();
-  private readonly tokenInflight = new Map<string, Promise<void>>();
   private discovered = new Map<string, NormalizedPool>();
-  /** LP score universe: every displayable eligible pool of a live source, per asset (from D1). */
+  /** Every displayable eligible pool of the DEXes switched on, per asset (from D1): what the central jobs keep current. */
   private universe: LiveAssetRequest[] | null = null;
-  private universeUntil = 0;
-  /** Timeframes the universe must cover: until, and since when (older Meteora snapshots lack that window). */
-  private readonly universeTfs = new Map<Timeframe, { until: number; since: number }>();
-  private universeRunning = false;
-  /** Last background pass: assets refreshed and how long it took (diagnostics). */
-  private universePass = { assets: 0, ms: 0, at: 0 };
+  private poolPassRunning: Promise<void> | null = null;
+  /** Last central pool pass: assets refreshed per source and how long it took (diagnostics). */
+  private poolPass: { at: number; ms: number; refreshed: Record<string, number>; failed: number } | null = null;
+  /** Each Meteora pool's last listing as the source reported it (history windows are applied to a copy). */
+  private readonly listed = new Map<string, { pool: NormalizedPool; at: number }>();
+  /** Meteora history per pool: the windows of the newest bucket fetched (every reader uses this one cached result). */
+  private readonly historyCache = new Map<string, { boundary: number; w: MeteoraWindows; at: number }>();
+  /** The history pass of the current bucket: pools still to ask (retries included). */
+  private historyPass: { boundary: number; jobs: HistoryJob[]; startedAt: number; total: number } | null = null;
+  private historyRunning: Promise<void> | null = null;
+  private readonly historyStats = { requests: 0, failures: 0, lagging: 0, lastCompleteAt: null as number | null, lastBoundary: null as number | null, lastPassMs: null as number | null, lastPassPools: 0 };
 
   constructor(private readonly deps: LiveDeps) {}
 
@@ -376,117 +367,116 @@ export class LiveMarketCore {
     return on ? LP_VENUES.filter((f) => on.includes(f)) : LP_VENUES;
   }
 
-  /** Serve a request: register interest, refresh what must be refreshed, return snapshots. */
+  /**
+   * Serve a request from what the central jobs cached. Never an upstream call: nothing is fetched, refreshed or waited
+   * for, whatever the request asks and however many readers there are.
+   */
   async request(req: LiveRequest): Promise<LiveResponse> {
-    const now = this.deps.now();
-    const until = now + LIVE_TIMING.interestTtlMs;
-    this.universeUntil = now + LIVE_TIMING.universeTtlMs;
-    const utf = this.universeTfs.get(req.tf);
-    this.universeTfs.set(req.tf, { until: now + LIVE_TIMING.universeTtlMs, since: utf && utf.until > now ? utf.since : now });
-    for (const m of req.tokens) this.tokenInterest.set(m, until);
-    for (const a of req.assets) {
-      const prev = this.assetInterest.get(a.mint);
-      const tfs = prev && !prev.background ? prev.tfs : new Map<Timeframe, number>();
-      tfs.set(req.tf, until);
-      this.assetInterest.set(a.mint, { pools: a.pools, until, expanded: req.mode === 'expanded' || ((prev?.expanded ?? false) && (prev?.until ?? 0) > now), tfs });
-    }
-
-    // Headline: a requested token that is not live is fetched before answering.
-    const missingTokens = req.tokens.filter((m) => !this.isLiveToken(m, now));
-    const waits: Promise<unknown>[] = [];
-    if (missingTokens.length > 0) waits.push(this.refreshTokens(missingTokens));
-    if (req.mode === 'expanded') {
-      // Expanded asset: refresh its pools now (Meteora first), and wait for them.
-      for (const a of req.assets) waits.push(this.refreshAsset(a.mint, LIVE_TIMING.expandedPoolRefreshAfterMs, true));
-    } else {
-      // Visible page: start due refreshes now; wait briefly only on a cold start
-      // (no live pool value yet), otherwise answer at once and let them land.
-      const started = req.assets.map((a) => this.refreshAsset(a.mint, LIVE_TIMING.visiblePoolRefreshAfterMs, false));
-      const cold = req.assets.some((a) => a.pools.length > 0 && !a.pools.some((p) => this.isLivePool(p.address, now)));
-      if (cold) waits.push(withTimeout(Promise.allSettled(started), LIVE_TIMING.coldStartWaitMs));
-    }
-    if (waits.length > 0) await withTimeout(Promise.allSettled(waits), LIVE_TIMING.waitTimeoutMs);
     return this.snapshot(req);
   }
 
-  /** Background pass: refresh everything with live interest that is due. Returns ms until the next pass, or null when idle. */
-  async tick(): Promise<number | null> {
-    const now = this.deps.now();
-    for (const [m, until] of this.tokenInterest) if (until <= now) this.tokenInterest.delete(m);
-    for (const [m, a] of this.assetInterest) if (a.until <= now) this.assetInterest.delete(m);
-    for (const [tf, u] of this.universeTfs) if (u.until <= now) this.universeTfs.delete(tf);
-    this.syncUniverse(now);
-    if (this.tokenInterest.size === 0 && this.assetInterest.size === 0) {
-      // Nobody is looking: the LP Score rankings keep being refreshed in the background on their own cadence.
-      const ranking = this.rankInBackground();
-      if (this.deps.awaitBackground) await ranking;
-      return this.universe ? LIVE_TIMING.rankingCheckMs : null;
-    }
-
-    const dueTokens = [...this.tokenInterest.keys()].filter((m) => (this.tokens.get(m)?.at ?? 0) <= now - LIVE_TIMING.tokenRefreshAfterMs);
-    const jobs: Promise<unknown>[] = [];
-    if (dueTokens.length > 0) jobs.push(this.refreshTokens(dueTokens));
-    // Expanded assets first, then the visible page; the universe in the background (not awaited).
-    const assets = [...this.assetInterest.entries()].filter(([, a]) => !a.background).sort((a, b) => Number(b[1].expanded) - Number(a[1].expanded));
-    for (const [mint, a] of assets) {
-      jobs.push(this.refreshAsset(mint, a.expanded ? LIVE_TIMING.expandedPoolRefreshAfterMs : LIVE_TIMING.visiblePoolRefreshAfterMs, false));
-    }
-    const universePass = this.refreshUniverse();
-    // Background ranking after the universe pass (while Solume is in use it has just made those pools current).
-    const ranking = universePass.then(() => this.rankInBackground());
-    await Promise.allSettled(jobs);
-    if (this.deps.awaitBackground) await ranking;
-    return 5_000;
+  /**
+   * The central jobs, one pass (LiveMarket alarm loop): pool state when due (every 30 s), then the Meteora history pass
+   * of the current bucket (paced; left running in the background) and the LP Score rankings that are due.
+   * Returns ms until the next pass.
+   */
+  async tick(): Promise<number> {
+    await this.refreshPools();
+    const history = this.runHistoryPass();
+    this.rankInBackground();
+    if (this.deps.awaitBackground) await history;
+    return LIVE_TIMING.rankingCheckMs;
   }
 
   /**
-   * Research capture: make every universe asset's headline and Meteora pools current. Pools come from the batched
-   * Meteora listing (every pool of 40 assets per call, X and Y sides) rather than one listing per asset, so an idle
-   * capture costs ≈ 10 Meteora calls instead of ≈ 150; assets whose pools are already fresher than the universe
-   * cadence (someone is viewing) are not re-fetched at all. Registers no interest, so an idle object goes back to
-   * sleep right after the capture instead of running per-asset universe passes. Awaits the whole pass.
+   * Everything at once, now (tests and maintenance): pool state of every universe asset, the whole history pass of the
+   * current bucket without its start delay, then the rankings that are due (as the alarm loop would).
+   */
+  async refreshAll(): Promise<void> {
+    await this.refreshPools(true);
+    await this.runHistoryPass(true);
+    this.rankInBackground();
+  }
+
+  /**
+   * Central pool state: every universe asset on every live source whose last answer is older than the cadence (all of
+   * them with `force`), over the DEXes' own free HTTP APIs — Meteora by its batched listing, Raydium / Orca (when
+   * switched on) by their batched pool endpoints. Never RPC. One pass at a time.
+   */
+  refreshPools(force = false): Promise<void> {
+    if (!this.universe) return Promise.resolve();
+    if (this.poolPassRunning) return this.poolPassRunning;
+    const universe = this.universe;
+    const t0 = this.deps.now();
+    const refreshed: Record<string, number> = {};
+    let failed = 0;
+    const run = Promise.allSettled(
+      LIVE_SOURCES.map(async (s) => {
+        const due = universe.filter((a) => a.pools.some((p) => s.handles(p.dexId)) && (force || (this.sourceAt.get(a.mint)?.get(s.id) ?? 0) <= t0 - LIVE_TIMING.universeRefreshAfterMs));
+        if (due.length === 0) return;
+        refreshed[s.id] = due.length;
+        if (s.listMints) failed += await this.refreshMints(s, due, () => undefined);
+        else if (s.refreshPools) {
+          const refs = new Map(due.flatMap((a) => a.pools.filter((p) => s.handles(p.dexId)).map((ref) => [ref.address, { ref, mint: a.mint }] as const)));
+          await this.once(`${s.id}:pools`, () => this.refreshPoolsOf(s, refs));
+        }
+      }),
+    ).then(() => {
+      if (Object.keys(refreshed).length > 0) this.poolPass = { at: t0, ms: this.deps.now() - t0, refreshed, failed };
+    });
+    this.poolPassRunning = run.finally(() => {
+      this.poolPassRunning = null;
+    });
+    return this.poolPassRunning;
+  }
+
+  /** Assets whose tracked pools traded in the last hour / 24 hours (the token scheduler's priority hint). */
+  poolActivity(now = this.deps.now()): Map<string, '1h' | '24h'> {
+    const out = new Map<string, '1h' | '24h'>();
+    for (const p of this.pools.values()) {
+      if (p.missing || now - p.at > POOL_STALE_MAX_MS) continue;
+      const mint = QUOTES.has(p.baseMint) ? p.quoteMint : p.baseMint;
+      if ((p.volume['1h'] ?? 0) > 0) out.set(mint, '1h');
+      else if ((p.volume['24h'] ?? 0) > 0 && !out.has(mint)) out.set(mint, '24h');
+    }
+    return out;
+  }
+
+  /**
+   * Research capture (every 5 minutes): the central jobs keep the universe current, so nothing is fetched here — the
+   * capture reads the same cache as any request. Reports how current it is.
    */
   async refreshForResearch(): Promise<{ assets: number; tokens: number; refreshedAssets: number; calls: number; ms: number }> {
-    if (!this.universe) return { assets: 0, tokens: 0, refreshedAssets: 0, calls: 0, ms: 0 };
     const now = this.deps.now();
-    const mints = this.universe.map((a) => a.mint);
-    const staleTokens = mints.filter((m) => !this.isLiveToken(m, now));
-    let calls = 0;
-    const refreshed = new Set<string>();
-    const jobs: Promise<unknown>[] = [this.refreshTokens(staleTokens).then(() => void (calls += Math.ceil(staleTokens.length / this.deps.jupiter.batchSize)))];
-    for (const s of LIVE_SOURCES) {
-      if (!s.listMints) continue;
-      // Assets with a known pool of this source whose last answer from it is older than the universe cadence.
-      const due = this.universe.filter((a) => a.pools.some((p) => s.handles(p.dexId)) && (this.sourceAt.get(a.mint)?.get(s.id) ?? 0) <= now - LIVE_TIMING.universeRefreshAfterMs);
-      due.forEach((a) => refreshed.add(a.mint));
-      jobs.push(this.refreshMints(s, due, () => void calls++));
-    }
-    await Promise.allSettled(jobs);
-    return { assets: mints.length, tokens: staleTokens.length, refreshedAssets: refreshed.size, calls, ms: this.deps.now() - now };
+    const assets = this.universe?.length ?? 0;
+    const tokens = (this.universe ?? []).filter((a) => (this.tokens.get(a.mint)?.freshUntil ?? 0) >= now).length;
+    const fresh = (this.universe ?? []).filter((a) => a.pools.some((p) => (this.pools.get(p.address)?.at ?? 0) >= now - LIVE_MAX_AGE_MS)).length;
+    return { assets, tokens, refreshedAssets: fresh, calls: 0, ms: 0 };
   }
 
   /**
-   * Batched Meteora refresh of many assets: store their eligible pools, re-fetch known pools the listing omitted (bounded).
-   * With `tfs` (background ranking), the 5m / 6h history windows too, asked once per 5-minute bucket.
+   * Batched Meteora refresh of many assets: store their eligible pools (with the cached history windows of the current
+   * bucket, else the previous one), re-fetch known pools the listing omitted (bounded). No history call here: that is
+   * the history pass. Returns the number of failed list calls.
    */
-  private async refreshMints(s: Source, assets: LiveAssetRequest[], onCall: () => void, tfs: ReadonlySet<Timeframe> = new Set()): Promise<void> {
+  private async refreshMints(s: Source, assets: LiveAssetRequest[], onCall: () => void): Promise<number> {
+    let failed = 0;
     for (const part of chunk(assets, MINTS_PER_LIST_CALL)) {
       const at = this.deps.now();
       let listed: NormalizedPool[];
       try {
         listed = await s.listMints!(this.deps.http, part.map((a) => a.mint), at, onCall);
       } catch (err) {
+        failed++;
         this.deps.log.warn('live.batch_list_failed', { source: s.id, mints: part.length, error: errorMessage(err) });
-        continue; // the previous snapshots stay and expire by themselves; nothing is blanked
+        continue; // the previous snapshots stay (served as stale with their fetch time); nothing is blanked
       }
       for (const { mint, pools } of part) {
         const refs = pools.filter((r) => s.handles(r.dexId));
         const known = new Set(refs.map((r) => r.address));
         const mine = listed.filter((p) => eligibleQuote({ baseMint: p.base.mint, quoteMint: p.quote.mint, dexId: p.dexId }, mint) !== null);
-        const missingByPool = new Map<string, Timeframe[]>();
-        if (tfs.size > 0) await mapWithConcurrency(mine, 4, async (p) => void missingByPool.set(p.address, await this.withHistory(s, p, tfs, at, true)));
         for (const p of mine) {
-          this.store(p, at, missingByPool.get(p.address) ?? []);
+          this.storeListed(p, at);
           if (!known.has(p.address)) this.discovered.set(p.address, p);
         }
         const listedSet = new Set(mine.map((p) => p.address));
@@ -496,7 +486,7 @@ export class LiveMarketCore {
             onCall();
             const p = await s.fetchPool!(this.deps.http, r.address, at);
             if (p === null) this.storeMissing(r, s.id, at);
-            else this.store(p, at, tfs.size > 0 ? await this.withHistory(s, p, tfs, at, true) : []);
+            else this.storeListed(p, at);
           } catch (err) {
             this.deps.log.warn('live.pool_refetch_failed', { source: s.id, pool: r.address, error: errorMessage(err) });
           }
@@ -504,6 +494,106 @@ export class LiveMarketCore {
         this.markSource(mint, s.id, at);
       }
     }
+    return failed;
+  }
+
+  /** A Meteora listing as reported, stored with the newest cached history windows applied to a copy. */
+  private storeListed(p: NormalizedPool, at: number) {
+    this.listed.set(p.address, { pool: p, at });
+    const h = this.historyCache.get(p.address);
+    const boundary = historyRange(this.deps.now()).boundary;
+    // The current bucket's windows, else the previous bucket's (its bounds say so) while the pass runs — never older.
+    const usable = h !== undefined && h.boundary >= boundary - BUCKET_S;
+    const pool = usable ? structuredClone(p) : p;
+    if (usable) applyMeteoraWindows(pool, h.w);
+    const missing = HISTORY_TFS.filter((tf) => pool.market !== null && pool.market.volume[tf] === null);
+    this.store(pool, at, missing, usable ? h.boundary : null);
+  }
+
+  /**
+   * The Meteora history pass of the current 5-minute bucket: one call per universe pool that traded in the last 24 h
+   * (pools idle over the last hour / day get 0 from the listing, no call), those that traded in the last hour first,
+   * paced by historyGate from historyDelayMs after the bucket opens (at once when nothing is cached yet, or `now`).
+   * A response serves 5M / 15M / 30M / 6H together and is cached for the bucket; a pool whose newest bucket is not
+   * served yet is asked again after historyRetryMs (up to historyAttempts). Runs once per bucket, one pass at a time.
+   */
+  runHistoryPass(now = false): Promise<void> {
+    if (!this.universe) return Promise.resolve();
+    if (this.historyRunning) return this.historyRunning;
+    const t = this.deps.now();
+    const boundary = historyRange(t).boundary;
+    if (!now && this.historyCache.size > 0 && t < boundary * 1000 + (this.deps.historyDelayMs ?? LIVE_TIMING.historyDelayMs)) return Promise.resolve();
+    if (this.historyPass?.boundary !== boundary) {
+      const jobs: (HistoryJob & { active: boolean })[] = [];
+      for (const a of this.universe) {
+        for (const r of a.pools) {
+          const s = liveSourceFor(r.dexId);
+          const l = this.listed.get(r.address);
+          if (!s?.history || !l?.pool.market) continue;
+          const v = l.pool.market.volume;
+          if (!((v['24h'] ?? 0) > 0)) continue;
+          jobs.push({ source: s, address: r.address, attempts: 0, nextAt: 0, active: (v['1h'] ?? 0) > 0 });
+        }
+      }
+      jobs.sort((x, y) => Number(y.active) - Number(x.active));
+      this.historyPass = { boundary, jobs, startedAt: t, total: jobs.length };
+      // No pool traded in the last 24 h: the bucket's windows are all 0 from the listings — complete at once.
+      if (jobs.length === 0) this.completeHistoryPass(boundary, t);
+    }
+    const pass = this.historyPass!;
+    if (pass.jobs.length === 0) return Promise.resolve();
+    const run = (async () => {
+      while (pass.jobs.length > 0 && historyRange(this.deps.now()).boundary === boundary) {
+        const at = this.deps.now();
+        const job = pass.jobs.find((j) => j.nextAt <= at);
+        if (!job) break; // only retries left, not due yet: the next pass resumes them
+        await this.deps.historyGate?.acquire();
+        const fetchedAt = this.deps.now();
+        let w: MeteoraWindows | null = null;
+        try {
+          this.historyStats.requests++;
+          w = await job.source.history!(this.deps.http, job.address, fetchedAt);
+        } catch (err) {
+          this.historyStats.failures++;
+          this.deps.log.warn('live.history_failed', { source: job.source.id, pool: job.address, error: errorMessage(err) });
+        }
+        job.attempts++;
+        if (w && w.m5 && historyRange(fetchedAt).boundary === boundary) {
+          this.historyCache.set(job.address, { boundary, w, at: fetchedAt });
+          pass.jobs.splice(pass.jobs.indexOf(job), 1);
+          const l = this.listed.get(job.address);
+          if (l) this.storeListed(l.pool, l.at);
+        } else {
+          if (w && !w.m5) this.historyStats.lagging++;
+          if (job.attempts >= LIVE_TIMING.historyAttempts) pass.jobs.splice(pass.jobs.indexOf(job), 1);
+          else job.nextAt = this.deps.now() + LIVE_TIMING.historyRetryMs;
+        }
+      }
+      if (pass.jobs.length === 0 && this.historyStats.lastBoundary !== boundary) this.completeHistoryPass(boundary, pass.startedAt);
+    })().catch((err: unknown) => this.deps.log.warn('live.history_pass_failed', { error: errorMessage(err) }));
+    this.historyRunning = run.finally(() => {
+      this.historyRunning = null;
+    });
+    return this.historyRunning;
+  }
+
+  /** A bucket's history is in (or none was needed): rank the bucket timeframes now, from that one consistent bucket. */
+  private completeHistoryPass(boundary: number, startedAt: number) {
+    const done = this.deps.now();
+    this.historyStats.lastBoundary = boundary;
+    this.historyStats.lastCompleteAt = done;
+    this.historyStats.lastPassMs = done - startedAt;
+    this.historyStats.lastPassPools = this.historyPass?.total ?? 0;
+    for (const [address, h] of this.historyCache) if (h.boundary < boundary - BUCKET_S) this.historyCache.delete(address);
+    for (const tf of HISTORY_TFS) {
+      this.rankingPassAt.set(tf, done);
+      this.rankNow(tf, done);
+    }
+  }
+
+  /** Is the current bucket's Meteora history in (so the bucket timeframes can be ranked from one consistent bucket)? */
+  private historyDone(now: number): boolean {
+    return this.historyStats.lastBoundary === historyRange(now).boundary;
   }
 
   /** The LP score universe (all displayable eligible pools of live sources, per asset), reloaded from D1 by the caller. */
@@ -516,61 +606,21 @@ export class LiveMarketCore {
     return this.universe !== null;
   }
 
-  /** Is the universe wanted (someone used Solume within universeTtlMs)? */
-  universeActive(now = this.deps.now()): boolean {
-    return this.universeUntil > now;
-  }
-
-  /** Background interest for universe assets nobody is looking at. */
-  private syncUniverse(now: number) {
-    if (!this.universe || !this.universeActive(now)) return;
-    const tfs = new Map([...this.universeTfs].map(([tf, u]) => [tf, u.until] as const));
-    for (const a of this.universe) {
-      const cur = this.assetInterest.get(a.mint);
-      if (cur && !cur.background) continue;
-      this.assetInterest.set(a.mint, { pools: a.pools, until: this.universeUntil, expanded: false, tfs, background: true });
-    }
-  }
-
-  /** One background pass over the universe assets that are due, a few at a time. */
-  private async refreshUniverse(): Promise<void> {
-    if (this.universeRunning) return;
-    const due = [...this.assetInterest.entries()].filter(([, a]) => a.background).map(([m]) => m);
-    if (due.length === 0) return;
-    this.universeRunning = true;
-    const t0 = this.deps.now();
-    try {
-      await mapWithConcurrency(due, LIVE_TIMING.universeConcurrency, (m) => this.refreshAsset(m, LIVE_TIMING.universeRefreshAfterMs, false));
-    } finally {
-      this.universeRunning = false;
-      this.universePass = { assets: due.length, ms: this.deps.now() - t0, at: t0 };
-    }
-  }
-
   /** Universe assets (mint + pools) as loaded, for the research capture. */
   universeAssets(): LiveAssetRequest[] {
     return this.universe ?? [];
   }
 
-  /** Assets currently looked at, split by kind (on-chain observation priority; the background universe is not interest). */
+  /**
+   * Assets currently looked at (on-chain observation priority). Requests register no interest any more — what readers
+   * look at never changes what is fetched — so this is always empty and the collector selects by market ranking.
+   */
   interest(): { expanded: string[]; visible: string[] } {
-    const now = this.deps.now();
-    const live = [...this.assetInterest.entries()].filter(([, a]) => a.until > now && !a.background);
-    return { expanded: live.filter(([, a]) => a.expanded).map(([m]) => m), visible: live.filter(([, a]) => !a.expanded).map(([m]) => m) };
+    return { expanded: [], visible: [] };
   }
 
   hasInterest(): boolean {
-    return this.tokenInterest.size > 0 || this.assetInterest.size > 0;
-  }
-
-  private isLivePool(address: string, now: number): boolean {
-    const p = this.pools.get(address);
-    return p !== undefined && now - p.at <= LIVE_MAX_AGE_MS;
-  }
-
-  private isLiveToken(mint: string, now: number): boolean {
-    const t = this.tokens.get(mint);
-    return t !== undefined && now - t.at <= LIVE_MAX_AGE_MS;
+    return false;
   }
 
   /** One in-flight refresh per key; later callers share it. */
@@ -582,166 +632,6 @@ export class LiveMarketCore {
       .finally(() => this.inflight.delete(key));
     this.inflight.set(key, p);
     return p;
-  }
-
-  /** Per mint: when a contradictory Jupiter volume was last logged (at most once per 10 minutes per mint). */
-  private readonly inconsistentLogged = new Map<string, number>();
-  private noteInconsistent(r: TokenMarketStats, at: number) {
-    if (at - (this.inconsistentLogged.get(r.mint) ?? 0) < 10 * 60_000) return;
-    this.inconsistentLogged.set(r.mint, at);
-    this.deps.log.warn('live.token_volume_inconsistent', { mint: r.mint, withheld: r.volumeInconsistent });
-  }
-
-  /** Fetch headline stats (batched by 100); waits for batches already in flight for these mints. */
-  refreshTokens(mints: string[]): Promise<void> {
-    const waits = new Set<Promise<void>>();
-    const toFetch: string[] = [];
-    for (const m of new Set(mints)) {
-      const running = this.tokenInflight.get(m);
-      if (running) waits.add(running);
-      else toFetch.push(m);
-    }
-    for (const batch of chunk(toFetch, this.deps.jupiter.batchSize)) {
-      const run = (async () => {
-        const at = this.deps.now();
-        const rows = await this.deps.jupiter.getTokenStats(batch);
-        // Attributed by the exact mint Jupiter returns (never by position or symbol); a mint it did not return has no stats.
-        const byMint = new Map(rows.map((r) => [r.mint, r]));
-        for (const m of batch) this.tokens.set(m, { at, stats: byMint.get(m) ?? null });
-        for (const r of rows) if (r.volumeInconsistent) this.noteInconsistent(r, at);
-      })()
-        .catch((err: unknown) => this.deps.log.warn('live.tokens_failed', { mints: batch.length, error: errorMessage(err) }))
-        .finally(() => batch.forEach((m) => this.tokenInflight.delete(m)));
-      for (const m of batch) this.tokenInflight.set(m, run);
-      waits.add(run);
-    }
-    return Promise.allSettled([...waits]).then(() => undefined);
-  }
-
-  /**
-   * Refresh one asset's pools on every live source that is due (older than
-   * `refreshAfterMs`). Meteora sources are started first.
-   */
-  refreshAsset(mint: string, refreshAfterMs: number, interactive: boolean): Promise<void> {
-    const interest = this.assetInterest.get(mint);
-    if (!interest) return Promise.resolve();
-    const now = this.deps.now();
-    const at = this.sourceAt.get(mint);
-    const bySource = new Map<Source, LivePoolRef[]>();
-    for (const s of LIVE_SOURCES) bySource.set(s, []);
-    for (const p of interest.pools) {
-      const s = liveSourceFor(p.dexId);
-      if (s) bySource.get(s)!.push(p);
-    }
-    const jobs: Promise<void>[] = [];
-    for (const s of [...LIVE_SOURCES].sort((a, b) => a.priority - b.priority)) {
-      const refs = bySource.get(s)!;
-      // Meteora is listed per asset (which also discovers new pools), so an
-      // expanded asset is always asked; batch sources only for known pools.
-      if (refs.length === 0 && !(s.kind === 'asset' && interest.expanded)) continue;
-      if ((at?.get(s.id) ?? 0) > now - refreshAfterMs && !this.missingWindow(s, refs, interest, now)) continue;
-      // Interactive (expanded): only this asset's pools, so the answer is fast.
-      jobs.push(s.kind === 'asset' ? this.refreshMeteora(s, mint, refs, interest, interactive) : this.refreshBatch(s, interactive ? mint : null));
-    }
-    return Promise.allSettled(jobs).then(() => undefined);
-  }
-
-  /**
-   * A timeframe now on screen (5m / 15m / 30m / 6h come from the history buckets) that the
-   * current snapshots of this source lack because it was not wanted when they
-   * were fetched: refresh at once instead of waiting. A window the history
-   * could not provide (missingWindows) waits for the normal cadence.
-   */
-  private missingWindow(s: Source, refs: LivePoolRef[], interest: AssetInterest, now: number): boolean {
-    if (s.kind !== 'asset') return false;
-    const tfs = [...interest.tfs.entries()].filter(([tf, until]) => until > now && HISTORY_WINDOW[tf] !== undefined).map(([tf]) => tf);
-    if (tfs.length === 0) return false;
-    return refs.some((r) => {
-      const p = this.pools.get(r.address);
-      return p !== undefined && !p.missing && tfs.some((tf) => p.volume[tf] === null && !p.missingWindows.includes(tf));
-    });
-  }
-
-  /** Which history windows a pool needs for the timeframes on screen (a pool idle over the longer window needs none: its shorter windows are 0). */
-  private static historyNeeded(p: NormalizedPool, tfs: ReadonlySet<Timeframe>): boolean {
-    const v = p.market?.volume;
-    return [...tfs].some((tf) => {
-      const h = HISTORY_WINDOW[tf];
-      return h !== undefined && (v?.[h.within] ?? 0) > 0;
-    });
-  }
-
-  /**
-   * Fetch and apply the history windows of one listed pool; returns the timeframes still missing afterwards. `cached`
-   * (background ranking): a closed 5-minute bucket never changes, so a pool's windows are asked once per bucket.
-   */
-  private async withHistory(s: Source, p: NormalizedPool, tfs: ReadonlySet<Timeframe>, at: number, cached = false): Promise<Timeframe[]> {
-    if (!LiveMarketCore.historyNeeded(p, tfs)) return [];
-    const boundary = historyRange(at).boundary;
-    const wanted = [...tfs].filter((tf) => HISTORY_WINDOW[tf] !== undefined);
-    const has = (w: MeteoraWindows) => wanted.every((tf) => w[HISTORY_WINDOW[tf]!.key] !== null);
-    const hit = cached ? this.historyCache.get(p.address) : undefined;
-    let w: MeteoraWindows = { m5: null, m15: null, m30: null, h6: null };
-    if (hit && hit.boundary === boundary && has(hit.w)) w = hit.w;
-    else {
-      try {
-        await this.deps.historyGate?.acquire();
-        w = await s.history!(this.deps.http, p.address, at);
-      } catch (err) {
-        this.deps.log.warn('live.history_failed', { source: s.id, pool: p.address, error: errorMessage(err) });
-      }
-      // A lagging history (no window yet) is asked again next pass.
-      if (cached && has(w)) this.historyCache.set(p.address, { boundary, w });
-    }
-    applyMeteoraWindows(p, w);
-    return wanted.filter((tf) => p.market?.volume[tf] === null);
-  }
-
-  private refreshMeteora(s: Source, mint: string, refs: LivePoolRef[], interest: AssetInterest, interactive: boolean): Promise<void> {
-    return this.once(`${s.id}:${mint}`, async () => {
-      const at = this.deps.now();
-      const listed = await s.listAsset!(this.deps.http, mint, at, interactive);
-      const known = new Set(refs.map((r) => r.address));
-      const tfs = new Set([...interest.tfs.entries()].filter(([, until]) => until > at).map(([tf]) => tf));
-      // 5m / 15m / 30m / 6h: one history call per active pool while such a timeframe is on screen (one response serves
-      // all four; every Meteora pool: the buckets carry the fees actually collected, so dynamic-fee DLMM pools are
-      // scored from real figures too).
-      const missingByPool = new Map<string, Timeframe[]>();
-      await mapWithConcurrency(listed, 4, async (p) => {
-        missingByPool.set(p.address, await this.withHistory(s, p, tfs, at));
-      });
-      for (const p of listed) {
-        this.store(p, at, missingByPool.get(p.address) ?? []);
-        if (!known.has(p.address)) this.discovered.set(p.address, p);
-      }
-      // Known pools the listing omitted: ask for each one directly (bounded). A pool that is really gone
-      // becomes "missing"; one the search index merely skipped keeps its values; on an error the previous
-      // snapshot stays and expires by itself at 60 s — a refresh never blanks a still-valid value.
-      const listedSet = new Set(listed.map((p) => p.address));
-      const omitted = refs.filter((r) => !listedSet.has(r.address)).slice(0, LIVE_TIMING.omittedPoolFetches);
-      await mapWithConcurrency(omitted, 3, async (r) => {
-        try {
-          const p = await s.fetchPool!(this.deps.http, r.address, at);
-          if (p === null) this.storeMissing(r, s.id, at);
-          else this.store(p, at, await this.withHistory(s, p, tfs, at));
-        } catch (err) {
-          this.deps.log.warn('live.pool_refetch_failed', { source: s.id, pool: r.address, error: errorMessage(err) });
-        }
-      });
-      this.markSource(mint, s.id, at);
-    });
-  }
-
-  /** Raydium / Orca: one batched refresh of every interested pool of the source (or of one asset). */
-  private refreshBatch(s: Source, onlyMint: string | null): Promise<void> {
-    return this.once(onlyMint ? `${s.id}:${onlyMint}` : s.id, async () => {
-      const refs = new Map<string, { ref: LivePoolRef; mint: string }>();
-      for (const [mint, a] of this.assetInterest) {
-        if (onlyMint && mint !== onlyMint) continue;
-        for (const p of a.pools) if (s.handles(p.dexId)) refs.set(p.address, { ref: p, mint });
-      }
-      await this.refreshPoolsOf(s, refs);
-    });
   }
 
   /** Raydium / Orca: one batched refresh of these pools (their own HTTP API); a pool the DEX no longer returns is gone. */
@@ -760,7 +650,7 @@ export class LiveMarketCore {
     for (const mint of new Set([...refs.values()].map((r) => r.mint))) this.markSource(mint, s.id, at);
   }
 
-  private store(p: NormalizedPool, at: number, missingWindows: Timeframe[]) {
+  private store(p: NormalizedPool, at: number, missingWindows: Timeframe[], historyAt: number | null = null) {
     this.lpCache.clear();
     const m = p.market;
     this.pools.set(p.address, {
@@ -770,6 +660,7 @@ export class LiveMarketCore {
       at,
       missing: false,
       missingWindows,
+      historyAt,
       baseMint: p.base.mint,
       quoteMint: p.quote.mint,
       volume: m ? { ...m.volume } : { '5m': null, '15m': null, '30m': null, '1h': null, '6h': null, '24h': null },
@@ -809,19 +700,27 @@ export class LiveMarketCore {
     this.sourceAt.set(mint, m);
   }
 
-  /** Only values refreshed within 60 s leave the service. */
+  /**
+   * What the cache holds for a request: each token's latest snapshot from the active provider (with its fetch time and
+   * freshness), each pool's latest snapshot up to 15 minutes old (marked stale after 60 s). LP scores and the pool
+   * metric maps come from fresh (≤ 60 s) pool state and the published rankings only.
+   */
   snapshot(req: LiveRequest): LiveResponse {
     const now = this.deps.now();
     const tokens: Record<string, LiveToken> = {};
     for (const m of req.tokens) {
       const t = this.tokens.get(m);
-      if (t && now - t.at <= LIVE_MAX_AGE_MS) tokens[m] = t;
+      if (t) tokens[m] = t;
     }
     const pools: Record<string, LivePool> = {};
+    const served = (s: LivePool): LivePool => {
+      const v = this.withWindows(s, now);
+      return now - s.at > LIVE_MAX_AGE_MS ? { ...v, stale: true } : v;
+    };
     for (const a of req.assets) {
       for (const p of a.pools) {
         const s = this.pools.get(p.address);
-        if (s && now - s.at <= LIVE_MAX_AGE_MS) pools[p.address] = this.withWindows(s, now);
+        if (s && now - s.at <= POOL_STALE_MAX_MS) pools[p.address] = served(s);
       }
     }
     const wanted = new Set(req.assets.map((a) => a.mint));
@@ -830,7 +729,7 @@ export class LiveMarketCore {
     // Newly discovered pools are live too.
     for (const p of discovered) {
       const s = this.pools.get(p.address);
-      if (s && now - s.at <= LIVE_MAX_AGE_MS) pools[p.address] = s;
+      if (s && now - s.at <= POOL_STALE_MAX_MS) pools[p.address] = served(s);
     }
     // LP scores for the selected timeframe, ranked against the whole live universe (not this request's subset).
     const universe = this.lpUniverse(req.tf, now);
@@ -954,76 +853,40 @@ export class LiveMarketCore {
   private readonly attempts = new Map<string, { at: number; complete: boolean }>();
   /** Per timeframe: when its last background ranking pass started (cadence: LIVE_TIMING.rankingEveryMs). */
   private readonly rankingPassAt = new Map<Timeframe, number>();
-  private rankingRunning = false;
   /** Last background ranking pass (diagnostics): timeframes ranked, universe assets refreshed per source, duration. */
-  private rankingPass: { at: number; ms: number; tfs: Timeframe[]; refreshed: Record<string, number> | 'timeout' } | null = null;
-  /** Meteora 5m / 6h history windows per pool for the current 5-minute bucket (background ranking asks once per bucket). */
-  private readonly historyCache = new Map<string, { boundary: number; w: MeteoraWindows }>();
+  private rankingPass: { at: number; ms: number; tfs: Timeframe[]; refreshed: Record<string, number> } | null = null;
 
   /**
-   * Background LP Score ranking (alarm loop): for each timeframe whose cadence is due, make the universe current over
-   * the DEXes' own HTTP APIs, then rank it. Runs with or without any user session; consumes the collector's verified
-   * windows read-only — it never asks for RPC, an audit or a backfill. A request never starts it.
+   * Background LP Score ranking (alarm loop): each timeframe whose cadence is due is ranked from the cache the central
+   * jobs keep current. Runs with or without any user session; never fetches, never asks for RPC, an audit or a
+   * backfill; a request never starts it. (The bucket timeframes are also ranked as soon as a history pass completes.)
    */
-  private async rankInBackground(): Promise<void> {
-    if (!this.universe || this.rankingRunning) return;
+  private rankInBackground(): void {
+    if (!this.universe) return;
     const t0 = this.deps.now();
     const due = TIMEFRAMES.filter((tf) => t0 - (this.rankingPassAt.get(tf) ?? Number.NEGATIVE_INFINITY) >= LIVE_TIMING.rankingEveryMs[tf]);
     if (due.length === 0) return;
-    this.rankingRunning = true;
-    for (const tf of due) this.rankingPassAt.set(tf, t0);
     try {
-      const refreshed = await withTimeout(this.refreshForRanking(due), LIVE_TIMING.rankingRefreshTimeoutMs);
-      const now = this.deps.now();
-      for (const tf of due) this.rankNow(tf, now);
-      this.rankingPass = { at: t0, ms: now - t0, tfs: due, refreshed: refreshed ?? 'timeout' };
+      for (const tf of due) {
+        this.rankingPassAt.set(tf, t0);
+        this.rankNow(tf, t0);
+      }
+      this.rankingPass = { at: t0, ms: this.deps.now() - t0, tfs: due, refreshed: this.poolPass?.refreshed ?? {} };
     } catch (err) {
       this.deps.log.warn('lp.background_ranking_failed', { error: errorMessage(err) });
-    } finally {
-      this.rankingRunning = false;
     }
   }
 
   /**
-   * Make every universe pool current for a background ranking, over the DEXes' own free HTTP APIs (the same sources a
-   * page refresh uses — never RPC): Meteora by the batched listing (plus its 5m / 15m / 30m / 6h history: one call per
-   * pool per 5-minute bucket serves all four),
-   * Raydium and Orca by their batched pool endpoints. Assets a source answered within the universe cadence (someone is
-   * viewing, or the research capture just ran) are not asked again. Returns assets refreshed per source.
+   * Is a pool's figure for a bucket timeframe (5M / 15M / 30M / 6H) from the current bucket? Yes when its history
+   * windows are the current bucket's, or when its listing makes the window 0 without history (idle over the last hour /
+   * 24 hours). A pool still carrying the previous bucket's windows while the history pass runs is shown, never ranked.
    */
-  private async refreshForRanking(tfs: readonly Timeframe[]): Promise<Record<string, number>> {
-    const universe = this.universe ?? [];
-    const now = this.deps.now();
-    const history = new Set(tfs.filter((tf) => HISTORY_WINDOW[tf] !== undefined));
-    const boundary = historyRange(now).boundary;
-    for (const [address, h] of this.historyCache) if (h.boundary < boundary) this.historyCache.delete(address);
-    const refreshed: Record<string, number> = {};
-    await Promise.allSettled(
-      LIVE_SOURCES.map(async (s) => {
-        const due = universe.filter((a) => {
-          const refs = a.pools.filter((p) => s.handles(p.dexId));
-          if (refs.length === 0) return false;
-          return (this.sourceAt.get(a.mint)?.get(s.id) ?? 0) <= now - LIVE_TIMING.universeRefreshAfterMs || (s.kind === 'asset' && this.lacksWindow(refs, history));
-        });
-        if (due.length === 0) return;
-        refreshed[s.id] = due.length;
-        if (s.listMints) await this.refreshMints(s, due, () => undefined, history);
-        else if (s.refreshPools) {
-          const refs = new Map(due.flatMap((a) => a.pools.filter((p) => s.handles(p.dexId)).map((ref) => [ref.address, { ref, mint: a.mint }] as const)));
-          await this.once(`${s.id}:ranking`, () => this.refreshPoolsOf(s, refs));
-        }
-      }),
-    );
-    return refreshed;
-  }
-
-  /** A live Meteora pool of these whose snapshot lacks a wanted history window (not one the history could not provide). */
-  private lacksWindow(refs: readonly LivePoolRef[], tfs: ReadonlySet<Timeframe>): boolean {
-    if (tfs.size === 0) return false;
-    return refs.some((r) => {
-      const p = this.pools.get(r.address);
-      return p !== undefined && !p.missing && [...tfs].some((tf) => p.volume[tf] === null && !p.missingWindows.includes(tf));
-    });
+  private bucketCurrent(p: LivePool, tf: Timeframe, now: number): boolean {
+    const h = HISTORY_WINDOW[tf];
+    if (h === undefined || dexFamily(p.dexId) !== 'meteora' || p.missing) return true;
+    if (p.volume[h.within] === 0) return true;
+    return p.historyAt === historyRange(now).boundary;
   }
 
   /**
@@ -1043,6 +906,9 @@ export class LiveMarketCore {
     };
     for (const family of this.venues) {
       const key = `${tf}:${family}`;
+      // Meteora's bucket timeframes (5M / 15M / 30M / 6H) are ranked once the bucket's history pass is in — by the pass
+      // itself — never from a half-fetched bucket (that would only record an incomplete attempt at every bucket start).
+      if (family === 'meteora' && HISTORY_TFS.includes(tf) && !this.historyDone(now)) continue;
       this.attempts.set(key, { at: now, complete: complete[family]! });
       if (!complete[family]) continue;
       const list = inputsByFamily.get(family) ?? [];
@@ -1099,6 +965,8 @@ export class LiveMarketCore {
         const mint = QUOTES.has(p.baseMint) ? p.quoteMint : p.baseMint;
         liquidity[mint] = (liquidity[mint] ?? 0) + p.liquidityUsd;
       }
+      // A bucket timeframe ranks only figures of the current bucket (never a mix of two buckets).
+      if (!this.bucketCurrent(p, tf, now)) continue;
       const input = lpInputFor(this.withWindows(p, now), tf);
       if (input) inputsByFamily.set(family, [...(inputsByFamily.get(family) ?? []), input]);
     }
@@ -1259,10 +1127,13 @@ export class LiveMarketCore {
     return h.down / h.tracked > max ? 'unavailable' : h.pending / h.tracked > max ? 'warming' : undefined;
   }
 
-  /** Share of one family's universe pools answered (live, or confirmed gone) within 60 s, with the timeframe's window. */
+  /**
+   * Share of one family's universe pools answered (live, or confirmed gone) within 60 s — for a bucket timeframe, with
+   * the current bucket's window (or asked for it this bucket without success: answered, unscoreable).
+   */
   private universeCoverage(tf: Timeframe, now: number, family: string = LP_UNIVERSE_FAMILY): number {
     if (!this.universe) return 0;
-    const since = this.universeTfs.get(tf)?.since ?? now;
+    const boundary = historyRange(now).boundary;
     let total = 0;
     let ok = 0;
     for (const a of this.universe) {
@@ -1271,36 +1142,41 @@ export class LiveMarketCore {
         total++;
         const p = this.pools.get(r.address);
         if (!p || now - p.at > LIVE_MAX_AGE_MS) continue;
-        // Meteora 5m / 6h come from the history fetched only while such a timeframe is wanted: a pool counts
-        // once its snapshot carries that window (or was asked for it since the timeframe came on screen).
-        if (HISTORY_WINDOW[tf] !== undefined && dexFamily(p.dexId) === 'meteora' && !p.missing && p.volume[tf] === null && !p.missingWindows.includes(tf) && p.at < since) continue;
+        if (!this.bucketCurrent(p, tf, now) && !(this.historyPass?.boundary === boundary && !this.historyPass.jobs.some((j) => j.address === r.address) && this.historyCache.get(r.address)?.boundary !== boundary && p.volume[tf] === null)) continue;
         ok++;
       }
     }
     return total === 0 ? 1 : ok / total;
   }
 
-  /** Counters for /api/status. */
+  /** Counters for diagnostics: cache sizes, the central pool and history passes, freshness. */
   stats() {
+    const now = this.deps.now();
+    const pools = [...this.pools.values()].filter((p) => !p.missing);
     return {
       tokens: this.tokens.size,
       pools: this.pools.size,
-      interestedTokens: this.tokenInterest.size,
-      interestedAssets: [...this.assetInterest.values()].filter((a) => !a.background).length,
+      stalePools: pools.filter((p) => now - p.at > LIVE_MAX_AGE_MS && now - p.at <= POOL_STALE_MAX_MS).length,
+      expiredPools: pools.filter((p) => now - p.at > POOL_STALE_MAX_MS).length,
       universe: {
         assets: this.universe?.length ?? null,
         pools: this.universe?.reduce((n, a) => n + a.pools.length, 0) ?? null,
-        active: this.universeActive(),
-        background: [...this.assetInterest.values()].filter((a) => a.background).length,
-        lastPass: this.universePass,
-        coveragePct: Object.fromEntries([...this.universeTfs.keys()].map((tf) => [tf, Math.round(this.universeCoverage(tf, this.deps.now()) * 1000) / 10])),
+        lastPass: this.poolPass,
+        coveragePct: Object.fromEntries(TIMEFRAMES.map((tf) => [tf, Math.round(this.universeCoverage(tf, now) * 1000) / 10])),
+      },
+      history: {
+        ...this.historyStats,
+        cached: this.historyCache.size,
+        currentBucket: [...this.historyCache.values()].filter((h) => h.boundary === historyRange(now).boundary).length,
+        pending: this.historyPass?.jobs.length ?? 0,
+        bucketPools: this.historyPass?.total ?? 0,
       },
       // Published LP Score rankings: age and population per timeframe and DEX (and whether the last attempt was complete).
       rankings: Object.fromEntries([...this.published].map(([k, r]) => [k, { ageSec: Math.round((this.deps.now() - r.at) / 1000), universe: r.universe, scored: r.pools.length, lastAttempt: this.attempts.get(k)?.complete ?? null }])),
       // Raydium / Orca on-chain windows per timeframe: tracked live pools, pending (incl. down) and down (stream).
       windows: Object.fromEntries((['5m', '15m', '30m', '1h', '6h'] as const).flatMap((tf) => this.venues.filter((f) => f !== LP_UNIVERSE_FAMILY).map((f) => [`${tf}:${f}`, this.windowHealth(tf, this.deps.now(), f)]))),
       rankingPass: this.rankingPass,
-      inflight: this.inflight.size + this.tokenInflight.size,
+      inflight: this.inflight.size,
     };
   }
 }
@@ -1344,11 +1220,9 @@ interface MetricEntry {
   dexId: string;
 }
 
-function withTimeout<T>(p: Promise<T>, ms: number): Promise<T | undefined> {
-  return Promise.race([p, new Promise<undefined>((r) => setTimeout(() => r(undefined), ms))]);
-}
-
 const QUOTES = new Set([USDC_MINT, WSOL_MINT]);
+/** Timeframes built from Meteora's 5-minute history (one call serves all four). */
+const HISTORY_TFS = TIMEFRAMES.filter((tf) => HISTORY_WINDOW[tf] !== undefined);
 const numOr = (v: unknown): number | null => (typeof v === 'number' && Number.isFinite(v) ? v : null);
 
 /**

@@ -14,25 +14,12 @@ import { TOKEN_MARKET_TIMEFRAMES, type Timeframe, type TokenTimeframe } from '..
 import type { HttpClient } from '../../lib/http';
 import type { RequestGate } from '../../lib/rate-budget';
 import { isSolanaAddress, num, parseTime } from '../../lib/util';
+import type { TokenMarketProvider, TokenMarketStats } from './types';
+
+export type { TokenMarketProvider, TokenMarketStats } from './types';
 
 export const JUPITER_MARKET_ID = 'market:jupiter';
 export const JUPITER_BATCH_SIZE = 100;
-
-export interface TokenMarketStats {
-  mint: string;
-  capturedAt: number;
-  providerUpdatedAt: number | null;
-  priceUsd: number | null;
-  liquidityUsd: number | null;
-  volume: Record<Timeframe, number | null>;
-  priceChange: Record<Timeframe, number | null>;
-  /** Token icon Jupiter lists (https only); a logo fallback for assets whose catalogue has none. */
-  iconUrl?: string | null;
-  /** Windows withheld (volume null) because Jupiter's nested figures contradict each other (see inconsistentWindows). */
-  volumeInconsistent?: Timeframe[];
-  /** Windows withheld because Jupiter last updated the token longer ago than the window: their trades have left it (see staleWindows). */
-  volumeStale?: Timeframe[];
-}
 
 const windowSchema = z
   .object({
@@ -133,6 +120,7 @@ export function normalizeJupiterStats(raw: unknown, capturedAt: number): TokenMa
     liquidityUsd: num(t.liquidity),
     volume,
     priceChange,
+    source: JUPITER_MARKET_ID,
     iconUrl: t.icon && /^https:\/\/\S+$/.test(t.icon) ? t.icon : null,
     ...(inconsistent.length > 0 ? { volumeInconsistent: inconsistent } : {}),
     ...(stale.length > 0 ? { volumeStale: stale } : {}),
@@ -144,13 +132,6 @@ export interface JupiterMarketOptions {
   gate: RequestGate;
   apiKey: string | null;
   now?: () => number;
-}
-
-export interface TokenMarketProvider {
-  readonly id: string;
-  readonly label: string;
-  readonly batchSize: number;
-  getTokenStats(mints: string[]): Promise<TokenMarketStats[]>;
 }
 
 export function createJupiterMarketProvider(opts: JupiterMarketOptions): TokenMarketProvider {

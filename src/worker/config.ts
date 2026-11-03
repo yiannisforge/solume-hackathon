@@ -1,4 +1,5 @@
 import { z } from 'zod';
+import { DEFAULT_TOKEN_MARKET_PROVIDER, TOKEN_MARKET_PROVIDERS, type TokenMarketProviderId } from '../shared/domain';
 import { TRACKED_FAMILIES, type TrackedFamily } from '../shared/venues';
 import type { Env } from './env';
 
@@ -9,6 +10,12 @@ export interface AppConfig {
   newBadgeMs: number;
   tokensXyzApiKey: string | null;
   jupiterApiKey: string | null;
+  /** GMGN OpenAPI key (secret GMGN_API_KEY); null = GMGN unavailable (never replaced by another provider). */
+  gmgnApiKey: string | null;
+  /** The token-market provider (TOKEN_MARKET_PROVIDER): the only one fetched, the only source of token figures. */
+  tokenMarketProvider: TokenMarketProviderId;
+  /** Solume's GMGN rate cap, units per second (GMGN_RATE_UNITS_PER_SEC; null = the schedule's default). */
+  gmgnUnitsPerSec: number | null;
   adminToken: string | null;
   /** Free Solana RPC endpoints, tried in order (Token-2022 fee inspection). */
   solanaRpcEndpoints: { url: string; batchSize: number }[];
@@ -68,6 +75,21 @@ export function enabledDexes(env: Partial<Record<keyof Env, unknown>>, scope: Ap
   return on.length > 0 ? on : ['meteora'];
 }
 
+/** TOKEN_MARKET_PROVIDER: gmgn | jupiter (case-insensitive); unset = jupiter; anything else is a configuration error. */
+export function tokenMarketProvider(value: string | undefined): TokenMarketProviderId {
+  const v = (value ?? '').trim().toLowerCase();
+  if (v === '') return DEFAULT_TOKEN_MARKET_PROVIDER;
+  if ((TOKEN_MARKET_PROVIDERS as readonly string[]).includes(v)) return v as TokenMarketProviderId;
+  throw new Error(`TOKEN_MARKET_PROVIDER must be one of ${TOKEN_MARKET_PROVIDERS.join(', ')}`);
+}
+
+/** GMGN_RATE_UNITS_PER_SEC: a number clamped to [0.5, 4.5] (never at GMGN's own 5); unset or invalid = default. */
+export function gmgnUnitsPerSec(value: string | undefined): number | null {
+  const n = Number((value ?? '').trim());
+  if (!value || value.trim() === '' || !Number.isFinite(n) || n <= 0) return null;
+  return Math.min(4.5, Math.max(0.5, n));
+}
+
 export function loadConfig(env: Env): AppConfig {
   const vars = varsSchema.parse({
     ENVIRONMENT: env.ENVIRONMENT,
@@ -89,6 +111,9 @@ export function loadConfig(env: Env): AppConfig {
     newBadgeMs: (vars.NEW_BADGE_HOURS ?? 24) * 3_600_000,
     tokensXyzApiKey: nonEmpty(env.TOKENS_XYZ_API_KEY),
     jupiterApiKey: nonEmpty(env.JUPITER_API_KEY),
+    gmgnApiKey: nonEmpty(env.GMGN_API_KEY),
+    tokenMarketProvider: tokenMarketProvider(env.TOKEN_MARKET_PROVIDER),
+    gmgnUnitsPerSec: gmgnUnitsPerSec(env.GMGN_RATE_UNITS_PER_SEC),
     adminToken: nonEmpty(env.ADMIN_TOKEN),
     // Measured from Cloudflare's edge (Oct 2026): api.mainnet-beta.solana.com blocks
     // Workers ("Your IP or provider is blocked"); PublicNode, OnFinality and
