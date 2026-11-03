@@ -6,8 +6,9 @@ import { defineConfig } from 'vitest/config';
 // that has the production migrations applied.
 export default defineConfig(async () => {
   const migrations = await readD1Migrations('./migrations');
-  // The stylesheet as text, for the layout-contract tests (CSS imports are not loaded inside workerd).
-  const styles = await readFile('./src/frontend/styles.css', 'utf8');
+  // The stylesheet as text, for the layout-contract tests (CSS imports are not loaded inside workerd). Line endings are
+  // normalised: a Windows checkout (core.autocrlf) has CRLF, and the tests match multi-line text with \n.
+  const styles = (await readFile('./src/frontend/styles.css', 'utf8')).replace(/\r\n/g, '\n');
   // The production config as text, for the feature-flag contract test (which DEXes production switches on).
   const wrangler = await readFile('./wrangler.jsonc', 'utf8');
   return {
