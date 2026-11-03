@@ -244,7 +244,7 @@ describe('live service', () => {
     expect(r1.volumes['1h']).toBe(3_000);
     expect(r1.fees['1h']!.usd).toBeCloseTo(7.5 * 0.84, 9); // exact fees from the swap events × LP share
     expect(r1.fees['1h']!.estimated).toBe(false);
-    expect(r1.windowSource).toEqual({ '5m': 'onchain', '1h': 'onchain', '6h': 'onchain', '24h': 'api' });
+    expect(r1.windowSource).toEqual({ '5m': 'onchain', '15m': null, '30m': null, '1h': 'onchain', '6h': 'onchain', '24h': 'api' });
     expect(r1.volumes['24h']).toBe(60_000); // 24 h stays the DEX's own figure
     expect(r1.fees['24h']).toMatchObject({ estimated: false });
   });

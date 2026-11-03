@@ -77,7 +77,7 @@ export interface FeeModel {
 
 export type FeeWindows = Record<Timeframe, FeeValue | null>;
 
-export const NO_FEES: FeeWindows = { '5m': null, '1h': null, '6h': null, '24h': null };
+export const NO_FEES: FeeWindows = { '5m': null, '15m': null, '30m': null, '1h': null, '6h': null, '24h': null };
 
 /**
  * Fee revenue per timeframe from a live snapshot: the DEX-reported value wins;

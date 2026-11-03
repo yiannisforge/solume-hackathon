@@ -135,8 +135,12 @@ export const COLLECTOR_LIMITS = {
   dedupeMs: 20 * 60_000,
 } as const;
 
-const WINDOWS: Record<Exclude<Timeframe, '24h'>, number> = {
+/** Rolling on-chain windows (24H is the DEX's own figure). 15M / 30M come from the same 10-second buckets. */
+type OnchainTimeframe = Exclude<Timeframe, '24h'>;
+const WINDOWS: Record<OnchainTimeframe, number> = {
   '5m': 5 * 60_000,
+  '15m': 15 * 60_000,
+  '30m': 30 * 60_000,
   '1h': 3_600_000,
   '6h': 6 * 3_600_000,
 };
@@ -250,7 +254,7 @@ interface PersistedState {
   gaps?: [string, number, number][];
   fallbacks?: [string, string, number][];
   /** Last verified short windows per pool (stale-while-revalidate across a restart). */
-  verified?: Record<string, Partial<Record<'5m' | '1h' | '6h', VerifiedWindow>>>;
+  verified?: Record<string, Partial<Record<OnchainTimeframe, VerifiedWindow>>>;
 }
 
 let reqIds = 1_000_000;
@@ -425,8 +429,8 @@ export class OnchainCollector {
         for (const [pool, signature, t] of state.fallbacks ?? []) this.fallbacks.push({ pool, signature, t, attempts: 0 });
         // Last verified windows: served through the restart's backfill, within the retention limit.
         for (const [pool, byTf] of Object.entries(state.verified ?? {})) {
-          const kept: Partial<Record<'5m' | '1h' | '6h', VerifiedWindow>> = {};
-          for (const [tf, v] of Object.entries(byTf) as ['5m' | '1h' | '6h', VerifiedWindow][]) if (now - v.at <= COLLECTOR_LIMITS.retainVerifiedMs) kept[tf] = v;
+          const kept: Partial<Record<OnchainTimeframe, VerifiedWindow>> = {};
+          for (const [tf, v] of Object.entries(byTf) as [OnchainTimeframe, VerifiedWindow][]) if (now - v.at <= COLLECTOR_LIMITS.retainVerifiedMs) kept[tf] = v;
           if (Object.keys(kept).length > 0) this.lastVerified.set(pool, kept);
         }
         // Pools that were being observed when the state was saved: the downtime is a gap to backfill.
@@ -445,7 +449,7 @@ export class OnchainCollector {
 
   private resumeAfterRestart = new Map<string, number>();
   /** Stale-while-revalidate: the last verified window values per pool and timeframe (see COLLECTOR_LIMITS.retainVerifiedMs). */
-  private readonly lastVerified = new Map<string, Partial<Record<'5m' | '1h' | '6h', VerifiedWindow>>>();
+  private readonly lastVerified = new Map<string, Partial<Record<OnchainTimeframe, VerifiedWindow>>>();
 
   /**
    * Set the pools to observe (adds/removes subscriptions). `backfillMs`: pools
@@ -1648,7 +1652,7 @@ export class OnchainCollector {
     const view: OnchainWindowView = { at: healthy ?? 0, volume: {}, fees: {}, status: {}, observed: {}, lpAttributed: entry.kind === 'orca' };
     const end = windowEnd(now);
     const empty: WindowValue = { volumeUsd: 0, feesUsd: 0, feesEstimated: false, trades: 0, complete: false };
-    for (const [tf, ms] of Object.entries(WINDOWS) as [Exclude<Timeframe, '24h'>, number][]) {
+    for (const [tf, ms] of Object.entries(WINDOWS) as [OnchainTimeframe, number][]) {
       const w: WindowValue = live ? this.volumes.window(address, ms, end) : empty;
       if (live && w.complete && unverified === null) {
         view.volume[tf] = w.volumeUsd;
@@ -1678,7 +1682,7 @@ export class OnchainCollector {
   }
 
   /** Test / diagnostics: the retained (last verified) windows of a pool. */
-  retainedWindows(address: string): Partial<Record<'5m' | '1h' | '6h', VerifiedWindow>> | undefined {
+  retainedWindows(address: string): Partial<Record<OnchainTimeframe, VerifiedWindow>> | undefined {
     return this.lastVerified.get(address);
   }
 

@@ -70,7 +70,7 @@ describe('customer-facing pool eligibility (exact mints only)', () => {
       firstSeen: now,
       isBackfill: false,
       poolCreatedAt: null,
-      state: { capturedAt: now, basePriceUsd: 200, quotePriceUsd: 1, volume: { '5m': v24, '1h': v24, '6h': v24, '24h': v24 }, change: { '5m': 0, '1h': 0, '6h': 0, '24h': 0 }, liquidityUsd: 5_000 },
+      state: { capturedAt: now, basePriceUsd: 200, quotePriceUsd: 1, volume: { '5m': v24, '15m': null, '30m': null, '1h': v24, '6h': v24, '24h': v24 }, change: { '5m': 0, '15m': null, '30m': null, '1h': 0, '6h': 0, '24h': 0 }, liquidityUsd: 5_000 },
     });
     const s = computeAssetSummary(
       TTWO,
@@ -94,7 +94,7 @@ describe('customer-facing pool eligibility (exact mints only)', () => {
 describe('dead pools', () => {
   it('abandoned eligible pools (dust liquidity, no volume) are not counted as markets', async () => {
     const { isLiveMarket } = await import('../src/worker/services/aggregation');
-    const st = (liq: number, v24: number) => ({ state: { capturedAt: 1, basePriceUsd: 1, quotePriceUsd: 1, volume: { '5m': 0, '1h': 0, '6h': 0, '24h': v24 }, change: { '5m': null, '1h': null, '6h': null, '24h': null }, liquidityUsd: liq } });
+    const st = (liq: number, v24: number) => ({ state: { capturedAt: 1, basePriceUsd: 1, quotePriceUsd: 1, volume: { '5m': 0, '15m': null, '30m': null, '1h': 0, '6h': 0, '24h': v24 }, change: { '5m': null, '15m': null, '30m': null, '1h': null, '6h': null, '24h': null }, liquidityUsd: liq } });
     expect(isLiveMarket(st(5, 0))).toBe(false);
     expect(isLiveMarket(st(5, 10))).toBe(true);
     expect(isLiveMarket(st(5_000, 0))).toBe(true);

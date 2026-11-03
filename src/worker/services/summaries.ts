@@ -28,8 +28,9 @@ export function rowToPoolWithState(r: PoolWithStateRow): PoolWithState {
           capturedAt: s.captured_at,
           basePriceUsd: s.base_price_usd,
           quotePriceUsd: s.quote_price_usd,
-          volume: { '5m': s.volume_5m, '1h': s.volume_1h, '6h': s.volume_6h, '24h': s.volume_24h },
-          change: { '5m': s.change_5m, '1h': s.change_1h, '6h': s.change_6h, '24h': s.change_24h },
+          // 15M / 30M are live-only (Meteora history buckets): never stored, so absent here.
+          volume: { '5m': s.volume_5m, '15m': null, '30m': null, '1h': s.volume_1h, '6h': s.volume_6h, '24h': s.volume_24h },
+          change: { '5m': s.change_5m, '15m': null, '30m': null, '1h': s.change_1h, '6h': s.change_6h, '24h': s.change_24h },
           liquidityUsd: s.liquidity_usd,
         }
       : null,

@@ -30,11 +30,11 @@ const pool = (over: Partial<PoolView> = {}): PoolView =>
     quoteKind: 'USDC',
     measured: true,
     liveAt: Date.now() - 3_000,
-    volumes: { '5m': null, '1h': null, '6h': null, '24h': 90_000 },
-    fees: { '5m': null, '1h': null, '6h': null, '24h': { usd: 190, estimated: false } },
+    volumes: { '5m': null, '15m': null, '30m': null, '1h': null, '6h': null, '24h': 90_000 },
+    fees: { '5m': null, '15m': null, '30m': null, '1h': null, '6h': null, '24h': { usd: 190, estimated: false } },
     lpFeeShare: 0.84,
     lpFeeExact: [],
-    windowSource: { '5m': null, '1h': null, '6h': null, '24h': 'api' },
+    windowSource: { '5m': null, '15m': null, '30m': null, '1h': null, '6h': null, '24h': 'api' },
     onchain: ['5m', '1h', '6h'],
     warming: ['5m', '1h', '6h'],
     windowsDown: false,
@@ -199,14 +199,14 @@ describe('score matrix and venue states', () => {
     expect(venueState([pool({ warming: [], onchain: [] })], '1h', now)).toMatchObject({ kind: 'not_monitored' });
     expect(venueState([pool({ liveAt: null })], '1h', now)).toMatchObject({ kind: 'reconnecting' });
     expect(venueState([pool()], '24h', now)).toBeNull(); // the 24H figure exists
-    expect(venueState([pool(), pool({ address: 'P2', warming: [], volumes: { '5m': 1, '1h': 5_000, '6h': 9, '24h': 1 } })], '1h', now)).toBeNull(); // one row has a figure: rows are shown
+    expect(venueState([pool(), pool({ address: 'P2', warming: [], volumes: { '5m': 1, '15m': null, '30m': null, '1h': 5_000, '6h': 9, '24h': 1 } })], '1h', now)).toBeNull(); // one row has a figure: rows are shown
     const line = renderToStaticMarkup(createElement(VenueStateRow, { family: 'raydium', name: 'Raydium', state: { kind: 'warming', text: '1H windows warming · 38m of 1h observed' }, count: 2 }));
     expect(line).toContain('class="pool-row pool-state dex-raydium state-warming"');
     expect(line).toContain('>RAYDIUM<');
     expect(line).toContain('1H windows warming · 38m of 1h observed');
     expect(line).toContain('· 2 pools');
     // Stale-while-revalidate: a row served from the last verified window keeps its numbers and says so.
-    const kept = pool({ warming: [], volumes: { '5m': 1, '1h': 5_000, '6h': 9, '24h': 1 }, fees: { '5m': null, '1h': { usd: 12.6, estimated: false }, '6h': null, '24h': null }, retained: { '1h': 'being verified' }, windowSource: { '5m': null, '1h': 'onchain', '6h': null, '24h': 'api' } });
+    const kept = pool({ warming: [], volumes: { '5m': 1, '15m': null, '30m': null, '1h': 5_000, '6h': 9, '24h': 1 }, fees: { '5m': null, '15m': null, '30m': null, '1h': { usd: 12.6, estimated: false }, '6h': null, '24h': null }, retained: { '1h': 'being verified' }, windowSource: { '5m': null, '15m': null, '30m': null, '1h': 'onchain', '6h': null, '24h': 'api' } });
     expect(retainedText(kept, '1h')).toBe('being verified · showing last verified values');
     const row = renderToStaticMarkup(createElement(PoolRow, { pool: kept, timeframe: '1h', now, primary: true }));
     expect(row).toContain('class="pool-row is-primary is-retained"');
@@ -362,7 +362,7 @@ describe('card header layout contract (measured in a real browser at 790–1920 
     expect(rules(css, '.card-figs')).toContain('flex-wrap: wrap');
     const market = rules(css, '.card-market');
     expect(market).toContain('flex: 3 1 300px');
-    expect(market).toContain('grid-template-columns: 1fr 1fr 1.3fr');
+    expect(market).toContain('grid-template-columns: 1fr 1fr 1.4fr');
     const under = rules(css, '.card-under');
     expect(under).toContain('flex: 4 1 410px');
     expect(under).toContain('grid-template-columns: 0.85fr 1.15fr 1.1fr');
@@ -378,14 +378,17 @@ describe('card header layout contract (measured in a real browser at 790–1920 
     for (const x of areas) expect(x).not.toMatch(/(market|under)/);
   });
 
-  it('the trend stays a compact panel (220–270 × 88–100 px) that never sets the head height or stretches across the card', () => {
+  it('the trend stays a compact panel (220–270 × 58–76 px) that never sets the head height or stretches across the card', () => {
     const css = env.TEST_STYLES;
     const head = rules(css, '.card-head');
     const w = /--card-trend-w: clamp\((\d+)px, (\d+)vw, (\d+)px\)/.exec(head)!;
     expect([Number(w[1]), Number(w[3])]).toEqual([220, 270]);
-    expect(head).toContain('--card-trend-h: 100px');
+    expect(head).toContain('--card-trend-h: 76px');
     const spark = rules(css, '.card-spark');
-    for (const d of ['width: var(--card-trend-w)', 'min-height: 88px', 'max-height: var(--card-trend-h)', 'align-self: stretch']) expect(spark).toContain(d);
+    for (const d of ['width: var(--card-trend-w)', 'min-height: 58px', 'max-height: var(--card-trend-h)', 'align-self: stretch']) expect(spark).toContain(d);
+    // Compact head (Meteora-only cards): 8 px between the two rows, 10 / 6 px top / bottom padding.
+    expect(head).toContain('gap: var(--sp-4) var(--sp-8)');
+    expect(head).toContain('padding: 10px var(--sp-6) var(--sp-3)');
     const box = rules(css, '.trend-box');
     expect(box).toContain('height: 100%');
     expect(box).not.toMatch(/min-height/);
@@ -430,7 +433,7 @@ describe('phone card density contract (measured at 390 / 430 px; pinned here)', 
     expect(ruleIn(phone, '.card-under .under-div')).toContain('min-height: 0');
     expect(ruleIn(phone, '.card-under .under-market')).toContain('display: flex');
     // Desktop keeps its compact trend panel and the reserved badge line.
-    expect(css).toContain('--card-trend-h: 100px');
+    expect(css).toContain('--card-trend-h: 76px');
     expect(css).toMatch(/\n\.card-under \.under-div \{\n {2}min-height: 59px;/);
     // Text is never shrunk: no font-size below 10px is introduced by the block.
     for (const m of phone.matchAll(/font-size: (\d+(?:\.\d+)?)px/g)) expect(Number(m[1])).toBeGreaterThanOrEqual(10);

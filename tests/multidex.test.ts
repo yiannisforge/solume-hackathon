@@ -383,8 +383,8 @@ describe('live pools under LIVE_DEX_SCOPE=tracked', () => {
     const rU = by.get(R_USDC)!;
     expect(rU).toMatchObject({ family: 'raydium', dexId: 'raydium-clmm', quoteKind: 'USDC', measured: true, liquidityUsd: 3_100_000 });
     expect(rU.enrichment?.summary).toBe('CLMM · Tick 10 · 0.10%');
-    expect(rU.volumes).toEqual({ '5m': 5_000, '1h': 60_000, '6h': 300_000, '24h': 1_690_000 });
-    expect(rU.windowSource).toEqual({ '5m': 'onchain', '1h': 'onchain', '6h': 'onchain', '24h': 'api' });
+    expect(rU.volumes).toEqual({ '5m': 5_000, '15m': null, '30m': null, '1h': 60_000, '6h': 300_000, '24h': 1_690_000 });
+    expect(rU.windowSource).toEqual({ '5m': 'onchain', '15m': null, '30m': null, '1h': 'onchain', '6h': 'onchain', '24h': 'api' });
     expect(rU.onchain).toEqual(['5m', '1h', '6h']);
     expect(rU.windows?.['1h']).toMatchObject({ partial: true, buckets: 360 }); // a rolling window (10-s buckets), labelled as such
     expect(rU.lpFeeShare).toBeCloseTo(0.84, 9);
@@ -456,9 +456,9 @@ describe('live pools under LIVE_DEX_SCOPE=tracked', () => {
     const { api } = await seedTracked(); // no collector windows at all
     const res = await api<AssetPoolsResponse>(`/api/assets/${NVDAX}/pools?timeframe=1h`);
     const r = res.pools.find((p) => p.address === R_USDC)!;
-    expect(r.volumes).toEqual({ '5m': null, '1h': null, '6h': null, '24h': 1_690_000 });
+    expect(r.volumes).toEqual({ '5m': null, '15m': null, '30m': null, '1h': null, '6h': null, '24h': 1_690_000 });
     expect(r.fees['1h']).toBeNull(); // never volume × rate
-    expect(r.windowSource).toEqual({ '5m': null, '1h': null, '6h': null, '24h': 'api' });
+    expect(r.windowSource).toEqual({ '5m': null, '15m': null, '30m': null, '1h': null, '6h': null, '24h': 'api' });
     // Rendered: — with the not-monitored wording on both the volume and the fee cell (never "does not publish").
     const row = renderToStaticMarkup(createElement(PoolRow, { pool: r, timeframe: '1h', now: Date.now() }));
     expect((row.match(/Short-window data not currently monitored\. This pool is outside Solume&#x27;s current live observation set\. Protocol-level 24H data may still be available\./g) ?? []).length).toBe(2);
@@ -526,14 +526,14 @@ describe('card: venue rows, DEX tags, DEX filter', () => {
       quoteKind,
       measured: true,
       liveAt: now - 3_000,
-      volumes: { '5m': 100, '1h': 1_000, '6h': 5_000, '24h': 20_000 },
-      fees: { '5m': { usd: 0.2, estimated: false }, '1h': { usd: 2, estimated: false }, '6h': { usd: 10, estimated: false }, '24h': { usd: 40, estimated: false } },
+      volumes: { '5m': 100, '15m': null, '30m': null, '1h': 1_000, '6h': 5_000, '24h': 20_000 },
+      fees: { '5m': { usd: 0.2, estimated: false }, '15m': null, '30m': null, '1h': { usd: 2, estimated: false }, '6h': { usd: 10, estimated: false }, '24h': { usd: 40, estimated: false } },
       onchain: family === 'meteora' ? [] : ['5m', '1h', '6h'],
       warming: [],
       unverified: [],
       feeModel: { kind: 'fixed', ratePct: 0.25 },
       lpFeeShare: family === 'meteora' ? null : 0.84,
-      windowSource: family === 'meteora' ? { '5m': 'meteora', '1h': 'meteora', '6h': 'meteora', '24h': 'meteora' } : { '5m': 'onchain', '1h': 'onchain', '6h': 'onchain', '24h': 'api' },
+      windowSource: family === 'meteora' ? { '5m': 'meteora', '15m': null, '30m': null, '1h': 'meteora', '6h': 'meteora', '24h': 'meteora' } : { '5m': 'onchain', '15m': null, '30m': null, '1h': 'onchain', '6h': 'onchain', '24h': 'api' },
       lp: null,
       lpReason: 'No LP Score (fixture reason)',
       warmingObservedMs: {},
@@ -588,7 +588,7 @@ describe('card: venue rows, DEX tags, DEX filter', () => {
       meteora: { usdc: pv('m-u', 'meteora', 'USDC'), sol: null, otherCount: 0 },
       lpVenues: [],
       venues: [
-        { family: 'raydium', name: 'Raydium', usdc: pv('r-u', 'raydium', 'USDC', { volumes: { '5m': 200, '1h': 2_000, '6h': 10_000, '24h': 40_000 } }), sol: pv('r-s', 'raydium', 'SOL'), otherCount: 2, volume: 3_000 },
+        { family: 'raydium', name: 'Raydium', usdc: pv('r-u', 'raydium', 'USDC', { volumes: { '5m': 200, '15m': null, '30m': null, '1h': 2_000, '6h': 10_000, '24h': 40_000 } }), sol: pv('r-s', 'raydium', 'SOL'), otherCount: 2, volume: 3_000 },
         { family: 'meteora', name: 'Meteora', usdc: pv('m-u', 'meteora', 'USDC'), sol: null, otherCount: 0, volume: 1_000 },
         { family: 'orca', name: 'Orca', usdc: pv('o-u', 'orca', 'USDC'), sol: null, otherCount: 1, volume: 1_000 },
       ],

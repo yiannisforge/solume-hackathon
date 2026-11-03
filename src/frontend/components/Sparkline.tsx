@@ -66,7 +66,7 @@ export function Sparkline({ points, width = 96, height = 28, trend }: Props) {
 export function TrendBox({ points, timeframeLabel, trend }: { points: SparkPoint[]; timeframeLabel: string; trend?: 'up' | 'down' | 'flat' }) {
   const cls = trend ?? seriesTrend(points);
   return (
-    <div className={`trend-box trend-${cls}`} title={`Price over the last ${timeframeLabel} (Jupiter price samples); colour follows the ${timeframeLabel} change`}>
+    <div className={`trend-box trend-${cls}`} title={`Price over the last ${timeframeLabel} (Jupiter price samples); colour follows ${trend ? `the ${timeframeLabel} change` : 'the samples drawn'}`}>
       <span className="trend-label">
         Price trend <span className="trend-tf">{timeframeLabel}</span>
       </span>

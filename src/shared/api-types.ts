@@ -142,7 +142,8 @@ export interface AssetListResponse {
   offset: number;
   items: AssetListItem[];
   /** Σ live headline volume for the timeframe over matching assets (only those with live data). */
-  totalVolume: number;
+  /** null at a timeframe the token-market source has no window for (15M / 30M): unavailable, never estimated. */
+  totalVolume: number | null;
   /** Matching assets whose headline is live. */
   liveCount: number;
   /** LP scores are ranked (false while the scoring universe is warming up: every score is —). */

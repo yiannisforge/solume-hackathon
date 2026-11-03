@@ -1159,10 +1159,10 @@ main {
 .trend-box {
   display: grid;
   grid-template-rows: auto minmax(0, 1fr);
-  gap: 4px;
+  gap: 3px;
   width: 100%;
   height: 100%;
-  padding: 6px 10px 6px;
+  padding: 5px 10px;
   background: var(--bg);
   border: 1px solid var(--line);
   border-radius: var(--r-sm);
@@ -1181,8 +1181,8 @@ main {
   display: block;
   width: 100%;
   height: 100%;
-  min-height: 44px;
-  line-height: 44px;
+  min-height: 30px;
+  line-height: 30px;
   contain: size;
 }
 .trend-up {
@@ -1344,16 +1344,16 @@ main {
   --card-lp-w: 344px;
   --card-id-w: 200px;
   --card-trend-w: clamp(220px, 17vw, 270px);
-  --card-trend-h: 100px;
+  --card-trend-h: 76px;
   display: grid;
   grid-template-columns: var(--card-id-w) minmax(0, 1fr) var(--card-trend-w) var(--card-lp-w);
   grid-template-rows: auto minmax(0, 1fr);
   grid-template-areas:
     'id figs figs lp'
     'meta meta spark lp';
-  gap: var(--sp-5) var(--sp-8);
+  gap: var(--sp-4) var(--sp-8);
   align-items: start;
-  padding: var(--sp-5) var(--sp-6) var(--sp-4);
+  padding: 10px var(--sp-6) var(--sp-3);
 }
 /* Market figures and the underlying block side by side when both fit, else stacked: decided by the card width alone. */
 .card-figs {
@@ -1397,7 +1397,8 @@ main {
 .card-market {
   flex: 3 1 300px;
   display: grid;
-  grid-template-columns: 1fr 1fr 1.3fr;
+  /* The third label is the longest ("15M token volume"): its column fits it at 1440 px. */
+  grid-template-columns: 1fr 1fr 1.4fr;
   gap: 0 var(--sp-6);
   min-width: 0;
   margin: 0;
@@ -1427,14 +1428,31 @@ main {
 .card-market dd.flat {
   color: var(--warn);
 }
-/* A compact panel (about 220–270 × 88–100 px): larger than the original 150 px strip, never stretched across the card. */
+/* Not available at this timeframe (15M / 30M token figures): a quiet dash, the reason on hover. */
+.card-market dd.na {
+  color: var(--faint);
+  cursor: help;
+}
+.sort-option.is-unavailable {
+  color: var(--faint);
+  cursor: not-allowed;
+}
+.sort-option-na {
+  margin-left: auto;
+  font-size: var(--fs-xs);
+  color: var(--faint);
+}
+/*
+ * A compact panel (about 220–270 × 58–76 px), never stretched across the card: no taller than the details beside it,
+ * so the trend does not set the head's height.
+ */
 .card-spark {
   grid-area: spark;
   align-self: stretch;
   justify-self: start;
   display: flex;
   width: var(--card-trend-w);
-  min-height: 88px;
+  min-height: 58px;
   max-height: var(--card-trend-h);
 }
 .card-lp {
@@ -1579,7 +1597,7 @@ main {
   align-items: start;
   align-self: start;
   gap: var(--sp-2) var(--sp-6);
-  padding-top: var(--sp-3);
+  padding-top: var(--sp-2);
   border-top: 1px solid var(--line);
 }
 .card-details {
@@ -1596,7 +1614,7 @@ main {
   align-items: center;
   gap: 6px;
   min-width: 0;
-  min-height: 22px;
+  min-height: 20px;
 }
 .card-details dt {
   flex: none;
@@ -1705,7 +1723,7 @@ main {
   text-align: right;
 }
 .pool-head {
-  min-height: 26px;
+  min-height: 24px;
   border-bottom-color: var(--line-2);
 }
 .pool-head [title] {

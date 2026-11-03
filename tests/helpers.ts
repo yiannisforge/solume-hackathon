@@ -59,8 +59,8 @@ export function market(volume: Partial<Record<Timeframe, number>>, opts: Partial
     capturedAt: Date.now(),
     basePriceUsd: 100,
     quotePriceUsd: 1,
-    volume: { '5m': volume['5m'] ?? 0, '1h': volume['1h'] ?? 0, '6h': volume['6h'] ?? 0, '24h': volume['24h'] ?? 0 },
-    priceChange: { '5m': 0.1, '1h': 0.5, '6h': -1, '24h': 2 },
+    volume: { '5m': volume['5m'] ?? 0, '15m': null, '30m': null, '1h': volume['1h'] ?? 0, '6h': volume['6h'] ?? 0, '24h': volume['24h'] ?? 0 },
+    priceChange: { '5m': 0.1, '15m': null, '30m': null, '1h': 0.5, '6h': -1, '24h': 2 },
     liquidityUsd: 50_000,
     fdvUsd: null,
     transactions: null,
@@ -111,8 +111,8 @@ export class FakeTokenProvider implements TokenMarketProvider {
       providerUpdatedAt: Date.now(),
       priceUsd: price,
       liquidityUsd: 10_000,
-      volume: { '5m': volume['5m'] ?? 0, '1h': volume['1h'] ?? 0, '6h': volume['6h'] ?? 0, '24h': volume['24h'] ?? 0 },
-      priceChange: { '5m': change['5m'] ?? null, '1h': change['1h'] ?? null, '6h': change['6h'] ?? null, '24h': change['24h'] ?? null },
+      volume: { '5m': volume['5m'] ?? 0, '15m': null, '30m': null, '1h': volume['1h'] ?? 0, '6h': volume['6h'] ?? 0, '24h': volume['24h'] ?? 0 },
+      priceChange: { '5m': change['5m'] ?? null, '15m': null, '30m': null, '1h': change['1h'] ?? null, '6h': change['6h'] ?? null, '24h': change['24h'] ?? null },
     });
   }
 }

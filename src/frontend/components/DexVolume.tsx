@@ -1,5 +1,5 @@
 import type { VolumeSplitView } from '../../shared/api-types';
-import { TIMEFRAME_LABEL_SHORT, type Timeframe } from '../../shared/domain';
+import { TIMEFRAME_LABEL_SHORT, isBucketWindow, type Timeframe } from '../../shared/domain';
 import { dexFamilyName } from '../../shared/eligibility';
 import { TRACKED_FAMILIES, familiesText, volumeAttribution } from '../../shared/venues';
 import { useDexes } from '../lib/dexes';
@@ -38,8 +38,8 @@ export function DexVolume({ split, tokenVolume, timeframe, tokenLive }: { split:
   const TRACKED_COVERAGE_TEXT = trackedCoverageText(families);
   const TOKEN_VOLUME_TEXT = tokenVolumeText(families);
   const tf = TIMEFRAME_LABEL_SHORT[timeframe];
-  // Meteora 5M is the last complete five-minute bucket, not a rolling window: never comparable with a rolling token figure.
-  const attribution = volumeAttribution({ split, tokenVolume: tokenLive ? tokenVolume : null, timeframe, tokenTimeframe: timeframe, poolWindowsRolling: timeframe !== '5m', tokenSourceCompatible: TOKEN_SOURCE_COMPATIBLE });
+  // Meteora 5M / 15M / 30M are complete five-minute buckets, not rolling windows: never comparable with a rolling token figure.
+  const attribution = volumeAttribution({ split, tokenVolume: tokenLive ? tokenVolume : null, timeframe, tokenTimeframe: timeframe, poolWindowsRolling: !isBucketWindow(timeframe), tokenSourceCompatible: TOKEN_SOURCE_COMPATIBLE });
   const label = (
     <span className="dexvol-label">
       DEX volume · {tf}

@@ -1,6 +1,6 @@
 import { useCallback, useEffect, useMemo, useState } from 'react';
 import type { FiltersResponse } from '../../shared/api-types';
-import { DEFAULT_TIMEFRAME, TIMEFRAMES, isValidSort, poolSortKey, poolSortOf, type SortDirection, type Timeframe } from '../../shared/domain';
+import { DEFAULT_TIMEFRAME, TIMEFRAMES, hasTokenMarket, isValidSort, poolSortKey, poolSortOf, type SortDirection, type Timeframe } from '../../shared/domain';
 import { dexFamilyName } from '../../shared/eligibility';
 import { TRACKED_FAMILIES, dexParam, familiesText, parseDexParam, parseQuoteParam, quoteParam, selectionLabel, type QuoteKind, type TrackedFamily } from '../../shared/venues';
 import { tokenVolumeText } from '../components/DexVolume';
@@ -12,11 +12,12 @@ import { Icon } from '../components/Icon';
 import { LoadMore } from '../components/LoadMore';
 import { MarketStrip } from '../components/MarketStrip';
 import { Popover } from '../components/Popover';
-import { SortMenu, resolveSort, sortOptions } from '../components/SortMenu';
+import { SortMenu, resolveSort, sortOptions, substituteSort } from '../components/SortMenu';
 import { TIMEFRAME_SHORT, TimeframeSelect } from '../components/TimeframeSelect';
 import { useApi } from '../hooks/useApi';
 import { useQueryState } from '../hooks/useRouter';
 import { useDexes } from '../lib/dexes';
+import { tokenWindowUnavailable } from '../lib/timeframes';
 import { formatUsdCompact } from '../lib/format';
 import { BATCH, excludedBefore, hasMore, lastBatch, loadedCount, type BatchSummary, type Summaries } from '../lib/paging';
 
@@ -45,10 +46,18 @@ const QUOTE_OPTIONS: SegOption<QuoteKind>[] = [
  * deselected quote falls back.
  */
 export function effectiveSort(sort: string, timeframe: Timeframe, dexes: readonly TrackedFamily[], quotes: readonly QuoteKind[]): string {
-  if (!isValidSort(sort)) return 'volume';
+  const options = sortOptions(timeframe, dexes, quotes);
+  // A sort the timeframe cannot rank by (token volume / change at 15M / 30M) is replaced, visibly, by the same
+  // timeframe's pool volume — never by another window of the same metric.
+  const usable = (key: string) => {
+    const o = resolveSort(key, options);
+    return o !== null && !o.unavailable;
+  };
+  const fallback = usable('volume') ? 'volume' : substituteSort(timeframe, quotes);
+  if (!isValidSort(sort)) return fallback;
   const ps = poolSortOf(sort);
   const key = ps ? poolSortKey(ps) : sort;
-  return resolveSort(key, sortOptions(timeframe, dexes, quotes)) ? key : 'volume';
+  return usable(key) ? key : fallback;
 }
 
 /**
@@ -65,7 +74,7 @@ export function MarketStats({
   minFees,
 }: {
   refreshing: boolean;
-  stats: { total: number; totalVolume: number; liveCount: number } | null;
+  stats: { total: number; totalVolume: number | null; liveCount: number } | null;
   timeframe: Timeframe;
   /** selectionLabel(dexes, quotes): null when every DEX and quote is selected. */
   narrowed: string | null;
@@ -86,8 +95,11 @@ export function MarketStats({
             <b>{stats.total}</b>
             <span className="stat-label">{stats.total === 1 ? 'asset' : 'assets'}</span>
           </span>
-          <span className="stat stat-vol" title={`Sum of live (≤ 60 s) token-level volume for the selected timeframe over ${stats.liveCount} assets with live data. ${tokenVolumeText(families)}`}>
-            <b>{formatUsdCompact(stats.totalVolume)}</b>
+          <span
+            className="stat stat-vol"
+            title={hasTokenMarket(timeframe) ? `Sum of live (≤ 60 s) token-level volume for the selected timeframe over ${stats.liveCount} assets with live data. ${tokenVolumeText(families)}` : tokenWindowUnavailable(timeframe)}
+          >
+            <b>{hasTokenMarket(timeframe) ? formatUsdCompact(stats.totalVolume) : '—'}</b>
             <span className="stat-label">{TIMEFRAME_SHORT[timeframe]} token volume</span>
           </span>
         </>
@@ -267,7 +279,7 @@ export function MarketsPage() {
             </button>
             <input type="search" placeholder="Search symbol, name or mint" value={search} onChange={(e) => setSearch(e.target.value)} aria-label="Search assets" maxLength={64} />
           </label>
-          <SortMenu timeframe={timeframe} dexes={dexes} quotes={quotes} sort={sort} direction={direction} onChange={onSort} />
+          <SortMenu timeframe={timeframe} dexes={dexes} quotes={quotes} sort={sort} requested={savedSort} direction={direction} onChange={onSort} />
           <FiltersPanel timeframe={timeframe} values={filterValues} options={filters.data ?? undefined} resultCount={total} onChange={onFilterChange} onClear={clearSecondary} />
           <MarketStats
             refreshing={refreshing}

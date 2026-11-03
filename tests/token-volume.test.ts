@@ -50,8 +50,8 @@ describe('Jupiter batch attribution', () => {
     const rows = await provider([stranger, other, pstRaw()]).getTokenStats([PST, OTHER, THIRD]);
     const byMint = new Map(rows.map((r) => [r.mint, r]));
     expect([...byMint.keys()].sort()).toEqual([OTHER, PST].sort());
-    expect(byMint.get(PST)!.volume).toEqual({ '5m': 0, '1h': 150201.2697631897 + 102247.37687113347, '6h': 1512784.4625018947 + 105175.82113890893, '24h': 1648904.0750131162 + 112600.6247671782 });
-    expect(byMint.get(OTHER)!.volume).toEqual({ '5m': 3, '1h': 30, '6h': 300, '24h': 3000 });
+    expect(byMint.get(PST)!.volume).toEqual({ '5m': 0, '15m': null, '30m': null, '1h': 150201.2697631897 + 102247.37687113347, '6h': 1512784.4625018947 + 105175.82113890893, '24h': 1648904.0750131162 + 112600.6247671782 });
+    expect(byMint.get(OTHER)!.volume).toEqual({ '5m': 3, '15m': null, '30m': null, '1h': 30, '6h': 300, '24h': 3000 });
     // Through the live core: THIRD gets no stats (—), never a neighbour's.
     const tokens = new FakeTokenProvider();
     for (const r of rows) tokens.stats.set(r.mint, r);
@@ -75,7 +75,7 @@ describe('Jupiter batch attribution', () => {
 describe('Jupiter window mapping and volume definition', () => {
   it('5M reads only stats5m, 1H only stats1h, 6H only stats6h, 24H only stats24h — buy + sell volume, never volumeChange or liquidity', () => {
     const s = normalizeJupiterStats({ id: PST, updatedAt: iso(NOW), liquidity: 9e9, stats5m: win(1, 2, { volumeChange: 5e6 }), stats1h: win(10, 20, { volumeChange: 5e6 }), stats6h: win(100, 200), stats24h: win(1000, 2000) }, NOW)!;
-    expect(s.volume).toEqual({ '5m': 3, '1h': 30, '6h': 300, '24h': 3000 });
+    expect(s.volume).toEqual({ '5m': 3, '15m': null, '30m': null, '1h': 30, '6h': 300, '24h': 3000 });
   });
 
   it('no longer-window fallback: a 5M window without trades is 0 (Jupiter omits buy / sell volume), never the 1H figure', () => {
@@ -106,22 +106,22 @@ describe('Jupiter source sanity', () => {
     expect(NESTED_VOLUME_TOLERANCE).toEqual({ ratio: 1.1, usd: 100 });
     // The reported pattern: 5M $150k, 1H $0, 6H / 24H $4k.
     const bad = normalizeJupiterStats({ id: PST, updatedAt: iso(NOW - 5_000), stats5m: win(150_000, 0), stats1h: win(0, 0), stats6h: win(2_000, 2_000), stats24h: win(2_000, 2_000) }, NOW)!;
-    expect(bad.volume).toEqual({ '5m': null, '1h': null, '6h': null, '24h': null });
+    expect(bad.volume).toEqual({ '5m': null, '15m': null, '30m': null, '1h': null, '6h': null, '24h': null });
     expect(bad.volumeInconsistent).toEqual(['5m', '1h', '6h', '24h']);
     // Only the contradicting pair: 6H above 24H withholds those two, 5M / 1H stay.
-    expect(inconsistentWindows({ '5m': 10, '1h': 50, '6h': 9_000, '24h': 4_000 })).toEqual(['6h', '24h']);
+    expect(inconsistentWindows({ '5m': 10, '15m': null, '30m': null, '1h': 50, '6h': 9_000, '24h': 4_000 })).toEqual(['6h', '24h']);
     // Asynchronous updates: 5M a little above 1H (within 10 % + $100) is not a contradiction.
-    expect(inconsistentWindows({ '5m': 1_050, '1h': 1_000, '6h': 1_000, '24h': 1_000 })).toEqual([]);
-    expect(inconsistentWindows({ '5m': 150, '1h': 60, '6h': 60, '24h': 60 })).toEqual([]);
+    expect(inconsistentWindows({ '5m': 1_050, '15m': null, '30m': null, '1h': 1_000, '6h': 1_000, '24h': 1_000 })).toEqual([]);
+    expect(inconsistentWindows({ '5m': 150, '15m': null, '30m': null, '1h': 60, '6h': 60, '24h': 60 })).toEqual([]);
   });
 
   it('a window whose figure comes from an update older than the window no longer describes it: withheld; an empty stale window stays 0', () => {
     const old = normalizeJupiterStats({ id: PST, updatedAt: iso(NOW - 6 * 60_000), stats5m: win(5_000, 0), stats1h: win(5_000, 1_000), stats6h: win(9_000, 1_000), stats24h: win(9_000, 1_000) }, NOW)!;
-    expect(old.volume).toEqual({ '5m': null, '1h': 6_000, '6h': 10_000, '24h': 10_000 });
+    expect(old.volume).toEqual({ '5m': null, '15m': null, '30m': null, '1h': 6_000, '6h': 10_000, '24h': 10_000 });
     expect(old.volumeStale).toEqual(['5m']);
-    expect(staleWindows({ '5m': 0, '1h': 10, '6h': 10, '24h': 10 }, NOW - 2 * 3_600_000, NOW)).toEqual(['1h']);
-    expect(staleWindows({ '5m': 0, '1h': 0, '6h': 0, '24h': 0 }, NOW - 30 * 86_400_000, NOW)).toEqual([]);
-    expect(staleWindows({ '5m': 9, '1h': 9, '6h': 9, '24h': 9 }, null, NOW)).toEqual([]);
+    expect(staleWindows({ '5m': 0, '15m': null, '30m': null, '1h': 10, '6h': 10, '24h': 10 }, NOW - 2 * 3_600_000, NOW)).toEqual(['1h']);
+    expect(staleWindows({ '5m': 0, '15m': null, '30m': null, '1h': 0, '6h': 0, '24h': 0 }, NOW - 30 * 86_400_000, NOW)).toEqual([]);
+    expect(staleWindows({ '5m': 9, '15m': null, '30m': null, '1h': 9, '6h': 9, '24h': 9 }, null, NOW)).toEqual([]);
   });
 
   it("the check compares Jupiter's own windows only: token volume far above (zero) tracked DEX volume is shown", async () => {

@@ -100,7 +100,7 @@ describe('DEX enrichment (Raydium, Orca, Meteora)', () => {
     const [adaptive, fixed, solFirst] = orca.map((r) => normalizeOrcaPool(r, 1)!);
     expect(adaptive!.enrichment).toMatchObject({ poolType: 'Whirlpool', feeInfo: { feeRatePct: 0.3, feeModel: 'dynamic', variableFee: 'adaptive', tickSpacing: 64 } });
     expect(adaptive!.market?.fees?.['24h']).toEqual({ usd: Number((orca[0]!['stats'] as Record<string, { fees: string }>)['24h']!.fees), estimated: false });
-    expect(adaptive!.market?.volume).toMatchObject({ '5m': null, '1h': null, '6h': null });
+    expect(adaptive!.market?.volume).toMatchObject({ '5m': null, '15m': null, '30m': null, '1h': null, '6h': null });
     expect(fixed!.enrichment?.feeInfo).toMatchObject({ feeRatePct: 0.16, feeModel: 'fixed', variableFee: null });
     // Orca lists SOL first for SOL/PLTRx; sides are taken by mint, USD price only from a USDC side.
     expect(solFirst).toMatchObject({ base: { mint: WSOL }, quote: { mint: PLTRX } });
@@ -113,7 +113,7 @@ describe('DEX enrichment (Raydium, Orca, Meteora)', () => {
   });
 
   it('Meteora DLMM: reported 1h/24h fees; 5m/6h volume AND fees from the history buckets (actual collected fees, never volume × rate)', () => {
-    const windows = { m5: { volume: 1_000, fees: 0.37, start: 1_792_000_000, end: 1_792_000_300 }, h6: { volume: 20_000, fees: 7.9, start: 1_791_978_700, end: 1_792_000_300, buckets: 72 } };
+    const windows = { m5: { volume: 1_000, fees: 0.37, start: 1_792_000_000, end: 1_792_000_300 }, m15: null, m30: null, h6: { volume: 20_000, fees: 7.9, start: 1_791_978_700, end: 1_792_000_300, buckets: 72 } };
     const p = normalizeMeteoraPool(meteoraPool as never, 1, windows);
     const f = meteoraPool as { fees: Record<string, number> };
     expect(p.market?.fees?.['1h']).toEqual({ usd: f.fees['1h'], estimated: false });
@@ -128,20 +128,20 @@ describe('DEX enrichment (Raydium, Orca, Meteora)', () => {
     expect(none.market?.fees?.['5m']).toBeUndefined();
     expect(none.market?.fees?.['6h']).toBeUndefined();
     // No volume means no fees (exact, not an estimate).
-    expect(meteoraFees(meteoraPool as never, { '5m': 0, '1h': 5, '6h': null, '24h': 9 })?.['5m']).toEqual({ usd: 0, estimated: false });
+    expect(meteoraFees(meteoraPool as never, { '5m': 0, '15m': null, '30m': null, '1h': 5, '6h': null, '24h': 9 })?.['5m']).toEqual({ usd: 0, estimated: false });
     expect(p.enrichment).toMatchObject({ poolType: 'DLMM', binStep: (meteoraPool as { pool_config: { bin_step: number } }).pool_config.bin_step, feeInfo: { feeModel: 'dynamic' } });
     expect(dexInfoSummary({ poolType: 'DLMM', binStep: 10, tickSpacing: null, feeRatePct: 0.1, variableFee: 'dynamic' })).toBe('DLMM · Bin 10 · 0.10%');
   });
 });
 
 describe('pool fees per timeframe', () => {
-  const vols = { '5m': 100, '1h': 1_000, '6h': 5_000, '24h': 20_000 };
+  const vols = { '5m': 100, '15m': null, '30m': null, '1h': 1_000, '6h': 5_000, '24h': 20_000 };
   it('reported fees win; fixed-rate pools get labelled estimates; dynamic and unknown stay —', () => {
     const fixed = poolFees({ '24h': { usd: 49, estimated: false } }, vols, { kind: 'fixed', ratePct: 0.25 });
-    expect(fixed).toEqual({ '5m': { usd: 0.25, estimated: true }, '1h': { usd: 2.5, estimated: true }, '6h': { usd: 12.5, estimated: true }, '24h': { usd: 49, estimated: false } });
+    expect(fixed).toEqual({ '5m': { usd: 0.25, estimated: true }, '15m': null, '30m': null, '1h': { usd: 2.5, estimated: true }, '6h': { usd: 12.5, estimated: true }, '24h': { usd: 49, estimated: false } });
     const dynamic = poolFees({ '24h': { usd: 60, estimated: false } }, vols, { kind: 'dynamic', ratePct: 0.3 });
-    expect(dynamic).toEqual({ '5m': null, '1h': null, '6h': null, '24h': { usd: 60, estimated: false } });
-    expect(poolFees(null, vols, null)).toEqual({ '5m': null, '1h': null, '6h': null, '24h': null });
+    expect(dynamic).toEqual({ '5m': null, '15m': null, '30m': null, '1h': null, '6h': null, '24h': { usd: 60, estimated: false } });
+    expect(poolFees(null, vols, null)).toEqual({ '5m': null, '15m': null, '30m': null, '1h': null, '6h': null, '24h': null });
     expect(poolFees(null, { ...vols, '1h': null }, { kind: 'fixed', ratePct: 0.25 })['1h']).toBeNull();
   });
 
@@ -284,15 +284,15 @@ const basePool: PoolView = {
   quoteKind: 'USDC',
   measured: true,
   liveAt: Date.now() - 43_000,
-  volumes: { '5m': 100, '1h': 1_000, '6h': 5_000, '24h': 20_000 },
-  fees: { '5m': { usd: 0.25, estimated: true }, '1h': null, '6h': null, '24h': { usd: 50, estimated: false } },
+  volumes: { '5m': 100, '15m': null, '30m': null, '1h': 1_000, '6h': 5_000, '24h': 20_000 },
+  fees: { '5m': { usd: 0.25, estimated: true }, '15m': null, '30m': null, '1h': null, '6h': null, '24h': { usd: 50, estimated: false } },
   onchain: [],
   warming: [],
   windowsDown: false,
   unverified: [],
   feeModel: { kind: 'fixed', ratePct: 0.25 },
   lpFeeShare: 0.84,
-  windowSource: { '5m': 'onchain', '1h': 'onchain', '6h': 'onchain', '24h': 'api' },
+  windowSource: { '5m': 'onchain', '15m': null, '30m': null, '1h': 'onchain', '6h': 'onchain', '24h': 'api' },
   lp: null,
   lpReason: null,
   warmingObservedMs: {},

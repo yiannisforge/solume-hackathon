@@ -14,11 +14,11 @@ import { LP_MIN_UNIVERSE_POOLS, LP_VENUES, MIN_SCORE_LIQUIDITY_USD, bestAmongVen
 import { NOT_MONITORED_REASON } from '../../shared/venues';
 import type { UnderlyingUnavailable, UnderlyingView } from '../../shared/underlying';
 import { mapUnderlying, type UnderlyingMapping } from '../underlying/mapping';
-import { LIVE_MAX_AGE_MS, LP_SORT_ALIASES, TIMEFRAMES, TIMEFRAME_LABEL_SHORT, type Timeframe, parsePoolSort, parseVenueSort, type AssetSortField } from '../../shared/domain';
+import { LIVE_MAX_AGE_MS, LP_SORT_ALIASES, TIMEFRAMES, TIMEFRAME_LABEL_SHORT, hasTokenMarket, type Timeframe, type TokenTimeframe, parsePoolSort, parseVenueSort, type AssetSortField } from '../../shared/domain';
 import { dexDisplayName, dexFamily, dexFamilyName, displayPair, isEligiblePool } from '../../shared/eligibility';
 import { computeVolumeSplit, selectMeteoraPools, type SplitPoolInput } from '../../shared/markets';
 import { TRACKED_FAMILIES, isTrackedFamily, selectVenuePools, parseDexParam, parseQuoteParam } from '../../shared/venues';
-import { dexInfoSummary, poolFees, poolLinks, type FeeModel } from '../../shared/pools';
+import { NO_FEES, dexInfoSummary, poolFees, poolLinks, type FeeModel } from '../../shared/pools';
 import type { AppConfig, DexScope } from '../config';
 import { tokenLinks } from './links';
 import { poolsForMints, presentFeeInfo, sourceEnrichmentStatement, type PoolWithStateRow } from '../db/pools';
@@ -59,7 +59,7 @@ export function underlyingFallback(m: UnderlyingMapping, reason: UnderlyingUnava
 /** Headline tokens kept live per list request (all assets with markets fit; "include all" is capped). */
 const MAX_LIVE_TOKENS = 400;
 /** The longest a stored (cron) token volume still orders an asset that is not live: the window's own length. */
-const STORED_VOLUME_MAX_AGE_MS: Record<Timeframe, number> = { '5m': 5 * 60_000, '1h': 3_600_000, '6h': 6 * 3_600_000, '24h': 24 * 3_600_000 };
+const STORED_VOLUME_MAX_AGE_MS: Record<TokenTimeframe, number> = { '5m': 5 * 60_000, '1h': 3_600_000, '6h': 6 * 3_600_000, '24h': 24 * 3_600_000 };
 
 const isLive = (at: number | null | undefined, now: number) => at !== null && at !== undefined && now - at <= LIVE_MAX_AGE_MS;
 
@@ -210,7 +210,7 @@ function poolView(r: PoolWithStateRow, mint: string, symbol: string, liveRaw: Li
   // Fees shown are always LP-attributable: Meteora reports LP fees (protocol share separate); Raydium / Orca figures
   // (API 24 h, on-chain swap events, fixed-rate estimates) are TOTAL swap fees, so they are scaled by the pool's LP
   // share — and withheld (—) when that share is unknown (e.g. LaunchLab creator fees) rather than overstated.
-  const rawFees = live ? poolFees(live.fees, volumes, model) : { '5m': null, '1h': null, '6h': null, '24h': null };
+  const rawFees = live ? poolFees(live.fees, volumes, model) : NO_FEES;
   // Orca on-chain windows already carry the exact lp_fee per swap: no share to apply there.
   const exactLp = (t: Timeframe) => live?.windowLpAttributed === true && live.windowStatus?.[t] !== undefined;
   const fees = family === 'meteora' ? rawFees : (Object.fromEntries(TIMEFRAMES.map((t) => [t, rawFees[t] && (exactLp(t) || lpFeeShare !== null) ? { usd: exactLp(t) ? rawFees[t]!.usd : rawFees[t]!.usd * lpFeeShare!, estimated: rawFees[t]!.estimated } : null])) as PoolView['fees']);
@@ -324,10 +324,13 @@ function rankValue(r: AssetWithRanking, live: LiveResponse, q: AssetListQuery, d
   const tf = q.timeframe;
   switch (q.sort) {
     case 'volume':
-      // Not live: the stored figure orders the asset only while it still describes its window (a 5M volume fetched
-      // 20 minutes ago describes nothing now); otherwise it sorts with the unavailable values, last.
+      // Token volume exists only for the token-market source's windows: at 15M / 30M every asset is unavailable (no
+      // ranking from another window). Not live: the stored figure orders the asset only while it still describes its
+      // window (a 5M volume fetched 20 minutes ago describes nothing now); otherwise it sorts with the unavailable, last.
+      if (!hasTokenMarket(tf)) return null;
       return t ? t.volume[tf] : r.t_at !== null && live.now - r.t_at <= STORED_VOLUME_MAX_AGE_MS[tf] ? r[`t_vol_${tf}` as const] : null;
     case 'change':
+      if (!hasTokenMarket(tf)) return null;
       return t ? t.priceChange[tf] : r[`t_chg_${tf}` as const];
     case 'price':
       return t ? t.priceUsd : r.t_price;
@@ -509,7 +512,7 @@ function assetItem(
     // Structural presence of the DEXes switched on only (a sleeping DEX's pools are not described).
     dexes: dexPresence(r).filter((d) => !asleep(d.dexId, config)),
     split,
-    sparkline: sparklineFor(r, tf),
+    sparkline: sparklineFor(r, tf, now),
     transferFee: mapTransferFee(r),
     bestLpSol: bestLpFor(r, live, rows, 'SOL'),
     bestLpUsdc: bestLpFor(r, live, rows, 'USDC'),
@@ -624,13 +627,13 @@ export async function listAssetsLive(
   const t = merged.now;
   currentTf = tf;
 
-  let totalVolume = 0;
+  let totalVolume: number | null = hasTokenMarket(tf) ? 0 : null;
   let liveCount = 0;
   for (const r of rows) {
     const tok = tokens[r.mint];
     if (tok?.stats && isLive(tok.at, t)) {
       liveCount++;
-      totalVolume += tok.stats.volume[tf] ?? 0;
+      if (totalVolume !== null) totalVolume += tok.stats.volume[tf] ?? 0;
     }
   }
   return {

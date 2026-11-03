@@ -10,7 +10,7 @@
  * sellVolume and priceChange (percent), plus usdPrice and liquidity.
  */
 import { z } from 'zod';
-import type { Timeframe } from '../../../shared/domain';
+import { TOKEN_MARKET_TIMEFRAMES, type Timeframe, type TokenTimeframe } from '../../../shared/domain';
 import type { HttpClient } from '../../lib/http';
 import type { RequestGate } from '../../lib/rate-budget';
 import { isSolanaAddress, num, parseTime } from '../../lib/util';
@@ -54,7 +54,8 @@ const tokenSchema = z.object({
   stats24h: windowSchema,
 });
 
-const WINDOW_KEYS: Record<Timeframe, 'stats5m' | 'stats1h' | 'stats6h' | 'stats24h'> = {
+/** Jupiter's windows. It has none for 15M / 30M: those stay null (unavailable), never derived from another window. */
+const WINDOW_KEYS: Record<TokenTimeframe, 'stats5m' | 'stats1h' | 'stats6h' | 'stats24h'> = {
   '5m': 'stats5m',
   '1h': 'stats1h',
   '6h': 'stats6h',
@@ -67,7 +68,7 @@ const WINDOW_KEYS: Record<Timeframe, 'stats5m' | 'stats1h' | 'stats6h' | 'stats2
  * by a little; beyond this tolerance the figures contradict each other.
  */
 export const NESTED_VOLUME_TOLERANCE = { ratio: 1.1, usd: 100 } as const;
-const NESTED: readonly Timeframe[] = ['5m', '1h', '6h', '24h'];
+const NESTED: readonly TokenTimeframe[] = TOKEN_MARKET_TIMEFRAMES;
 
 /**
  * Windows involved in a gross contradiction (a shorter window's volume above a longer one's beyond the tolerance):
@@ -90,7 +91,7 @@ export function inconsistentWindows(volume: Readonly<Record<Timeframe, number | 
   return NESTED.filter((tf) => bad.has(tf));
 }
 
-const WINDOW_MS: Record<Timeframe, number> = { '5m': 5 * 60_000, '1h': 3_600_000, '6h': 6 * 3_600_000, '24h': 24 * 3_600_000 };
+const WINDOW_MS: Record<TokenTimeframe, number> = { '5m': 5 * 60_000, '1h': 3_600_000, '6h': 6 * 3_600_000, '24h': 24 * 3_600_000 };
 
 /**
  * Jupiter computes a token's windows when it updates the token (`updatedAt`). A window reporting volume from an update
@@ -107,11 +108,12 @@ export function normalizeJupiterStats(raw: unknown, capturedAt: number): TokenMa
   const parsed = tokenSchema.safeParse(raw);
   if (!parsed.success || !isSolanaAddress(parsed.data.id)) return null;
   const t = parsed.data;
-  const volume = {} as Record<Timeframe, number | null>;
-  const priceChange = {} as Record<Timeframe, number | null>;
+  // 15M / 30M: Jupiter exposes no such window — unavailable (null), never estimated from another window.
+  const volume: Record<Timeframe, number | null> = { '5m': null, '15m': null, '30m': null, '1h': null, '6h': null, '24h': null };
+  const priceChange: Record<Timeframe, number | null> = { '5m': null, '15m': null, '30m': null, '1h': null, '6h': null, '24h': null };
   // Each timeframe reads only its own window (5M stats5m, 1H stats1h, 6H stats6h, 24H stats24h): buy + sell volume,
   // never volumeChange, liquidity or another window — and no window ever stands in for a missing one.
-  for (const tf of Object.keys(WINDOW_KEYS) as Timeframe[]) {
+  for (const tf of TOKEN_MARKET_TIMEFRAMES) {
     const w = t[WINDOW_KEYS[tf]];
     // A missing window means "no trades in that window" for Jupiter (sampled: never absent while a shorter window traded); 0 volume.
     volume[tf] = w ? (num(w.buyVolume) ?? 0) + (num(w.sellVolume) ?? 0) : 0;

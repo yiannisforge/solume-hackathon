@@ -1,15 +1,17 @@
-import { TIMEFRAMES, type Timeframe } from '../../shared/domain';
+import { TIMEFRAMES, TIMEFRAME_LABEL_SHORT, type Timeframe } from '../../shared/domain';
 
 export const TIMEFRAME_LABELS: Record<Timeframe, string> = {
   '5m': '5 minutes',
+  '15m': '15 minutes',
+  '30m': '30 minutes',
   '1h': '1 hour',
   '6h': '6 hours',
   '24h': '24 hours',
 };
 
-export const TIMEFRAME_SHORT: Record<Timeframe, string> = { '5m': '5M', '1h': '1H', '6h': '6H', '24h': '24H' };
+export const TIMEFRAME_SHORT: Record<Timeframe, string> = TIMEFRAME_LABEL_SHORT;
 
-/** The single global timeframe control for the Markets screen: compact 5M / 1H / 6H / 24H buttons. */
+/** The single global timeframe control for the Markets screen: compact 5M / 15M / 30M / 1H / 6H / 24H buttons. */
 export function TimeframeSelect({ value, onChange }: { value: Timeframe; onChange: (tf: Timeframe) => void }) {
   return (
     <div className="tf-select" role="group" aria-label="Timeframe">

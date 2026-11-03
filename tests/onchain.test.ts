@@ -1215,7 +1215,7 @@ describe('on-chain collector', () => {
       await h.c.tick();
     }
     const w = h.c.windows(POOLS.ttwoUsdc)!;
-    expect(w.status).toEqual({ '5m': 'complete', '1h': 'complete', '6h': 'complete' });
+    expect(w.status).toEqual({ '5m': 'complete', '15m': 'complete', '30m': 'complete', '1h': 'complete', '6h': 'complete' });
     expect(h.c.stats.backfilledGaps).toBe(1);
     // Restored minutes carry the volume: ~360 minutes × $100 in the 6H window (less the ~80 s since the checkpoint, which saw no swaps).
     expect(w.volume['6h']).toBeGreaterThan(35_500);
@@ -1324,7 +1324,7 @@ describe('on-chain collector', () => {
     const sock = h.sockets[0]!;
     const sub = sock.confirmAll().get(POOLS.ttwoUsdc)!;
     // Just subscribed: no window is complete yet.
-    expect(h.c.windows(POOLS.ttwoUsdc)?.status).toEqual({ '5m': 'warming', '1h': 'warming', '6h': 'warming' });
+    expect(h.c.windows(POOLS.ttwoUsdc)?.status).toEqual({ '5m': 'warming', '15m': 'warming', '30m': 'warming', '1h': 'warming', '6h': 'warming' });
     h.advance(15_000);
     sock.pong();
     await h.c.tick();
@@ -1338,7 +1338,7 @@ describe('on-chain collector', () => {
       await h.c.tick();
     }
     const w = h.c.windows(POOLS.ttwoUsdc)!;
-    expect(w.status).toEqual({ '5m': 'complete', '1h': 'warming', '6h': 'warming' });
+    expect(w.status).toEqual({ '5m': 'complete', '15m': 'warming', '30m': 'warming', '1h': 'warming', '6h': 'warming' });
     expect(w.volume['5m']).toBeCloseTo(usdcValue, 6);
     expect(w.volume['1h']).toBeNull();
     expect(w.fees['5m']).toMatchObject({ estimated: false });

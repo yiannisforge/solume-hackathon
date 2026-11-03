@@ -19,7 +19,7 @@ export interface BatchSummary {
   /** A refresh of an already shown batch is in flight. */
   refreshing: boolean;
   /** Toolbar figures (taken from the first batch). */
-  stats: { totalVolume: number; liveCount: number; lpReady: boolean; timeframe: Timeframe } | null;
+  stats: { totalVolume: number | null; liveCount: number; lpReady: boolean; timeframe: Timeframe } | null;
   reload: () => void;
 }
 

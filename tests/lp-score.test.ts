@@ -154,7 +154,7 @@ const live = (o: Partial<LivePool> & { dexId: string }): LivePool => ({
   missingWindows: [],
   baseMint: 'ASSET',
   quoteMint: USDC,
-  volume: { '5m': 500, '1h': 6_000, '6h': 30_000, '24h': 100_000 },
+  volume: { '5m': 500, '15m': null, '30m': null, '1h': 6_000, '6h': 30_000, '24h': 100_000 },
   fees: null,
   windows: null,
   liquidityUsd: 50_000,
@@ -182,7 +182,7 @@ describe('LP fee source precedence', () => {
 
   it('a stale / unverified / warming collector window → no score, even though a fixed-fee estimate would be possible', () => {
     for (const st of ['unverified', 'warming'] as const) {
-      const p = live({ dexId: 'orca', enrichment: raydiumEnrichment as unknown as LivePool['enrichment'], fees: {}, windowStatus: { '1h': st }, volume: { '5m': null, '1h': null, '6h': null, '24h': 100_000 } });
+      const p = live({ dexId: 'orca', enrichment: raydiumEnrichment as unknown as LivePool['enrichment'], fees: {}, windowStatus: { '1h': st }, volume: { '5m': null, '15m': null, '30m': null, '1h': null, '6h': null, '24h': 100_000 } });
       const i = lpInputFor(p, '1h')!;
       expect(i.lpFees).toBeNull();
       expect(scoreUniverse([i, ...background]).has('P')).toBe(false);
@@ -212,9 +212,9 @@ describe('LP fee source precedence', () => {
   it('the timeframe changes the score (different windows, different ranking)', () => {
     // P is the most fee-efficient pool over the last hour but an average one over 24h.
     const pools = [
-      live({ address: 'P', dexId: 'meteora', fees: { '1h': { usd: 60, estimated: false }, '24h': { usd: 120, estimated: false } }, volume: { '5m': null, '1h': 30_000, '6h': null, '24h': 60_000 } }),
+      live({ address: 'P', dexId: 'meteora', fees: { '1h': { usd: 60, estimated: false }, '24h': { usd: 120, estimated: false } }, volume: { '5m': null, '15m': null, '30m': null, '1h': 30_000, '6h': null, '24h': 60_000 } }),
       ...Array.from({ length: 10 }, (_, i) =>
-        live({ address: `Q${i}`, dexId: 'meteora', fees: { '1h': { usd: 2, estimated: false }, '24h': { usd: 200 + i * 20, estimated: false } }, volume: { '5m': null, '1h': 1_000, '6h': null, '24h': 100_000 + i * 10_000 } }),
+        live({ address: `Q${i}`, dexId: 'meteora', fees: { '1h': { usd: 2, estimated: false }, '24h': { usd: 200 + i * 20, estimated: false } }, volume: { '5m': null, '15m': null, '30m': null, '1h': 1_000, '6h': null, '24h': 100_000 + i * 10_000 } }),
       ),
     ];
     const score = (tf: Timeframe) => scoreUniverse(pools.map((p) => lpInputFor(p, tf)!)).get('P')?.score;
@@ -590,8 +590,8 @@ describe('LP score UI', () => {
       quoteKind: 'USDC',
       measured: true,
       liveAt: Date.now() - 5_000,
-      volumes: { '5m': null, '1h': 20_000, '6h': null, '24h': 90_000 },
-      fees: { '5m': null, '1h': { usd: 68, estimated: false }, '6h': null, '24h': null },
+      volumes: { '5m': null, '15m': null, '30m': null, '1h': 20_000, '6h': null, '24h': 90_000 },
+      fees: { '5m': null, '15m': null, '30m': null, '1h': { usd: 68, estimated: false }, '6h': null, '24h': null },
       onchain: [],
       warming: [],
       unverified: [],

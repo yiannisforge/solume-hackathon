@@ -153,7 +153,7 @@ describe('free pool sources (Meteora Data API, Raydium API)', () => {
     const last = complete[complete.length - 1]!;
     expect(w.m5).toEqual({ volume: last.volume, fees: last.fees, start: fx.end_time - 300, end: fx.end_time });
     // Without the newest complete bucket (history lagging) nothing is produced rather than a short window.
-    expect(windowsFromHistory(fx.data.filter((b) => b.timestamp !== fx.end_time - 300), nowMs)).toEqual({ m5: null, h6: null });
+    expect(windowsFromHistory(fx.data.filter((b) => b.timestamp !== fx.end_time - 300), nowMs)).toEqual({ m5: null, m15: null, m30: null, h6: null });
     // The in-progress bucket (cumulative to the fetch) is added to 6h but never to 5m, which stays the last complete interval.
     const withPartial = fx.data.map((b) => (b.timestamp === fx.end_time ? { ...b, volume: 1_234.5, fees: 0.4321 } : b));
     const wp = windowsFromHistory(withPartial, nowMs);

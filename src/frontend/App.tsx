@@ -42,7 +42,7 @@ function StatusPill() {
   return (
     <span
       className={`status-pill ${state.live ? 'is-live' : 'is-refreshing'}`}
-      title={`Live · Xs = data freshness: every current value on screen was fetched within the last 60 seconds (X = the oldest). Updating = a replacement is on its way and still-fresh values stay visible.${win ? ` ${win}: the Meteora pool figures at 5M measure the last complete 5-minute interval, which ended before the fetch — not a rolling 5 minutes ending now.` : ''}`}
+      title={`Live · Xs = data freshness: every current value on screen was fetched within the last 60 seconds (X = the oldest). Updating = a replacement is on its way and still-fresh values stay visible.${win ? ` ${win}: the Meteora pool figures at 5M / 15M / 30M measure the last 1 / 3 / 6 complete 5-minute intervals, which ended before the fetch — not a rolling window ending now.` : ''}`}
     >
       <span className="dot" />
       <span className="pill-label">{state.label}</span>

@@ -194,7 +194,7 @@ const livePool = (over: Partial<LivePool>): LivePool => ({
   missingWindows: [],
   baseMint: 'ASSET',
   quoteMint: USDC,
-  volume: { '5m': 100, '1h': 1_000, '6h': 5_000, '24h': 20_000 },
+  volume: { '5m': 100, '15m': null, '30m': null, '1h': 1_000, '6h': 5_000, '24h': 20_000 },
   fees: { '1h': { usd: 2.5, estimated: false }, '24h': { usd: 50, estimated: false } },
   windows: null,
   liquidityUsd: 10_000,
@@ -210,12 +210,12 @@ describe('LP-attributable fee inputs per venue and timeframe', () => {
     expect(complete.lpFees).toEqual({ usd: 2.5 * 0.84, source: 'onchain', estimated: false });
     expect(isScoreable(complete)).toBe(true);
     for (const st of ['warming', 'unverified'] as const) {
-      const p = lpInputFor(livePool({ windowStatus: { '1h': st }, volume: { '5m': null, '1h': null, '6h': null, '24h': 20_000 }, fees: { '24h': { usd: 50, estimated: false } } }), '1h')!;
+      const p = lpInputFor(livePool({ windowStatus: { '1h': st }, volume: { '5m': null, '15m': null, '30m': null, '1h': null, '6h': null, '24h': 20_000 }, fees: { '24h': { usd: 50, estimated: false } } }), '1h')!;
       expect(p.lpFees).toBeNull();
       expect(isScoreable(p)).toBe(false);
     }
     // Not monitored: no window status, no 1H figure from the API → never volume × rate.
-    const unmonitored = lpInputFor(livePool({ volume: { '5m': null, '1h': null, '6h': null, '24h': 20_000 }, fees: { '24h': { usd: 50, estimated: false } } }), '1h')!;
+    const unmonitored = lpInputFor(livePool({ volume: { '5m': null, '15m': null, '30m': null, '1h': null, '6h': null, '24h': 20_000 }, fees: { '24h': { usd: 50, estimated: false } } }), '1h')!;
     expect(unmonitored.lpFees).toBeNull();
     expect(isScoreable(unmonitored)).toBe(false);
   });
@@ -256,7 +256,7 @@ describe('LP-attributable fee inputs per venue and timeframe', () => {
     expect(plain.enrichment?.feeInfo).toMatchObject({ lpFeeShare: 0.84, feeModel: 'fixed' });
     expect(creator.market?.fees?.['24h']).toEqual({ usd: 250, estimated: false }); // the trade-fee bucket (0.25 % of volume), creator fee not in it
     // Same trade-fee basis → identical 24H LP inputs and identical scores, creator fee or not.
-    const toLive = (p: typeof creator): LivePool => livePool({ address: p.address, dexId: p.dexId, volume: { '5m': null, '1h': null, '6h': null, '24h': 100_000 }, fees: { '24h': { usd: 250, estimated: false } }, liquidityUsd: 50_000, enrichment: p.enrichment ?? null });
+    const toLive = (p: typeof creator): LivePool => livePool({ address: p.address, dexId: p.dexId, volume: { '5m': null, '15m': null, '30m': null, '1h': null, '6h': null, '24h': 100_000 }, fees: { '24h': { usd: 250, estimated: false } }, liquidityUsd: 50_000, enrichment: p.enrichment ?? null });
     const inputs = [lpInputFor(toLive(creator), '24h')!, lpInputFor(toLive(plain), '24h')!];
     expect(inputs[0]!.lpFees).toEqual({ usd: 250 * 0.84, source: 'native', estimated: false });
     expect(inputs[0]!.lpFees).toEqual(inputs[1]!.lpFees);
@@ -264,13 +264,13 @@ describe('LP-attributable fee inputs per venue and timeframe', () => {
     expect(s.get('cp-creator')!.score).toBe(s.get('cp-plain')!.score);
     expect(s.get('cp-creator')!.lpFeesUsd).toBe(210);
     // On-chain: a complete CPMM window's trade fee × share; the creator bucket is excluded at the event level (turnover tests).
-    expect(lpInputFor({ ...toLive(creator), volume: { '5m': null, '1h': 1_000, '6h': null, '24h': 100_000 }, fees: { '1h': { usd: 2.5, estimated: false } }, windowStatus: { '1h': 'complete' } }, '1h')!.lpFees).toEqual({ usd: 2.5 * 0.84, source: 'onchain', estimated: false });
+    expect(lpInputFor({ ...toLive(creator), volume: { '5m': null, '15m': null, '30m': null, '1h': 1_000, '6h': null, '24h': 100_000 }, fees: { '1h': { usd: 2.5, estimated: false } }, windowStatus: { '1h': 'complete' } }, '1h')!.lpFees).toEqual({ usd: 2.5 * 0.84, source: 'onchain', estimated: false });
   });
 
   it('an explicit zero volume is scoreable (idle: score 0) while an unavailable volume is not scoreable', () => {
-    const idle = lpInputFor(livePool({ volume: { '5m': null, '1h': null, '6h': null, '24h': 0 }, fees: { '24h': { usd: 0, estimated: false } } }), '24h')!;
+    const idle = lpInputFor(livePool({ volume: { '5m': null, '15m': null, '30m': null, '1h': null, '6h': null, '24h': 0 }, fees: { '24h': { usd: 0, estimated: false } } }), '24h')!;
     expect(isScoreable(idle)).toBe(true);
-    const unavailable = lpInputFor(livePool({ volume: { '5m': null, '1h': null, '6h': null, '24h': null }, fees: { '24h': { usd: 0, estimated: false } } }), '24h')!;
+    const unavailable = lpInputFor(livePool({ volume: { '5m': null, '15m': null, '30m': null, '1h': null, '6h': null, '24h': null }, fees: { '24h': { usd: 0, estimated: false } } }), '24h')!;
     expect(isScoreable(unavailable)).toBe(false);
     const s = scoreByVenue([idle, unavailable, lpInputFor(livePool({ address: 'busy' }), '24h')!]);
     expect(s.get('p')!.score).toBe(0);
@@ -299,17 +299,24 @@ const T_R_USDC = addr('lpv-t-r-usdc');
 const T_O_SOL = addr('lpv-t-o-sol');
 
 type Windows = NonNullable<LiveDeps['windows']>;
-/** Complete on-chain windows per pool (1h volume given; 5m = /12, 6h = ×5; fees 0.25 % of volume, exact). */
+/** Complete on-chain windows per pool (1h volume given; 5m = /12, 15m = /4, 30m = /2, 6h = ×5; fees 0.25 % of volume, exact). */
 const complete =
   (perPool: Record<string, number>, warming: string[] = []): Windows =>
   (address, now) => {
     const v = perPool[address];
     if (v === undefined) return null;
-    if (warming.includes(address)) return { at: now - 2_000, volume: {}, fees: {}, status: { '5m': 'warming', '1h': 'warming', '6h': 'warming' }, observed: { '1h': 38 * 60_000, '6h': 2 * 3_600_000 + 12 * 60_000, '5m': 60_000 } };
+    if (warming.includes(address))
+      return { at: now - 2_000, volume: {}, fees: {}, status: { '5m': 'warming', '15m': 'warming', '30m': 'warming', '1h': 'warming', '6h': 'warming' }, observed: { '1h': 38 * 60_000, '6h': 2 * 3_600_000 + 12 * 60_000, '5m': 60_000, '15m': 60_000, '30m': 60_000 } };
     const fee = (x: number) => ({ usd: x * 0.0025, estimated: false });
     // Orca pools: the collector hands over the exact lp_fee (already LP-attributable).
     const lpAttributed = address === O_USDC || address === T_O_SOL;
-    return { at: now - 2_000, volume: { '5m': v / 12, '1h': v, '6h': v * 5 }, fees: { '5m': fee(v / 12), '1h': fee(v), '6h': fee(v * 5) }, status: { '5m': 'complete', '1h': 'complete', '6h': 'complete' }, lpAttributed };
+    return {
+      at: now - 2_000,
+      volume: { '5m': v / 12, '15m': v / 4, '30m': v / 2, '1h': v, '6h': v * 5 },
+      fees: { '5m': fee(v / 12), '15m': fee(v / 4), '30m': fee(v / 2), '1h': fee(v), '6h': fee(v * 5) },
+      status: { '5m': 'complete', '15m': 'complete', '30m': 'complete', '1h': 'complete', '6h': 'complete' },
+      lpAttributed,
+    };
   };
 
 /**
@@ -390,7 +397,7 @@ describe('per-venue LP Scores through the API', () => {
     // Orca: the exact emitted lp_fee is the score input and the displayed fee (no × 0.87); the row says so.
     expect(by.get(O_USDC)!.lp!.lpFeesUsd).toBeCloseTo(30_000 * 0.0025, 9);
     expect(by.get(O_USDC)!.fees['1h']!.usd).toBeCloseTo(30_000 * 0.0025, 9);
-    expect(by.get(O_USDC)!.lpFeeExact).toEqual(['5m', '1h', '6h']);
+    expect(by.get(O_USDC)!.lpFeeExact).toEqual(['5m', '15m', '30m', '1h', '6h']);
     expect(by.get(R_USDC)!.lpFeeExact).toEqual([]);
     for (const a of [M_USDC, M_SOL]) expect(by.get(a)!.lp).toMatchObject({ family: 'meteora', universe: 3, feeSource: 'native' });
     // Exact inputs: on-chain total fees × LP share; TVL current; fee efficiency and Vol/TVL from them.
@@ -448,7 +455,7 @@ describe('per-venue LP Scores through the API', () => {
     const by = new Map(res.pools.map((p) => [p.address, p]));
     expect(by.get(R_SOL)!.lp).toBeNull();
     expect(by.get(R_SOL)!.lpReason).toContain('still warming up');
-    expect(by.get(R_SOL)!.warmingObservedMs).toEqual({ '1h': 38 * 60_000, '6h': 2 * 3_600_000 + 12 * 60_000, '5m': 60_000 });
+    expect(by.get(R_SOL)!.warmingObservedMs).toEqual({ '1h': 38 * 60_000, '6h': 2 * 3_600_000 + 12 * 60_000, '5m': 60_000, '15m': 60_000, '30m': 60_000 });
     // The warming pool is outside the Raydium universe: 3 scoreable Raydium pools remain.
     expect(by.get(R_USDC)!.lp!.universe).toBe(3);
     // Dust TVL on Orca (TTWO / SOL TVL $5k → make it $50 via the API): not scoreable, with the reason.
@@ -836,7 +843,7 @@ describe('LP Score rankings: stale-while-revalidate, atomic replacement, restart
   });
 
   it('retained lifetime by timeframe: 5M 10 min, 1H 60 min, 6H 3 h, 24H 6 h — then expired, with when it was last ranked', () => {
-    expect(LP_RETAIN_MS).toEqual({ '5m': 10 * 60_000, '1h': 60 * 60_000, '6h': 3 * 3_600_000, '24h': 6 * 3_600_000 });
+    expect(LP_RETAIN_MS).toEqual({ '5m': 10 * 60_000, '15m': 20 * 60_000, '30m': 30 * 60_000, '1h': 60 * 60_000, '6h': 3 * 3_600_000, '24h': 6 * 3_600_000 });
     const t = 1_800_000_000_000;
     for (const tf of ['5m', '1h', '6h', '24h'] as const) {
       const core = liveCore({ now: () => t });
@@ -866,11 +873,11 @@ describe('LP Score rankings: stale-while-revalidate, atomic replacement, restart
     // The background pass ranked (and checkpointed) every timeframe of every DEX — no request asked for 5M, 6H or 24H.
     // DEX families only: there is no cross-DEX ranking.
     const scopes = ['meteora', 'orca', 'raydium'];
-    const keys = ['5m', '1h', '6h', '24h'].flatMap((tf) => scopes.map((f) => `${RANKING_PREFIX}${tf}:${f}`));
+    const keys = ['5m', '15m', '30m', '1h', '6h', '24h'].flatMap((tf) => scopes.map((f) => `${RANKING_PREFIX}${tf}:${f}`));
     expect([...stored.keys()].filter((k) => !/:\d+$/.test(k)).sort()).toEqual(keys.sort());
     // A new object (deploy): no pool values in memory, nothing fetched yet.
     const fresh = liveCore({ windows: complete(ALL_WINDOWS) });
-    expect(fresh.restoreRankings(decodeRankings(stored))).toBe(12);
+    expect(fresh.restoreRankings(decodeRankings(stored))).toBe(18);
     const u = fresh.lpUniverse('1h');
     for (const f of ['meteora', 'raydium', 'orca']) expect(u.stateByVenue[f]!.status).toBe('refreshing');
     for (const p of before.pools.filter((x) => x.lp)) {
@@ -886,7 +893,7 @@ describe('LP Score rankings: stale-while-revalidate, atomic replacement, restart
     broken.delete(`${RANKING_PREFIX}1h:orca:0`);
     broken.set(`${RANKING_PREFIX}5m:meteora`, { v: 1, tf: '5m' });
     const kept = decodeRankings(broken).map((r) => `${r.tf}:${r.family}`);
-    expect(kept).toHaveLength(10);
+    expect(kept).toHaveLength(16);
     expect(kept).not.toContain('1h:orca');
     expect(kept).not.toContain('5m:meteora');
   });
@@ -1244,7 +1251,7 @@ describe('BEST through the API: a real visible pool, the same score as its DEX c
       for (const [k, v] of Object.entries(encodeRanking(r))) stored.set(k, v);
     };
     const { core } = await seed({ windows: complete(ALL_WINDOWS), saveRanking });
-    expect([...stored.keys()].every((k) => /^lp:rank:v1:(5m|1h|6h|24h):(meteora|raydium|orca)(:\d+)?$/.test(k))).toBe(true);
+    expect([...stored.keys()].every((k) => /^lp:rank:v1:(5m|15m|30m|1h|6h|24h):(meteora|raydium|orca)(:\d+)?$/.test(k))).toBe(true);
     // An earlier version's checkpoint ('overall-usdc', 'meteora+orca-sol').
     const venue = decodeRankings(stored).find((r) => r.tf === '1h' && r.family === 'orca')!;
     for (const family of ['overall-usdc', 'meteora+orca-sol']) for (const [k, v] of Object.entries(encodeRanking({ ...venue, family }))) stored.set(k, v);
@@ -1497,7 +1504,7 @@ describe('Raydium / Orca "0 of 20" regression: a stream outage or an asset witho
     // An earlier version's outage checkpoint: 5M Orca with an empty population.
     for (const [k, v] of Object.entries(encodeRanking({ tf: '5m', family: 'orca', at: Date.now(), universe: 0, pools: [] }))) stored.set(k, v);
     const fresh = liveCore({ windows: complete(ALL_WINDOWS) });
-    expect(fresh.restoreRankings(decodeRankings(stored))).toBe(11);
+    expect(fresh.restoreRankings(decodeRankings(stored))).toBe(17);
     for (const tf of ['1h', '6h', '24h'] as const) {
       const u = fresh.lpUniverse(tf);
       for (const f of ['raydium', 'orca']) {
@@ -1632,5 +1639,81 @@ describe('DEX feature flags: Raydium and Orca asleep (Meteora-only product)', ()
     const all = await seed({ windows: complete(ALL_WINDOWS) });
     const a = (await all.api<AssetListResponse>('/api/assets?timeframe=1h')).items.find((x) => x.mint === NVDAX)!;
     expect(renderToStaticMarkup(createElement(AssetCard, { a, timeframe: '1h', lpReady: true, othersOpen: false, onToggleOthers: () => undefined }))).toContain('DEX volume');
+  });
+});
+
+describe('15M / 30M through the API: Meteora from complete history buckets; token-market figures unavailable', () => {
+  // The fixture's Meteora history: M_USDC $1,000 and $1 of LP fees in every complete 5-minute bucket, M_SOL $100 / $0.2.
+  it('pool volume, LP fees, yield, Vol/TVL and LP Score at 15M = 3 buckets and 30M = 6 buckets; 5M / 1H / 6H / 24H unchanged', async () => {
+    const { api } = await seed({ windows: complete(ALL_WINDOWS) });
+    const pools = async (tf: string) => new Map((await api<AssetPoolsResponse>(`/api/assets/${NVDAX}/pools?timeframe=${tf}`)).pools.map((p) => [p.address, p]));
+    const m15 = (await pools('15m')).get(M_USDC)!;
+    const m30 = (await pools('30m')).get(M_USDC)!;
+    expect(m15.volumes['15m']).toBe(3_000);
+    expect(m30.volumes['30m']).toBe(6_000);
+    expect(m15.fees['15m']).toEqual({ usd: 3, estimated: false });
+    expect(m30.fees['30m']).toEqual({ usd: 6, estimated: false });
+    expect(m15.windows!['15m']).toMatchObject({ buckets: 3, partial: false });
+    expect(m30.windows!['30m']).toMatchObject({ buckets: 6, partial: false });
+    expect((await pools('15m')).get(M_SOL)!.volumes['15m']).toBe(300);
+    // Scored at 15M / 30M within Meteora from those exact inputs (yield = LP fees / TVL, Vol/TVL = volume / TVL).
+    for (const [tf, p, v, f] of [['15m', m15, 3_000, 3], ['30m', m30, 6_000, 6]] as const) {
+      expect(p.lp).toMatchObject({ family: 'meteora', volumeUsd: v, lpFeesUsd: f, liquidityUsd: 500_000, feeSource: 'native' });
+      expect(p.lp!.feeYield).toBeCloseTo(f / 500_000, 12);
+      expect(p.lp!.turnover).toBeCloseTo(v / 500_000, 12);
+      expect(p.lpReason).toBeNull();
+      void tf;
+    }
+    // The existing timeframes are untouched by the new ones.
+    const m5 = (await pools('5m')).get(M_USDC)!;
+    expect(m5.volumes['5m']).toBe(1_000);
+    expect(m5.fees['5m']).toEqual({ usd: 1, estimated: false });
+    expect(m5.windows!['5m']).toMatchObject({ buckets: 1, partial: false });
+    expect((await pools('1h')).get(M_USDC)!.volumes['1h']).toBe(12_000);
+    expect((await pools('6h')).get(M_USDC)!.volumes['6h']).toBe(72_000);
+    expect((await pools('24h')).get(M_USDC)!.volumes['24h']).toBe(300_000);
+  });
+
+  it('token volume, token price change and their total are null at 15M / 30M (never another window); present at 5M / 1H', async () => {
+    const { api } = await seed({ windows: complete(ALL_WINDOWS) });
+    for (const tf of ['15m', '30m']) {
+      const list = await api<AssetListResponse>(`/api/assets?timeframe=${tf}`);
+      expect(list.totalVolume).toBeNull();
+      for (const a of list.items) {
+        expect(a.volume).toBeNull();
+        expect(a.priceChange).toBeNull();
+        expect(a.priceUsd).not.toBeNull(); // the price itself is still current
+      }
+      // The card: — with the reason, no number from another window.
+      const nv = list.items.find((a) => a.mint === NVDAX)!;
+      const html = renderToStaticMarkup(createElement(AssetCard, { a: nv, timeframe: tf as '15m', lpReady: true, othersOpen: false, onToggleOthers: () => undefined }));
+      const reason = 'Not available at ' + tf.toUpperCase() + ': Solume&#x27;s token-market source (Jupiter) reports 5M, 1H, 6H and 24H only';
+      // The token volume and change cells hold a dash (with the reason), never NVDAx's 5M $5,000 or 1H $100k.
+      const cell = (cls: string) => html.slice(html.indexOf(`<dd class="${cls}"`), html.indexOf('</dd>', html.indexOf(`<dd class="${cls}"`)) + 5);
+      for (const cls of ['num strong na', 'num na']) {
+        expect(cell(cls)).toContain(`title="${reason}`);
+        expect(cell(cls)).toMatch(/>—<\/dd>$/);
+      }
+    }
+    const h1 = await api<AssetListResponse>('/api/assets?timeframe=1h');
+    expect(h1.totalVolume).toBeGreaterThan(0);
+    expect(h1.items.find((a) => a.mint === NVDAX)!.volume).toBe(100_000);
+    expect((await api<AssetListResponse>('/api/assets?timeframe=5m')).items.find((a) => a.mint === NVDAX)!.volume).toBe(5_000);
+  });
+
+  it('a token sort at 15M / 30M ranks nothing (desc = asc = symbol order); at 5M it ranks by 5M token volume', async () => {
+    const { api } = await seed({ windows: complete(ALL_WINDOWS) });
+    const order = async (q: string) => (await api<AssetListResponse>(`/api/assets?${q}`)).items.map((a) => a.symbol);
+    const bySymbol = await order('timeframe=15m&sort=symbol&direction=asc');
+    for (const tf of ['15m', '30m']) {
+      for (const sort of ['volume', 'change']) {
+        expect(await order(`timeframe=${tf}&sort=${sort}&direction=desc`)).toEqual(bySymbol);
+        expect(await order(`timeframe=${tf}&sort=${sort}&direction=asc`)).toEqual(bySymbol);
+      }
+    }
+    // 5M: the 5M token volumes order the list (NVDAx 5,000 > TTWO 500), and the direction flips it.
+    const desc = await order('timeframe=5m&sort=volume&direction=desc');
+    expect(desc).toEqual(['NVDAx', 'TTWO']);
+    expect(await order('timeframe=5m&sort=volume&direction=asc')).toEqual(['TTWO', 'NVDAx']);
   });
 });

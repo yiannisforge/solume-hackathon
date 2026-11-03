@@ -26,6 +26,8 @@ import type { QuoteKind } from '../../shared/eligibility';
 
 export const LP_RETAIN_MS: Record<Timeframe, number> = {
   '5m': 10 * 60_000,
+  '15m': 20 * 60_000,
+  '30m': 30 * 60_000,
   '1h': 60 * 60_000,
   '6h': 3 * 3_600_000,
   '24h': 6 * 3_600_000,

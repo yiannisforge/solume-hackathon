@@ -145,7 +145,7 @@ export async function refreshTokenMarkets(
         stmts.push(
           stateStatement(
             db,
-            { mint, capturedAt: now, providerUpdatedAt: null, priceUsd: null, liquidityUsd: null, volume: { '5m': 0, '1h': 0, '6h': 0, '24h': 0 }, priceChange: { '5m': null, '1h': null, '6h': null, '24h': null } },
+            { mint, capturedAt: now, providerUpdatedAt: null, priceUsd: null, liquidityUsd: null, volume: { '5m': 0, '15m': null, '30m': null, '1h': 0, '6h': 0, '24h': 0 }, priceChange: { '5m': null, '15m': null, '30m': null, '1h': null, '6h': null, '24h': null } },
             provider.id,
             now + TOKEN_REFRESH_MS.dormant,
           ),

@@ -41,7 +41,7 @@
  * before the fetch; it is labelled as such everywhere.
  */
 import { z } from 'zod';
-import type { Timeframe } from '../../../shared/domain';
+import { BUCKET_WINDOWS, type Timeframe } from '../../../shared/domain';
 import { eligibleQuote } from '../../../shared/eligibility';
 import type { FeeValue } from '../../../shared/pools';
 import type { HttpClient } from '../../lib/http';
@@ -104,8 +104,8 @@ export const METEORA_POOLS_ID = DLMM.id;
 
 /**
  * LP fees per window: Meteora's rolling 1h / 24h `fees` (LP share; `protocol_fees`
- * are reported separately and excluded), the 5m / 6h fees collected in the history
- * buckets, and 0 wherever the pool had no volume.
+ * are reported separately and excluded), the 5m / 15m / 30m / 6h fees collected in the
+ * history buckets, and 0 wherever the pool had no volume.
  */
 export function meteoraFees(p: MeteoraPool, volume: Record<Timeframe, number | null>, windows?: MeteoraWindows | null): Partial<Record<Timeframe, FeeValue>> | null {
   const out: Partial<Record<Timeframe, FeeValue>> = {};
@@ -114,8 +114,10 @@ export function meteoraFees(p: MeteoraPool, volume: Record<Timeframe, number | n
   if (h1 !== null) out['1h'] = { usd: h1, estimated: false };
   if (d1 !== null) out['24h'] = { usd: d1, estimated: false };
   if (windows?.m5 && windows.m5.fees !== null) out['5m'] = { usd: windows.m5.fees, estimated: false };
+  if (windows?.m15 && windows.m15.fees !== null) out['15m'] = { usd: windows.m15.fees, estimated: false };
+  if (windows?.m30 && windows.m30.fees !== null) out['30m'] = { usd: windows.m30.fees, estimated: false };
   if (windows?.h6 && windows.h6.fees !== null) out['6h'] = { usd: windows.h6.fees, estimated: false };
-  for (const tf of ['5m', '6h'] as const) if (!out[tf] && volume[tf] === 0) out[tf] = { usd: 0, estimated: false };
+  for (const tf of ['5m', '15m', '30m', '6h'] as const) if (!out[tf] && volume[tf] === 0) out[tf] = { usd: 0, estimated: false };
   return Object.keys(out).length > 0 ? out : null;
 }
 
@@ -168,15 +170,32 @@ export function meteoraEnrichment(p: MeteoraPool, flavor: Flavor = DLMM): PoolEn
 }
 
 export function normalizeMeteoraPool(p: MeteoraPool, capturedAt: number, windows?: MeteoraWindows | null, flavor: Flavor = DLMM): NormalizedPool {
-  const volume = { '5m': windows?.m5?.volume ?? null, '1h': num(p.volume?.['1h']), '6h': windows?.h6?.volume ?? null, '24h': num(p.volume?.['24h']) };
-  // No volume over a longer window means none in the shorter ones.
+  // 15M / 30M: complete history buckets only (Meteora's own rolling 30m listing figure is not used, so 5M / 15M / 30M
+  // share one construction).
+  const volume: Record<Timeframe, number | null> = {
+    '5m': windows?.m5?.volume ?? null,
+    '15m': windows?.m15?.volume ?? null,
+    '30m': windows?.m30?.volume ?? null,
+    '1h': num(p.volume?.['1h']),
+    '6h': windows?.h6?.volume ?? null,
+    '24h': num(p.volume?.['24h']),
+  };
+  // No volume over a longer window means none in the shorter ones (15M / 30M end at most 5 min before now: inside 1H).
   if (volume['24h'] === 0) {
     volume['5m'] = 0;
+    volume['15m'] = 0;
+    volume['30m'] = 0;
     volume['1h'] = 0;
     volume['6h'] = 0;
-  } else if (volume['1h'] === 0) volume['5m'] = 0;
+  } else if (volume['1h'] === 0) {
+    volume['5m'] = 0;
+    volume['15m'] = 0;
+    volume['30m'] = 0;
+  }
   const bounds: Partial<Record<Timeframe, WindowBounds>> = {};
   if (windows?.m5) bounds['5m'] = { start: windows.m5.start, end: windows.m5.end, buckets: 1, partial: false };
+  if (windows?.m15) bounds['15m'] = { start: windows.m15.start, end: windows.m15.end, buckets: BUCKET_WINDOWS['15m'], partial: false };
+  if (windows?.m30) bounds['30m'] = { start: windows.m30.start, end: windows.m30.end, buckets: BUCKET_WINDOWS['30m'], partial: false };
   if (windows?.h6) bounds['6h'] = { start: windows.h6.start, end: windows.h6.end, buckets: windows.h6.buckets, partial: true };
   return {
     network: 'solana',
@@ -192,7 +211,7 @@ export function normalizeMeteoraPool(p: MeteoraPool, capturedAt: number, windows
       basePriceUsd: num(p.token_x.price),
       quotePriceUsd: num(p.token_y.price),
       volume,
-      priceChange: { '5m': null, '1h': null, '6h': null, '24h': null },
+      priceChange: { '5m': null, '15m': null, '30m': null, '1h': null, '6h': null, '24h': null },
       liquidityUsd: num(p.tvl),
       fdvUsd: null,
       transactions: null,
@@ -220,6 +239,9 @@ export interface HistoryBucket {
 export interface MeteoraWindows {
   /** The last COMPLETE 5-minute bucket [end − 5 min, end): it ended 0–5 min before the fetch. fees = LP fees collected in it (null if the API omitted them). */
   m5: { volume: number; fees: number | null; start: number; end: number } | null;
+  /** The last 3 / 6 COMPLETE 5-minute buckets [end − 15 / 30 min, end) — the same construction as m5 (never rolling). */
+  m15: { volume: number; fees: number | null; start: number; end: number } | null;
+  m30: { volume: number; fees: number | null; start: number; end: number } | null;
   /**
    * [start, end] = [E − 6 h, fetch time]: Σ volume and Σ LP fees of the 72 complete buckets before E plus the
    * in-progress bucket at E (current to the fetch). `buckets` = complete buckets found (missing ones of a dense series count as 0).
@@ -238,7 +260,8 @@ export function historyRange(nowMs: number): { start: number; boundary: number; 
 }
 
 /**
- * 5m and 6h windows from history buckets. 5m = the last complete bucket [E − 5 min, E).
+ * 5m / 15m / 30m / 6h windows from history buckets. 5m = the last complete bucket [E − 5 min, E); 15m and 30m = the
+ * last 3 and 6 complete buckets [E − 15 / 30 min, E), summed like 6h (a missing bucket of the dense series counts as 0).
  * 6h = the 72 complete buckets in [E − 6 h, E) plus the in-progress bucket at E, i.e.
  * [E − 6 h, now]. Anything outside the interval or off the 5-minute grid is ignored.
  * The newest complete bucket must be present (the API serves a dense series): when it
@@ -255,8 +278,22 @@ export function windowsFromHistory(buckets: readonly HistoryBucket[], nowMs: num
     else byTs.set(b.timestamp, b);
   }
   const last = byTs.get(boundary - BUCKET_S);
-  if (!last) return { m5: null, h6: null };
+  if (!last) return { m5: null, m15: null, m30: null, h6: null };
   const vol = (b: HistoryBucket) => num(b.volume) ?? 0;
+  // The last n complete buckets [E − n × 5 min, E): Σ volume, Σ LP fees (null when any bucket's fees are missing).
+  const complete = (n: number) => {
+    let v = 0;
+    let f: number | null = 0;
+    for (let i = 1; i <= n; i++) {
+      const b = byTs.get(boundary - i * BUCKET_S);
+      if (!b) continue;
+      v += vol(b);
+      const bf = num(b.fees);
+      if (bf === null) f = null;
+      else if (f !== null) f += bf;
+    }
+    return { volume: v, fees: f, start: boundary - n * BUCKET_S, end: boundary };
+  };
   let volume = 0;
   let fees: number | null = 0;
   const add = (b: HistoryBucket) => {
@@ -269,11 +306,13 @@ export function windowsFromHistory(buckets: readonly HistoryBucket[], nowMs: num
   if (partial) add(partial);
   return {
     m5: { volume: vol(last), fees: num(last.fees), start: boundary - BUCKET_S, end: boundary },
+    m15: complete(BUCKET_WINDOWS['15m']),
+    m30: complete(BUCKET_WINDOWS['30m']),
     h6: { volume, fees, start, end: Math.floor(nowMs / 1000), buckets: byTs.size },
   };
 }
 
-/** 5m and 6h volume + fees for one pool from Meteora's 5-minute history (no windows if unavailable). */
+/** 5m / 15m / 30m / 6h volume + fees for one pool from Meteora's 5-minute history (no windows if unavailable). */
 export async function fetchHistoryWindows(http: HttpClient, flavor: Flavor, address: string, now: number): Promise<MeteoraWindows> {
   const { start, requestEnd } = historyRange(now);
   const json = await http.getJson(`${flavor.base}/pools/${address}/volume/history?timeframe=5m&start_time=${start}&end_time=${requestEnd}`, {
@@ -283,7 +322,7 @@ export async function fetchHistoryWindows(http: HttpClient, flavor: Flavor, addr
     allowNotFound: true,
   });
   const parsed = historySchema.safeParse(json);
-  if (!parsed.success) return { m5: null, h6: null };
+  if (!parsed.success) return { m5: null, m15: null, m30: null, h6: null };
   return windowsFromHistory(parsed.data.data, now);
 }
 
@@ -295,6 +334,12 @@ export function applyMeteoraWindows(p: NormalizedPool, w: MeteoraWindows): void 
     if (m.volume['24h'] !== 0 && m.volume['1h'] !== 0) m.volume['5m'] = w.m5.volume;
     if (w.m5.fees !== null) m.fees = { ...(m.fees ?? {}), '5m': { usd: m.volume['5m'] === 0 ? 0 : w.m5.fees, estimated: false } };
     m.windows = { ...(m.windows ?? {}), '5m': { start: w.m5.start, end: w.m5.end, buckets: 1, partial: false } };
+  }
+  for (const [tf, x] of [['15m', w.m15], ['30m', w.m30]] as const) {
+    if (!x) continue;
+    if (m.volume['24h'] !== 0 && m.volume['1h'] !== 0) m.volume[tf] = x.volume;
+    if (x.fees !== null) m.fees = { ...(m.fees ?? {}), [tf]: { usd: m.volume[tf] === 0 ? 0 : x.fees, estimated: false } };
+    m.windows = { ...(m.windows ?? {}), [tf]: { start: x.start, end: x.end, buckets: BUCKET_WINDOWS[tf], partial: false } };
   }
   if (w.h6) {
     if (m.volume['24h'] !== 0) m.volume['6h'] = w.h6.volume;

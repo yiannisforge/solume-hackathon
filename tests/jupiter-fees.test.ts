@@ -46,8 +46,8 @@ describe('13. Jupiter token mapping and batching', () => {
     expect(tokens.batches).toEqual([100, 100, 50]);
     expect(stats).toMatchObject({ calls: 3, updated: 250 });
     expect(await count('token_market_state')).toBe(250);
-    expect(tokenTier({ volume: { '5m': 0, '1h': 10, '6h': 10, '24h': 10 } })).toBe('active');
-    expect(tokenTier({ volume: { '5m': 0, '1h': 0, '6h': 0, '24h': 10 } })).toBe('quiet');
+    expect(tokenTier({ volume: { '5m': 0, '15m': null, '30m': null, '1h': 10, '6h': 10, '24h': 10 } })).toBe('active');
+    expect(tokenTier({ volume: { '5m': 0, '15m': null, '30m': null, '1h': 0, '6h': 0, '24h': 10 } })).toBe('quiet');
     // A second run right away refreshes nothing: everything is scheduled into the future.
     tokens.batches = [];
     await refreshTokenMarkets(testContext({ tokens }), tokens, 10);

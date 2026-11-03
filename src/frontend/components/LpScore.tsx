@@ -3,6 +3,7 @@ import { TIMEFRAME_LABEL_SHORT, type Timeframe } from '../../shared/domain';
 import { LP_MIN_UNIVERSE_POOLS, LP_VENUES, LP_WEIGHTS, MIN_SCORE_LIQUIDITY_USD, THIN_LIQUIDITY_USD, type LpScore } from '../../shared/lp-score';
 import { formatUsdCompact } from '../lib/format';
 import { useDexes } from '../lib/dexes';
+import { bucketMinutes, bucketsText } from '../lib/timeframes';
 import { Icon } from './Icon';
 import { feePercent } from './TransferFee';
 
@@ -39,7 +40,7 @@ export function lpWindowText(lp: Pick<LpScore, 'window'>, timeframe: Timeframe):
   const tf = TIMEFRAME_LABEL_SHORT[timeframe];
   const w = lp.window;
   if (!w) return `Window: rolling ${tf} to the fetch (Meteora's own ${tf} figures)`;
-  if (!w.partial) return `Window: the last complete 5-minute interval ${hhmm(w.start)}–${hhmm(w.end)} UTC (ended before the fetch; not a rolling 5 minutes ending now)`;
+  if (!w.partial) return `Window: ${bucketsText(w.buckets)} ${hhmm(w.start)}–${hhmm(w.end)} UTC (ended before the fetch; not a rolling ${bucketMinutes(w.buckets)} ending now)`;
   return `Window: ${hhmm(w.start)}–${hhmm(w.end)} UTC, rolling to the fetch (${w.buckets} complete five-minute buckets plus the in-progress one)`;
 }
 

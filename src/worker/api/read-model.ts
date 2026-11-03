@@ -4,7 +4,7 @@
  * values shown to users come from the live service (see live-view.ts).
  */
 import type { CandidateListResponse, DexPresence, EvidenceView, FiltersResponse, SourceStatusView, SparkPoint, TransferFeeView } from '../../shared/api-types';
-import { ASSET_TYPES, type AssetType, type Timeframe } from '../../shared/domain';
+import { ASSET_TYPES, TIMEFRAME_MS, type AssetType, type Timeframe } from '../../shared/domain';
 import { dexDisplayName, dexFamily, dexFamilySql } from '../../shared/eligibility';
 import { QUOTE_KINDS, TRACKED_FAMILIES, isTrackedFamily, parseDexParam, parseQuoteParam, type QuoteKind, type TrackedFamily } from '../../shared/venues';
 import type { DexScope } from '../config';
@@ -187,8 +187,14 @@ export function dexPresence(r: RankingColumns): DexPresence[] {
   return (breakdown['24h'] ?? []).map((d) => ({ dexId: d.dexId, dexName: dexDisplayName(d.dexId, d.dexName), poolCount: d.poolCount }));
 }
 
-export function sparklineFor(r: RankingColumns, tf: Timeframe): SparkPoint[] {
-  return safeJsonParse<Partial<Record<Timeframe, SparkPoint[]>>>(r.sparkline_json, {})[tf] ?? [];
+export function sparklineFor(r: RankingColumns, tf: Timeframe, now = Date.now()): SparkPoint[] {
+  const all = safeJsonParse<Partial<Record<Timeframe, SparkPoint[]>>>(r.sparkline_json, {});
+  const own = all[tf];
+  if (own) return own;
+  // A summary written before 15M / 30M existed (until its next refresh): the 1H series' own stored samples inside the
+  // window — the same price samples, sparser; nothing interpolated or extended.
+  if (tf === '15m' || tf === '30m') return (all['1h'] ?? []).filter((p) => p[0] >= now - TIMEFRAME_MS[tf] && p[0] <= now + 60_000);
+  return [];
 }
 
 export async function getEvidence(db: D1Database, mint: string, labels: ReadonlyMap<string, string>): Promise<EvidenceView[]> {

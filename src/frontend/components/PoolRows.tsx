@@ -1,11 +1,12 @@
 import { memo } from 'react';
 import type { ExternalLink, PoolView, TransferFeeView } from '../../shared/api-types';
-import { TIMEFRAME_LABEL_SHORT, type Timeframe } from '../../shared/domain';
+import { TIMEFRAME_LABEL_SHORT, isBucketWindow, type Timeframe } from '../../shared/domain';
 import { formatFeePct, type FeeValue } from '../../shared/pools';
 import { dexFamilyName } from '../../shared/eligibility';
 import { familiesText } from '../../shared/venues';
 import { useSecond } from '../hooks/useNow';
 import { useDexes } from '../lib/dexes';
+import { bucketWindowText, bucketsText } from '../lib/timeframes';
 import { formatDate, formatUsdCompact } from '../lib/format';
 import { liveOnly } from '../lib/live';
 import { Badge, ServiceLink } from './common';
@@ -27,7 +28,7 @@ export const durText = (ms: number) => {
   const m = Math.floor(s / 60);
   return m < 60 ? `${m}m` : `${Math.floor(m / 60)}h ${String(m % 60).padStart(2, '0')}m`;
 };
-const WINDOW_LABEL: Record<Timeframe, string> = { '5m': '5m', '1h': '1h', '6h': '6h', '24h': '24h' };
+const WINDOW_LABEL: Record<Timeframe, string> = { '5m': '5m', '15m': '15m', '30m': '30m', '1h': '1h', '6h': '6h', '24h': '24h' };
 
 /** "warming up · 38m / 1h": how much of a warming on-chain window has been observed so far (progress, never a value). */
 export function warmingText(pool: PoolView, tf: Timeframe): string {
@@ -43,7 +44,8 @@ export function retainedText(pool: PoolView, tf: Timeframe): string | null {
 
 /**
  * What interval a window really covers, so a figure is never mistaken for another construction:
- *   Meteora 5M = "in the last complete 5-minute interval 14:30–14:35 UTC (ended 2m 10s ago; …)",
+ *   Meteora 5M / 15M / 30M = "in the last complete 5-minute interval 14:30–14:35 UTC (ended 2m 10s ago; …)" (or "the last
+ *   3 / 6 complete 5-minute intervals 14:20–14:35 UTC"),
  *   Meteora 6H = "between 08:40 and 14:42 UTC (rolling: 72 complete five-minute buckets plus the in-progress one …)",
  *   Raydium / Orca 5M · 1H · 6H = "rolling 14:37:40–14:42:40 UTC from the pool's on-chain swap events …".
  */
@@ -55,7 +57,7 @@ export function windowNote(pool: PoolView, tf: Timeframe, nowMs = Date.now()): s
     return `in the rolling window ${hhmm(w.start)}–${hhmm(w.end)} UTC measured from the pool's on-chain swap events (10-second buckets; ends on a bucket boundary a few seconds behind the fetch — a true rolling ${TIMEFRAME_LABEL_SHORT[tf]}, unlike Meteora's fixed 5-minute buckets)${kept ? `. ${kept[0]!.toUpperCase()}${kept.slice(1)}: the current window is still being observed or audited, so the last window that passed verification is shown until the new one does` : ''}`;
   }
   if (!w.partial) {
-    return `in the last complete 5-minute interval ${hhmm(w.start)}–${hhmm(w.end)} UTC (ended ${agoText(w.end, nowMs)} ago; Meteora reports whole 5-minute buckets, so this is not a rolling window ending now)`;
+    return `in ${bucketsText(w.buckets)} ${hhmm(w.start)}–${hhmm(w.end)} UTC (ended ${agoText(w.end, nowMs)} ago; Meteora reports whole 5-minute buckets, so this is not a rolling window ending now)`;
   }
   return `between ${hhmm(w.start)} and ${hhmm(w.end)} UTC (rolling: ${w.buckets} complete five-minute buckets plus the in-progress one, current to the fetch)`;
 }
@@ -86,7 +88,7 @@ export function FeeCell({ fee, tf, timeframe, pool, now }: { fee: FeeValue | nul
             ? `Measured on-chain, but not verified against the chain right now (audit pending); not shown until it is`
             : pool.family !== 'meteora' && pool.lpFeeShare === null && !exact && pool.volumes[timeframe] !== null
               ? `This pool's LP share of the swap fee is unknown, so LP fees are not shown rather than overstated`
-              : pool.family === 'meteora' && (timeframe === '5m' || timeframe === '6h')
+              : pool.family === 'meteora' && (isBucketWindow(timeframe) || timeframe === '6h')
                 ? `Meteora's 5-minute fee history was not available at the last refresh; shown as soon as it is (never estimated for a dynamic-fee pool)`
                 : pool.family !== 'meteora' && timeframe !== '24h' && !pool.onchain.includes(timeframe)
                   ? pool.windowsDown
@@ -153,8 +155,8 @@ export function UpdatedCell({ pool }: { pool: PoolView }) {
   }
   const what =
     pool.family === 'meteora'
-      ? 'the current TVL and the 1H / 24H volume and fees from one Meteora pool-state response, the 5M / 6H windows from the history call of the same refresh'
-      : `the current TVL, price and the 24H volume and fees from one ${pool.familyName} API response; the 5M / 1H / 6H windows come from Solume's on-chain swap-event collector and are current to a few seconds`;
+      ? 'the current TVL and the 1H / 24H volume and fees from one Meteora pool-state response, the 5M / 15M / 30M / 6H windows from the history call of the same refresh'
+      : `the current TVL, price and the 24H volume and fees from one ${pool.familyName} API response; the 5M / 15M / 30M / 1H / 6H windows come from Solume's on-chain swap-event collector and are current to a few seconds`;
   return (
     <span className="tabular" title={`Data freshness: these values were fetched ${formatDate(pool.liveAt)} — ${what}. The interval each figure measures is in the Volume, Fees and LP Score tooltips; the TVL is current pool state, not a timeframe figure.`}>
       {Math.max(0, Math.floor((now - pool.liveAt) / 1000))}s
@@ -255,17 +257,16 @@ export function PoolHead({ timeframe, pools = [] }: { timeframe: Timeframe; pool
   const families = useDexes();
   const onchainNames = families.filter((f) => f === 'raydium' || f === 'orca').map(dexFamilyName).join(' / ');
   const meteoraWindow =
-    timeframe === '5m'
-      ? 'the last complete 5-minute interval (whole 5-minute buckets; the interval ended 0–5 min before the fetch — not a rolling 5 minutes ending now)'
-      : timeframe === '6h'
+    bucketWindowText(timeframe) ??
+    (timeframe === '6h'
         ? 'the last 6 hours to the fetch (72 complete five-minute buckets plus the in-progress one)'
-        : `the last ${tf} (rolling, to the fetch)`;
+        : `the last ${tf} (rolling, to the fetch)`);
   const others = !onchainNames
     ? ''
     : timeframe === '24h'
       ? ` ${onchainNames}: the DEX API's own rolling 24 h figure at the last refresh.`
       : ` ${onchainNames}: a true rolling ${tf} from the pool's on-chain swap events (shown once the whole window has been observed and verified; the last verified window is kept while the next one is checked).`;
-  const onchainFees = onchainNames ? ` ${onchainNames}: total swap fees × the pool's LP share (on-chain events for 5M / 1H / 6H, the DEX API for 24H).` : '';
+  const onchainFees = onchainNames ? ` ${onchainNames}: total swap fees × the pool's LP share (on-chain events for 5M / 15M / 30M / 1H / 6H, the DEX API for 24H).` : '';
   const scoreScope =
     families.length > 1
       ? `every scoreable pool on the same DEX for that timeframe (${familiesText(families)} are ranked separately; a score is not comparable across DEXes)`
@@ -281,7 +282,7 @@ export function PoolHead({ timeframe, pools = [] }: { timeframe: Timeframe; pool
       <span
         role="columnheader"
         className="num"
-        title={`LP-attributable fees for the selected timeframe. Meteora: LP fees as reported (protocol share separate; 5M / 6H from its 5-minute history).${onchainFees} ≈ estimated (fixed fee only); — not available`}
+        title={`LP-attributable fees for the selected timeframe. Meteora: LP fees as reported (protocol share separate; 5M / 15M / 30M / 6H from its 5-minute history).${onchainFees} ≈ estimated (fixed fee only); — not available`}
       >
         Fees
       </span>

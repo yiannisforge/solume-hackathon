@@ -3,18 +3,37 @@
  * Keep this file free of runtime dependencies so both bundles can import it.
  */
 
-export const TIMEFRAMES = ['5m', '1h', '6h', '24h'] as const;
+export const TIMEFRAMES = ['5m', '15m', '30m', '1h', '6h', '24h'] as const;
 export type Timeframe = (typeof TIMEFRAMES)[number];
 export const DEFAULT_TIMEFRAME: Timeframe = '1h';
 
-export const TIMEFRAME_LABEL_SHORT: Record<Timeframe, string> = { '5m': '5M', '1h': '1H', '6h': '6H', '24h': '24H' };
+export const TIMEFRAME_LABEL_SHORT: Record<Timeframe, string> = { '5m': '5M', '15m': '15M', '30m': '30M', '1h': '1H', '6h': '6H', '24h': '24H' };
 
 export const TIMEFRAME_MS: Record<Timeframe, number> = {
   '5m': 5 * 60_000,
+  '15m': 15 * 60_000,
+  '30m': 30 * 60_000,
   '1h': 60 * 60_000,
   '6h': 6 * 60 * 60_000,
   '24h': 24 * 60 * 60_000,
 };
+
+/**
+ * The windows the token-market source (Jupiter Tokens API: stats5m / stats1h / stats6h / stats24h) exposes. Token
+ * volume and token price change exist only for these; at any other timeframe they are unavailable — never estimated,
+ * interpolated or taken from another window.
+ */
+export const TOKEN_MARKET_TIMEFRAMES = ['5m', '1h', '6h', '24h'] as const satisfies readonly Timeframe[];
+export type TokenTimeframe = (typeof TOKEN_MARKET_TIMEFRAMES)[number];
+export const hasTokenMarket = (tf: Timeframe): tf is TokenTimeframe => (TOKEN_MARKET_TIMEFRAMES as readonly string[]).includes(tf);
+
+/**
+ * Meteora short windows built from complete 5-minute history buckets ending at the last bucket boundary: 5M = 1,
+ * 15M = 3, 30M = 6 buckets. Fixed intervals that ended 0–5 min before the fetch, not rolling windows.
+ */
+export const BUCKET_WINDOWS = { '5m': 1, '15m': 3, '30m': 6 } as const satisfies Partial<Record<Timeframe, number>>;
+export type BucketTimeframe = keyof typeof BUCKET_WINDOWS;
+export const isBucketWindow = (tf: Timeframe): tf is BucketTimeframe => tf in BUCKET_WINDOWS;
 
 export const ASSET_TYPES = [
   'stock',

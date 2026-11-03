@@ -148,7 +148,7 @@ describe('Markets UI (cards)', () => {
   it('10. the global timeframe control offers 5M/1H/6H/24H; the card shows that timeframe’s change and TOKEN volume', () => {
     const select = renderToStaticMarkup(createElement(TimeframeSelect, { value: '1h', onChange: () => undefined }));
     expect(select).toContain('role="group" aria-label="Timeframe"');
-    expect([...select.matchAll(/<button[^>]*>([^<]+)<\/button>/g)].map((m) => m[1])).toEqual(['5M', '1H', '6H', '24H']);
+    expect([...select.matchAll(/<button[^>]*>([^<]+)<\/button>/g)].map((m) => m[1])).toEqual(['5M', '15M', '30M', '1H', '6H', '24H']);
     expect(select.match(/aria-pressed="true"/g)).toHaveLength(1);
 
     const m5 = card('5m', asset({ volume: 51_000, priceChange: -0.01 }));

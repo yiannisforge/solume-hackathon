@@ -1,12 +1,13 @@
 import { memo, useEffect, useState } from 'react';
 import type { AssetDetailResponse, AssetListItem, AssetPoolsResponse, LpVenueView, PoolView } from '../../shared/api-types';
-import { ASSET_TYPE_LABELS, TIMEFRAME_LABEL_SHORT, type Timeframe } from '../../shared/domain';
+import { ASSET_TYPE_LABELS, TIMEFRAME_LABEL_SHORT, hasTokenMarket, type Timeframe } from '../../shared/domain';
 import { QUOTE_KINDS, TRACKED_FAMILIES, dexParam, type QuoteKind, type TrackedFamily } from '../../shared/venues';
 import { dexFamilyName } from '../../shared/eligibility';
 import { useApi } from '../hooks/useApi';
 import { useLiveExpiry } from '../hooks/useNow';
 import { changeClass, formatDate, formatPct, formatPrice, formatUsdCompact, timeAgo } from '../lib/format';
 import { useDexes } from '../lib/dexes';
+import { tokenWindowUnavailable } from '../lib/timeframes';
 import { isLiveAt } from '../lib/live';
 import { Address, Badge, ErrorBanner, Links, TokenIcon } from './common';
 import { Icon } from './Icon';
@@ -206,7 +207,10 @@ export const AssetCard = memo(function AssetCard({ a, timeframe, lpReady, others
   const now = useLiveExpiry([a.headlineAt, ...topPools.map((p) => p.liveAt)]);
   const tf = TIMEFRAME_LABEL_SHORT[timeframe];
   const live = isLiveAt(a.headlineAt, now);
-  const change = live ? changeClass(a.priceChange) : 'flat';
+  // 15M / 30M: the token-market source has no such window — token volume and price change are unavailable (—).
+  const tokenWindow = hasTokenMarket(timeframe);
+  const unavailable = tokenWindow ? null : tokenWindowUnavailable(timeframe);
+  const change = live && tokenWindow ? changeClass(a.priceChange) : 'flat';
   const scores = venueScores(a, dexes, lpReady);
   // BEST: with two or three DEXes selected, each quote's highest venue score among them (a real pool, shown in the top
   // rows). One DEX: its venue row says it all. Only for exactly this selection (never an earlier selection's response).
@@ -261,22 +265,34 @@ export const AssetCard = memo(function AssetCard({ a, timeframe, lpReady, others
             <dd className="num">{live ? formatPrice(a.priceUsd) : '—'}</dd>
           </div>
           <div>
-            <dt title={`Price change over the last ${tf} (Jupiter)`}>{tf} change</dt>
-            <dd className={`num ${change}`}>{live ? formatPct(a.priceChange) : '—'}</dd>
+            <dt title={unavailable ?? `Price change over the last ${tf} (Jupiter)`}>{tf} change</dt>
+            {unavailable ? (
+              <dd className="num na" title={unavailable}>
+                —
+              </dd>
+            ) : (
+              <dd className={`num ${change}`}>{live ? formatPct(a.priceChange) : '—'}</dd>
+            )}
           </div>
           <div>
-            <dt title={`${tf} token volume: ${tokenVolumeText(families)}`}>
+            <dt title={unavailable ?? `${tf} token volume: ${tokenVolumeText(families)}`}>
               {tf} token volume
             </dt>
-            <dd className="num strong" title={live && a.volumeIssue ? VOLUME_ISSUE_TEXT[a.volumeIssue](tf) : undefined}>
-              {live ? formatUsdCompact(a.volume) : '—'}
-            </dd>
+            {unavailable ? (
+              <dd className="num strong na" title={unavailable}>
+                —
+              </dd>
+            ) : (
+              <dd className="num strong" title={live && a.volumeIssue ? VOLUME_ISSUE_TEXT[a.volumeIssue](tf) : undefined}>
+                {live ? formatUsdCompact(a.volume) : '—'}
+              </dd>
+            )}
           </div>
         </dl>
         <UnderlyingBlock u={a.underlying} tokenLive={live} />
         </div>
         <div className="card-spark">
-          <TrendBox points={a.sparkline} timeframeLabel={tf} {...(live ? { trend: change } : {})} />
+          <TrendBox points={a.sparkline} timeframeLabel={tf} {...(live && tokenWindow ? { trend: change } : {})} />
         </div>
         <div className="card-lp">
           <LpMatrix venues={scores} best={best} quotes={quotes} timeframe={timeframe} transferFee={a.transferFee} states={states} now={now} minFees={minFees} />

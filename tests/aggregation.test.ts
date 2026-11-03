@@ -21,8 +21,8 @@ function p(address: string, dexId: string, vol: [number, number, number, number]
       capturedAt: now - 30_000,
       basePriceUsd: 206,
       quotePriceUsd: 1,
-      volume: { '5m': vol[0], '1h': vol[1], '6h': vol[2], '24h': vol[3] },
-      change: { '5m': 0.1, '1h': 0.2, '6h': 0.3, '24h': 0.4 },
+      volume: { '5m': vol[0], '15m': null, '30m': null, '1h': vol[1], '6h': vol[2], '24h': vol[3] },
+      change: { '5m': 0.1, '15m': null, '30m': null, '1h': 0.2, '6h': 0.3, '24h': 0.4 },
       liquidityUsd: liq,
     },
     ...opts,
@@ -53,7 +53,8 @@ describe('total DEX volume aggregation', () => {
   it('uses the native value for the selected timeframe, never a derived one (req 2)', () => {
     const only = [p(addr('x'), 'meteora', [7, 11, 13, 17])];
     const s = computeAssetSummary(MINT, only, now);
-    expect(s.volume).toEqual({ '5m': 7, '1h': 11, '6h': 13, '24h': 17 });
+    // 15M / 30M are live-only (Meteora history): never in stored pool state, so the stored summary counts them as 0.
+    expect(s.volume).toEqual({ '5m': 7, '15m': 0, '30m': 0, '1h': 11, '6h': 13, '24h': 17 });
     // A missing 5m value counts as 0 — it is not 24h/288.
     const missing = p(addr('y'), 'meteora', [0, 0, 0, 2880]);
     missing.state!.volume['5m'] = null;

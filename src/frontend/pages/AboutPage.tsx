@@ -254,6 +254,13 @@ export function AboutPage() {
             finer granularity. The exact interval is shown in the scanner beside
             the figures.
           </Row>
+          <Row term="15M · 30M">
+            The last three and six <strong>complete</strong> five-minute
+            intervals, built from the same Meteora history as 5M, so they too
+            end shortly before the fetch. Token volume and token price change
+            show — at these timeframes: Solume’s token-market source reports 5M,
+            1H, 6H and 24H only, and nothing is estimated from another window.
+          </Row>
           <Row term="1H · 24H">
             Meteora’s own rolling one-hour and 24-hour figures, current to the
             last refresh.
