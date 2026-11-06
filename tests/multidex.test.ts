@@ -644,8 +644,16 @@ describe('card: venue rows, DEX tags, DEX filter', () => {
     expect(mo).toContain('class="dex-tag dex-orca"');
     expect(mo).not.toContain('class="dex-tag dex-raydium"');
     expect(mo).not.toContain('class="pool-quote">SOL<');
-    const none = card(item({ venues: [{ family: 'raydium', name: 'Raydium', usdc: pv('r-u', 'raydium', 'USDC'), sol: null, otherCount: 0, volume: 1 }] }), ['meteora']);
-    expect(none).toContain('No eligible Meteora SOL or USDC pool for this asset.');
+    const noMeteora = item({ venues: [{ family: 'raydium', name: 'Raydium', usdc: pv('r-u', 'raydium', 'USDC'), sol: null, otherCount: 0, volume: 1 }] });
+    const none = card(noMeteora, ['meteora']);
+    // Matching Meteora pools may exist but be dust or inactive (not listed): the card says none meets Solume's requirements.
+    const requirement = (label: string) => `No ${label} pool currently meets Solume&#x27;s liquidity or trading activity requirements.`;
+    expect(none).toContain(requirement('Meteora SOL or USDC'));
+    expect(none).not.toContain('class="dex-tag dex-meteora"');
+    expect(none).not.toContain('No eligible');
+    // The wording follows the selected quote currency.
+    expect(card(noMeteora, ['meteora'], ['USDC'])).toContain(requirement('Meteora USDC'));
+    expect(card(noMeteora, ['meteora'], ['SOL'])).toContain(requirement('Meteora SOL'));
     // "Include assets without matching pools": the card says plainly that nothing matches the current filters.
     const incl = card(item({ venues: [{ family: 'raydium', name: 'Raydium', usdc: pv('r-u', 'raydium', 'USDC'), sol: null, otherCount: 0, volume: 1 }] }), ['orca'], ['SOL'], true);
     expect(incl).toContain('No pool matches the current filters (Orca · SOL).');

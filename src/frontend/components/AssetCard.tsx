@@ -371,7 +371,7 @@ export const AssetCard = memo(function AssetCard({ a, timeframe, lpReady, others
             <p className="muted card-empty">
               {includeAll || minFees > 0
                 ? `No pool matches the current filters (${dexLabel} · ${quoteLabel}${minFees > 0 ? ` · ≥ $${minFees} ${tf} LP fees` : ''}).`
-                : `No eligible ${dexLabel} ${quoteLabel} pool for this asset.`}
+                : `No ${dexLabel} ${quoteLabel} pool currently meets Solume's liquidity or trading activity requirements.`}
             </p>
           )}
           {otherCount > 0 ? (
