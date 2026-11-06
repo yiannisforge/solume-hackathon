@@ -233,7 +233,7 @@ export class TestLiveCore extends LiveMarketCore {
 }
 
 /** Fixtures hold a handful of pools per DEX, so the production minimum percentile population (20) is lowered to 1 unless a test sets `lpMinUniverse`. */
-export function liveCore(opts: { tokens?: TokenMarketProvider & Partial<CandleWindowProvider>; provider?: TokenMarketProviderId; fetchFn?: FetchFn; now?: () => number; windows?: LiveDeps['windows']; awaitBackground?: boolean; historyDelayMs?: number; lpMinUniverse?: number; lpPendingMax?: number; saveRanking?: LiveDeps['saveRanking']; windowTracked?: LiveDeps['windowTracked']; venues?: LiveDeps['venues'] } = {}): TestLiveCore {
+export function liveCore(opts: { tokens?: TokenMarketProvider & Partial<CandleWindowProvider>; provider?: TokenMarketProviderId; fetchFn?: FetchFn; now?: () => number; windows?: LiveDeps['windows']; awaitBackground?: boolean; historyDelayMs?: number; lpMinUniverse?: number; lpPendingMax?: number; saveRanking?: LiveDeps['saveRanking']; windowTracked?: LiveDeps['windowTracked']; venues?: LiveDeps['venues']; persistPools?: LiveDeps['persistPools'] } = {}): TestLiveCore {
   const now = opts.now ?? Date.now;
   const providerKey = opts.provider ?? 'jupiter';
   const provider = opts.tokens ?? new FakeTokenProvider();
@@ -251,6 +251,7 @@ export function liveCore(opts: { tokens?: TokenMarketProvider & Partial<CandleWi
     ...(opts.saveRanking ? { saveRanking: opts.saveRanking } : {}),
     ...(opts.windowTracked ? { windowTracked: opts.windowTracked } : {}),
     ...(opts.venues ? { venues: opts.venues } : {}),
+    ...(opts.persistPools ? { persistPools: opts.persistPools } : {}),
   });
   // A limiter far above any test's needs (the production limits are tested in central-fetch.test.ts).
   const limiter = new ProviderLimiter({ provider: providerKey, ratePerSec: 1_000, burst: 1_000, now });

@@ -36,6 +36,7 @@ import type { LiveToken } from './token-scheduler';
 import { orcaPoolSource } from '../providers/pools/orca-pools';
 import { raydiumPoolSource } from '../providers/pools/raydium-pools';
 import type { KnownPool } from '../providers/pools/types';
+import { isLivePool } from '../services/free-pools';
 
 export type { LiveToken } from './token-scheduler';
 
@@ -248,6 +249,11 @@ export interface LiveDeps {
   /** Checkpoint a complete ranking (Durable Object storage); restored with restoreRankings() after a restart. */
   saveRanking?: (r: LpRanking) => Promise<void>;
   /**
+   * Store pools the central listing found for a universe asset that the universe did not hold (D1, idempotent), so
+   * they survive the next universe reload. Only live pools (liquidity >= $100 or 24 h volume) are passed.
+   */
+  persistPools?: (pools: NormalizedPool[]) => Promise<void>;
+  /**
    * The DEX families switched on (feature flags; default every LP venue). Only these are ranked, checkpointed, restored
    * and reported: a DEX switched off is never ranked from an empty universe, so its stored rankings stay untouched.
    */
@@ -358,6 +364,8 @@ export class LiveMarketCore {
   private historyPass: { boundary: number; jobs: HistoryJob[]; startedAt: number; total: number } | null = null;
   private historyRunning: Promise<void> | null = null;
   private readonly historyStats = { requests: 0, failures: 0, lagging: 0, lastCompleteAt: null as number | null, lastBoundary: null as number | null, lastPassMs: null as number | null, lastPassPools: 0 };
+  /** Pools the central listing found for universe assets and added to the universe at once (stored to D1 when persistPools is set). */
+  private readonly adoptStats = { adopted: 0, persisted: 0, persistFailures: 0, lastAt: null as number | null };
 
   constructor(private readonly deps: LiveDeps) {}
 
@@ -471,13 +479,21 @@ export class LiveMarketCore {
         this.deps.log.warn('live.batch_list_failed', { source: s.id, mints: part.length, error: errorMessage(err) });
         continue; // the previous snapshots stay (served as stale with their fetch time); nothing is blanked
       }
-      for (const { mint, pools } of part) {
+      const adopted: NormalizedPool[] = [];
+      for (const asset of part) {
+        const { mint, pools } = asset;
         const refs = pools.filter((r) => s.handles(r.dexId));
         const known = new Set(refs.map((r) => r.address));
         const mine = listed.filter((p) => eligibleQuote({ baseMint: p.base.mint, quoteMint: p.quote.mint, dexId: p.dexId }, mint) !== null);
         for (const p of mine) {
           this.storeListed(p, at);
-          if (!known.has(p.address)) this.discovered.set(p.address, p);
+          if (known.has(p.address)) continue;
+          this.discovered.set(p.address, p);
+          // A new live pool of a universe asset joins the universe now (refreshed, history pass, ranked by the existing
+          // rules) and is stored, instead of waiting for discovery and the next universe reload. Dust is not adopted.
+          if (!isLivePool(p)) continue;
+          asset.pools.push({ address: p.address, dexId: p.dexId, baseMint: p.base.mint, quoteMint: p.quote.mint, poolCreatedAt: p.poolCreatedAt });
+          adopted.push(p);
         }
         const listedSet = new Set(mine.map((p) => p.address));
         const omitted = refs.filter((r) => !listedSet.has(r.address)).slice(0, LIVE_TIMING.omittedPoolFetches);
@@ -493,8 +509,29 @@ export class LiveMarketCore {
         });
         this.markSource(mint, s.id, at);
       }
+      if (adopted.length > 0) {
+        const stored = this.adopt(adopted, at);
+        if (this.deps.awaitBackground) await stored; // tests: deterministic; production stores in the background
+      }
     }
     return failed;
+  }
+
+  /** Newly adopted universe pools: counted, and stored to D1 in the background (a failure is retried after the next universe reload). */
+  private adopt(pools: NormalizedPool[], at: number): Promise<void> {
+    this.adoptStats.adopted += pools.length;
+    this.adoptStats.lastAt = at;
+    this.deps.log.info('live.pools_adopted', { pools: pools.map((p) => p.address) });
+    if (!this.deps.persistPools) return Promise.resolve();
+    return this.deps
+      .persistPools(pools)
+      .then(() => {
+        this.adoptStats.persisted += pools.length;
+      })
+      .catch((err: unknown) => {
+        this.adoptStats.persistFailures++;
+        this.deps.log.warn('live.pools_persist_failed', { pools: pools.length, error: errorMessage(err) });
+      });
   }
 
   /** A Meteora listing as reported, stored with the newest cached history windows applied to a copy. */
@@ -1162,6 +1199,7 @@ export class LiveMarketCore {
         assets: this.universe?.length ?? null,
         pools: this.universe?.reduce((n, a) => n + a.pools.length, 0) ?? null,
         lastPass: this.poolPass,
+        adopted: this.adoptStats,
         coveragePct: Object.fromEntries(TIMEFRAMES.map((tf) => [tf, Math.round(this.universeCoverage(tf, now) * 1000) / 10])),
       },
       history: {

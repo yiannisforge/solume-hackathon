@@ -382,12 +382,14 @@ const MAX_LIST_PAGES = 5;
  * address. Callers keep the pools pairing a mint with canonical USDC / WSOL (eligibleQuote) exactly as the per-asset
  * listing does; the union of the X and Y sides equals the per-asset `query=` results.
  */
-export async function listMeteoraPoolsForMints(http: HttpClient, flavor: Flavor, mints: string[], capturedAt: number, onCall?: () => void): Promise<NormalizedPool[]> {
+export async function listMeteoraPoolsForMints(http: HttpClient, flavor: Flavor, mints: string[], capturedAt: number, onCall?: () => void | Promise<void>): Promise<NormalizedPool[]> {
   const out = new Map<string, NormalizedPool>();
   if (mints.length === 0) return [];
   for (const side of ['token_x', 'token_y'] as const) {
     for (let page = 1; page <= MAX_LIST_PAGES; page++) {
-      onCall?.();
+      // Counts the call; the discovery sweep's hook also paces it (awaited only then: the live listing stays synchronous here).
+      const paced = onCall?.();
+      if (paced) await paced;
       const filter = encodeURIComponent(`${side}=[${mints.join(',')}]`);
       const json = await http.getJson(`${flavor.base}/pools?filter_by=${filter}&page_size=${LIST_PAGE_SIZE}&page=${page}`, { provider: flavor.id, timeoutMs: 15_000, retries: 2 });
       const parsed = listSchema.safeParse(json);
@@ -412,6 +414,12 @@ function createSource(flavor: Flavor): PoolSource {
     refreshPerTick: 40, // background persistence only; live values come from the live service
     refreshes: (pool) => pool.dexId === flavor.dexId,
     discoverEligiblePools: (assetMint, { http, now }) => listEligibleMeteoraPools(http, flavor, assetMint, now()),
+    discoveryBatchSize: MINTS_PER_LIST_CALL,
+    async discoverForMints(mints, { http, now }, onCall) {
+      // The same eligibility as the per-asset listing: a pool pairing one of the mints with canonical USDC / WSOL.
+      const listed = await listMeteoraPoolsForMints(http, flavor, mints, now(), onCall);
+      return listed.filter((pool) => mints.some((m) => eligibleQuote({ baseMint: pool.base.mint, quoteMint: pool.quote.mint, dexId: flavor.dexId }, m) !== null));
+    },
     async refreshPools(pools, { http, now }) {
       const results = await mapWithConcurrency(pools, 4, async (known: KnownPool) => {
         const json = await http.getJson(`${flavor.base}/pools/${known.address}`, { provider: flavor.id, allowNotFound: true, timeoutMs: 10_000 });

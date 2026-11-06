@@ -31,6 +31,13 @@ export interface PoolSource {
   readonly refreshPerTick: number;
   /** Pools of this DEX pairing `assetMint` with canonical USDC or WSOL. */
   discoverEligiblePools(assetMint: string, ctx: PoolSourceContext): Promise<NormalizedPool[]>;
+  /**
+   * Batched discovery (Meteora's filtered listing): the pools pairing any of `mints` (at most `discoveryBatchSize`)
+   * with canonical USDC or WSOL, in a few calls. Sources with it are swept over the whole verified universe
+   * (free-pools.ts); the others are scanned one asset at a time.
+   */
+  discoverForMints?(mints: string[], ctx: PoolSourceContext, onCall?: () => void | Promise<void>): Promise<NormalizedPool[]>;
+  readonly discoveryBatchSize?: number;
   /** Whether this source refreshes market data for a stored pool. */
   refreshes(pool: Pick<KnownPool, 'dexId'>): boolean;
   /** Fresh market data for known pools of this source (omits pools it no longer knows). */

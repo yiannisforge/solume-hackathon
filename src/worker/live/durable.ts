@@ -40,6 +40,8 @@ import { LIVE_TIMING, createSpacingGate, LiveMarketCore, type LiveRequest, type 
 import { loadLiveUniverse } from './universe';
 import { LP_UNIVERSE_FAMILIES } from './core';
 import { dexFamily } from '../../shared/eligibility';
+import { createJobContext } from '../jobs/runner';
+import { persistDiscoveredPools } from '../services/free-pools';
 
 export const LIVE_OBJECT_NAME = 'global';
 
@@ -161,6 +163,8 @@ export class LiveMarket extends DurableObject<Env> {
       ...(collector && this.config.onchainWindows === 'on' ? { windows: (address: string, t: number) => collector.windows(address, t), windowTracked: (address: string) => collector.tracks(address) } : {}),
       // The last complete LP Score ranking per DEX and timeframe survives restarts (served at once after a deploy).
       saveRanking: (r) => ctx.storage.put(encodeRanking(r)),
+      // New live pools the central listing finds for universe assets are stored at once (idempotent), not left for discovery.
+      persistPools: async (pools) => void (await persistDiscoveredPools(createJobContext(env, { log: this.log }), pools)),
       // Only the DEXes switched on are ranked and restored; a sleeping DEX's stored rankings are left as they are.
       venues: this.config.dexes,
     });
