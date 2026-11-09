@@ -97,6 +97,61 @@ describe('token_market_state: a snapshot identical to the stored row is not rewr
     expect(snapshotFingerprint(s({}))).not.toBe(snapshotFingerprint(s({ providerUpdatedAt: T0 })));
     expect(snapshotFingerprint(null)).toBe(snapshotFingerprint(null));
     expect(snapshotFingerprint(null)).not.toBe(snapshotFingerprint(s({})));
+    // No price = unknown, whatever else the provider reports (a re-stamped updatedAt, liquidity): the stored row keeps none of it.
+    const priceless = s({ priceUsd: null, providerUpdatedAt: T0, liquidityUsd: 5 });
+    expect(snapshotFingerprint(priceless)).toBe(snapshotFingerprint(null));
+    expect(snapshotFingerprint(priceless)).toBe(snapshotFingerprint(s({ priceUsd: null, providerUpdatedAt: T0 + 3_600_000, liquidityUsd: 9 })));
+    expect(snapshotFingerprint(priceless)).not.toBe(snapshotFingerprint(s({ priceUsd: 0.5 })));
+  });
+
+  it('round trip: a token Jupiter indexes without a price is stored once, restored as unknown, and not rewritten when it is fetched again or re-stamped', async () => {
+    let t = T0;
+    const tokens = new FakeTokenProvider();
+    const priceless = (updatedAt: number): TokenMarketStats => ({
+      mint: COLD,
+      capturedAt: t,
+      providerUpdatedAt: updatedAt,
+      priceUsd: null,
+      liquidityUsd: null,
+      volume: { '5m': 0, '15m': null, '30m': null, '1h': 0, '6h': 0, '24h': 0 },
+      priceChange: { '5m': null, '15m': null, '30m': null, '1h': null, '6h': null, '24h': null },
+    });
+    tokens.stats.set(COLD, priceless(T0 - 60_000));
+    const core = liveCore({ tokens, now: () => t });
+    await core.refreshTokens([COLD]);
+    const first = core.scheduler.takeDirty();
+    expect(first).toEqual([expect.objectContaining({ mint: COLD, state: true })]);
+    expect(first[0]!.stats).not.toBeNull(); // the provider answered, just without a price
+    await persistTokenSnapshots(env.DB, first, JUPITER_MARKET_ID);
+    expect(await tokenRow(COLD)).toMatchObject({ captured_at: T0, price_usd: null });
+
+    // Restart: the stored row comes back as unknown (nothing of a priceless row is kept) and is not written back.
+    const stored = await loadTokenSnapshots(env.DB, JUPITER_MARKET_ID);
+    expect(stored).toEqual([{ mint: COLD, at: T0, stats: null }]);
+    t = T0 + 30 * 60_000;
+    const fresh = liveCore({ tokens, now: () => t });
+    fresh.scheduler.setUniverse([{ mint: COLD, hasPools: false }]);
+    expect(fresh.scheduler.restore(stored)).toBe(1);
+    expect(fresh.scheduler.takeDirty()).toEqual([]);
+    // Its first refresh after the restart answers the same priceless record: skipped, not written once more.
+    tokens.stats.set(COLD, priceless(T0 - 60_000));
+    await fresh.refreshTokens([COLD]);
+    expect(fresh.scheduler.takeDirty()).toEqual([expect.objectContaining({ mint: COLD, state: false })]);
+    // Jupiter re-stamps updatedAt on tokens it cannot price: still nothing to write.
+    t += 30 * 60_000;
+    tokens.stats.set(COLD, priceless(t - 1_000));
+    await fresh.refreshTokens([COLD]);
+    expect(fresh.scheduler.takeDirty()).toEqual([expect.objectContaining({ mint: COLD, state: false })]);
+    expect(await tokenRow(COLD)).toMatchObject({ captured_at: T0 });
+    // A price appears: written at once, and restored as priced afterwards.
+    t += 30 * 60_000;
+    tokens.set(COLD, {}, 0.42);
+    await fresh.refreshTokens([COLD]);
+    const priced = fresh.scheduler.takeDirty();
+    expect(priced).toEqual([expect.objectContaining({ mint: COLD, state: true })]);
+    await persistTokenSnapshots(env.DB, priced, JUPITER_MARKET_ID);
+    expect(await tokenRow(COLD)).toMatchObject({ price_usd: 0.42 });
+    expect((await loadTokenSnapshots(env.DB, JUPITER_MARKET_ID))[0]!.stats).toMatchObject({ priceUsd: 0.42 });
   });
 
   it('writes listed and trading tokens on every refresh; skips an idle token\'s identical snapshot until its heartbeat, still appending the price series; rewrites nothing after a restart', async () => {

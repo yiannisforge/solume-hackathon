@@ -92,9 +92,14 @@ export const TOKEN_FRESH_GRACE_MS = 60_000;
 export const IDLE_PERSIST_HEARTBEAT_MS = 6 * 3_600_000;
 const persistSkippable = (tier: TokenTier) => tier === 'cold' || tier === 'unknown';
 
-/** The persisted columns of a snapshot (token_market_state), without its capture time: equal values need no rewrite. */
+/**
+ * The persisted columns of a snapshot (token_market_state), without its capture time: equal values need no rewrite.
+ * A snapshot without a price counts as "unknown" whatever else it carries: the stored row is restored as unknown
+ * (loadTokenSnapshots keeps nothing of a priceless row), and Jupiter re-stamps `updatedAt` on tokens it indexes but
+ * cannot price — neither is a change worth a write.
+ */
 export function snapshotFingerprint(s: TokenMarketStats | null): string {
-  if (!s) return 'unknown';
+  if (!s || s.priceUsd === null) return 'unknown';
   const v = s.volume;
   const c = s.priceChange;
   return JSON.stringify([s.providerUpdatedAt, s.priceUsd, s.liquidityUsd, v['5m'], v['15m'], v['30m'], v['1h'], v['6h'], v['24h'], c['5m'], c['15m'], c['30m'], c['1h'], c['6h'], c['24h']]);
