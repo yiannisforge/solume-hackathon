@@ -3,6 +3,7 @@
  * as 5M; token-market volume and price change unavailable (the source has no such window) and never borrowed from
  * another window — in values, totals or sorting.
  */
+import { env } from 'cloudflare:workers';
 import { createElement } from 'react';
 import { renderToStaticMarkup } from 'react-dom/server';
 import { describe, expect, it } from 'vitest';
@@ -15,12 +16,13 @@ import { TokenMarketProvider, tokenMarketView } from '../src/frontend/lib/dexes'
 const JUP = tokenMarketView('jupiter');
 import { MarketStats, effectiveSort } from '../src/frontend/pages/MarketsPage';
 import { BUCKET_WINDOWS, TIMEFRAMES, TOKEN_MARKET_TIMEFRAMES, hasTokenMarket } from '../src/shared/domain';
-import { sparklineFor } from '../src/worker/api/read-model';
+import { sparklinesFor } from '../src/worker/api/read-model';
 import { allSparklines } from '../src/worker/services/price-series';
 import { normalizeJupiterStats } from '../src/worker/providers/market/jupiter-tokens';
 import { applyMeteoraWindows, historyRange, normalizeMeteoraPool, windowsFromHistory, type HistoryBucket } from '../src/worker/providers/pools/meteora-pools';
 import meteoraPool from './fixtures/meteora-dlmm-pool.json';
 import jupiter from './fixtures/jupiter-search.json';
+import { addr } from './helpers';
 
 const NOW = 1_793_000_123_000; // mid-bucket
 const E = historyRange(NOW).boundary; // start of the in-progress bucket (seconds)
@@ -77,22 +79,23 @@ describe('15M / 30M Meteora windows: the last 3 / 6 COMPLETE 5-minute buckets', 
 });
 
 describe('price trend at 15M / 30M: the stored price samples of the window', () => {
-  it('computed from the same series as every timeframe; a summary written before 15M / 30M existed falls back to the 1H samples inside the window', () => {
+  it('drawn from the same stored series as every timeframe when a page is served (no per-timeframe copy is stored)', async () => {
     const now = 1_793_000_000_000;
     const series = Array.from({ length: 80 }, (_, i) => [now - (79 - i) * 60_000, 100 + i] as [number, number]); // 1 / min
     const lines = allSparklines(series, now);
     expect(lines['15m'].every((p) => p[0] >= now - 15 * 60_000)).toBe(true);
     expect(lines['15m']).toHaveLength(16);
     expect(lines['30m']).toHaveLength(31);
-    // Stored with every key: served as stored.
-    expect(sparklineFor({ sparkline_json: JSON.stringify(lines) } as never, '15m', now)).toEqual(lines['15m']);
-    // An older summary (no 15m / 30m keys yet): the 1H line's own samples within the window — nothing added.
-    const old = { '5m': lines['5m'], '1h': lines['1h'], '6h': lines['6h'], '24h': lines['24h'] };
-    const fallback = sparklineFor({ sparkline_json: JSON.stringify(old) } as never, '30m', now);
-    expect(fallback.length).toBeGreaterThan(0);
-    expect(fallback.every((p) => p[0] >= now - 30 * 60_000 && lines['1h'].some((q) => q[0] === p[0] && q[1] === p[1]))).toBe(true);
-    // The existing timeframes never fall back.
-    expect(sparklineFor({ sparkline_json: JSON.stringify({ '1h': lines['1h'] }) } as never, '5m', now)).toEqual([]);
+    const mint = addr('trend-15-30');
+    await env.DB.prepare(`INSERT INTO price_series (mint, updated_at, points_json, source) VALUES (?1, ?2, ?3, 'market:jupiter')`).bind(mint, now, JSON.stringify(series)).run();
+    try {
+      // The series windowed to the request time, at every timeframe (the same construction the stored copy used).
+      for (const tf of ['5m', '15m', '30m', '1h'] as const) expect((await sparklinesFor(env.DB, [mint], tf, now)).get(mint)).toEqual(lines[tf]);
+      // No series (the asset never traded): no line.
+      expect((await sparklinesFor(env.DB, [addr('no-series')], '15m', now)).size).toBe(0);
+    } finally {
+      await env.DB.prepare(`DELETE FROM price_series WHERE mint = ?1`).bind(mint).run();
+    }
   });
 });
 

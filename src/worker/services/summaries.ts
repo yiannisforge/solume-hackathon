@@ -1,15 +1,14 @@
 /**
- * Recompute materialised asset summaries (and append sparkline points) for a
- * set of assets after their pools changed.
+ * Recompute materialised asset summaries for a set of assets after their pools
+ * changed. Sparklines are not stored here: they are drawn from price_series
+ * when a page is served (api/read-model.ts).
  */
 import { TIMEFRAMES, type Timeframe } from '../../shared/domain';
-import type { SparkPoint } from '../../shared/api-types';
 import { runBatched } from '../db/events';
 import { poolsForMints, type PoolWithStateRow } from '../db/pools';
-import { chunk, safeJsonParse } from '../lib/util';
+import { chunk } from '../lib/util';
 import type { JobContext } from '../jobs/context';
 import { computeAssetSummary, type AssetSummary, type PoolWithState } from './aggregation';
-import { allSparklines } from './price-series';
 
 export function rowToPoolWithState(r: PoolWithStateRow): PoolWithState {
   const s = r.state;
@@ -37,7 +36,7 @@ export function rowToPoolWithState(r: PoolWithStateRow): PoolWithState {
   };
 }
 
-function summaryStatement(db: D1Database, s: AssetSummary, sparklines: Record<Timeframe, SparkPoint[]>): D1PreparedStatement {
+function summaryStatement(db: D1Database, s: AssetSummary): D1PreparedStatement {
   const vol = (tf: Timeframe) => Math.round(s.volume[tf] * 100) / 100;
   return db
     .prepare(
@@ -73,15 +72,12 @@ function summaryStatement(db: D1Database, s: AssetSummary, sparklines: Record<Ti
       s.pricedPoolCount,
       s.dexIds.length > 0 ? `,${s.dexIds.join(',')},` : '',
       JSON.stringify(Object.fromEntries(TIMEFRAMES.map((tf) => [tf, s.dexBreakdown[tf].slice(0, 8)]))),
-      JSON.stringify(sparklines),
+      null, // sparkline_json: legacy column, no longer written (sparklines derive from price_series at read time)
       s.newestPoolFirstSeen,
     );
 }
 
-/**
- * Recompute eligible-pool summaries. The sparkline is re-derived from the price
- * series (which the Jupiter token refresh maintains); this never appends points.
- */
+/** Recompute eligible-pool summaries (pool counts, DEX breakdown, pool-derived volumes and prices). */
 export async function recomputeSummaries(ctx: JobContext, mints: Iterable<string>): Promise<number> {
   const { db } = ctx;
   const now = ctx.now();
@@ -89,18 +85,12 @@ export async function recomputeSummaries(ctx: JobContext, mints: Iterable<string
   let written = 0;
   for (const part of chunk(list, 40)) {
     const rows = await poolsForMints(db, part);
-    const ph = part.map((_, i) => `?${i + 1}`).join(',');
-    const { results: seriesRows } = await db
-      .prepare(`SELECT mint, points_json FROM price_series WHERE mint IN (${ph})`)
-      .bind(...part)
-      .all<{ mint: string; points_json: string }>();
-    const series = new Map(seriesRows.map((r) => [r.mint, safeJsonParse<SparkPoint[]>(r.points_json, [])]));
     const pools = rows.map(rowToPoolWithState);
     const stmts: D1PreparedStatement[] = [];
 
     for (const mint of part) {
       const summary = computeAssetSummary(mint, pools, now);
-      stmts.push(summaryStatement(db, summary, allSparklines(series.get(mint) ?? [], now)));
+      stmts.push(summaryStatement(db, summary));
       written++;
     }
     await runBatched(db, stmts);

@@ -83,6 +83,22 @@ export const TOKEN_SCHEDULES: Record<TokenMarketProviderId, TokenSchedule> = {
 
 /** A snapshot is "live" until its next scheduled refresh plus this grace; afterwards it is served as stale. */
 export const TOKEN_FRESH_GRACE_MS = 60_000;
+/**
+ * Tokens without a price or without any volume (most of the universe) rarely change between refreshes: an unchanged
+ * snapshot of theirs is rewritten only once per this heartbeat. Listed and trading tokens are written on every
+ * refresh, as before: their stored captured_at is the freshness a restart serves them with, and the age the
+ * discovery and ranking fallbacks check.
+ */
+export const IDLE_PERSIST_HEARTBEAT_MS = 6 * 3_600_000;
+const persistSkippable = (tier: TokenTier) => tier === 'cold' || tier === 'unknown';
+
+/** The persisted columns of a snapshot (token_market_state), without its capture time: equal values need no rewrite. */
+export function snapshotFingerprint(s: TokenMarketStats | null): string {
+  if (!s) return 'unknown';
+  const v = s.volume;
+  const c = s.priceChange;
+  return JSON.stringify([s.providerUpdatedAt, s.priceUsd, s.liquidityUsd, v['5m'], v['15m'], v['30m'], v['1h'], v['6h'], v['24h'], c['5m'], c['15m'], c['30m'], c['1h'], c['6h'], c['24h']]);
+}
 /** Retry after a failed token refresh: 30 s doubling, never later than the tier's own cadence. */
 const RETRY_BASE_MS = 30_000;
 /**
@@ -174,6 +190,8 @@ export class TokenScheduler {
   /** Assets with eligible pools on an enabled DEX (the live pool universe): the 60-second tier. */
   private listed = new Set<string>();
   private readonly dirty = new Set<string>();
+  /** What D1 holds per token (fingerprint and the capture time written with it): an identical snapshot waits for its heartbeat. */
+  private readonly persisted = new Map<string, { fp: string; at: number }>();
   private running = false;
   private readonly counters = {
     infoRequests: 0,
@@ -182,6 +200,9 @@ export class TokenScheduler {
     candlesRefreshed: 0,
     failures: 0,
     emptyAnswers: 0,
+    /** D1 rows written / skipped as identical since the last restart (the price series is appended either way). */
+    persistWritten: 0,
+    persistSkipped: 0,
     lastSuccessAt: null as number | null,
     lastCandleSuccessAt: null as number | null,
     lastFailure: null as { at: number; error: string } | null,
@@ -229,6 +250,9 @@ export class TokenScheduler {
       if (cur && cur.at >= r.at) continue;
       this.info.set(r.mint, r.stats);
       this.put(r.mint, r.at, r.stats);
+      // Restored from D1: the row already holds this snapshot, so nothing is written back.
+      this.dirty.delete(r.mint);
+      this.persisted.set(r.mint, { fp: snapshotFingerprint(r.stats), at: r.at });
       const e = this.entries.get(r.mint);
       if (e) e.nextAt = r.at + this.deps.schedule.every[this.tier(r.mint, e)];
       n++;
@@ -481,21 +505,36 @@ export class TokenScheduler {
     this.dirty.add(mint);
   }
 
-  /** Snapshots changed since the last call (successful refreshes only), for D1. */
+  /**
+   * Snapshots refreshed since the last call (successful refreshes only), for D1. An idle token's snapshot whose
+   * persisted values are unchanged is marked `state: false` until its heartbeat: its price series is still appended,
+   * the row is not rewritten.
+   */
   takeDirty(): TokenSnapshotWrite[] {
     const out: TokenSnapshotWrite[] = [];
     for (const mint of this.dirty) {
       const t = this.deps.store.get(mint);
       if (!t || t.source !== this.deps.provider.id) continue;
-      out.push({ mint, stats: t.stats, at: t.at, nextAt: this.entries.get(mint)?.nextAt ?? t.at });
+      const e = this.entries.get(mint);
+      const fp = snapshotFingerprint(t.stats);
+      const prev = this.persisted.get(mint);
+      const state = !persistSkippable(this.tier(mint, e)) || !prev || prev.fp !== fp || t.at - prev.at >= IDLE_PERSIST_HEARTBEAT_MS;
+      if (state) {
+        this.persisted.set(mint, { fp, at: t.at });
+        this.counters.persistWritten++;
+      } else this.counters.persistSkipped++;
+      out.push({ mint, stats: t.stats, at: t.at, nextAt: e?.nextAt ?? t.at, state });
     }
     this.dirty.clear();
     return out;
   }
 
-  /** Put writes back after a failed D1 flush (retried next flush). */
+  /** Put writes back after a failed D1 flush (retried next flush; a row that was to be written is written then). */
   requeue(rows: readonly TokenSnapshotWrite[]): void {
-    for (const r of rows) this.dirty.add(r.mint);
+    for (const r of rows) {
+      this.dirty.add(r.mint);
+      if (r.state !== false) this.persisted.delete(r.mint);
+    }
   }
 
   diagnostics(now = this.deps.now()) {

@@ -11,6 +11,7 @@ import type { AssetStatus } from '../../shared/domain';
 import {
   assetInsertStatement,
   assetsByMints,
+  assetRowUnchanged,
   assetUpdateStatement,
   candidatePromoteStatement,
   candidatesByMints,
@@ -47,6 +48,8 @@ export interface SourceSyncReport {
   evaluated: number;
   admitted: number;
   updated: number;
+  /** Re-evaluated with the same outcome as the stored row: nothing rewritten. */
+  unchanged: number;
   candidates: number;
 }
 
@@ -81,7 +84,7 @@ export interface Listing {
 export async function syncRwaSources(ctx: JobContext, opts: { force?: boolean; onlySourceIds?: string[] } = {}): Promise<SourceSyncReport> {
   const { db, log } = ctx;
   const now = ctx.now();
-  const report: SourceSyncReport = { sources: [], evaluated: 0, admitted: 0, updated: 0, candidates: 0 };
+  const report: SourceSyncReport = { sources: [], evaluated: 0, admitted: 0, updated: 0, unchanged: 0, candidates: 0 };
 
   /** mint -> listings from this run (all adapters that listed it now). */
   const listings = new Map<string, Listing[]>();
@@ -148,13 +151,14 @@ export async function syncRwaSources(ctx: JobContext, opts: { force?: boolean; o
   const outcome = await evaluateMints(ctx, toEvaluate, listings, assets);
   report.admitted = outcome.admitted;
   report.updated = outcome.updated;
+  report.unchanged = outcome.unchanged;
   report.candidates = outcome.candidates;
 
-  // Keep last_seen current for admitted mints that are still listed (cheap, bounded).
-  const stillListed = allListed.filter((m) => assets.has(m) && !changed.has(m));
+  // Keep last_seen current for admitted mints that are still listed but were not rewritten (cheap, bounded).
+  const stillListed = allListed.filter((m) => assets.has(m) && !outcome.written.has(m));
   await touchAssetsLastSeen(db, stillListed, now, now - EVIDENCE_REFRESH_MS);
 
-  log.info('rwa_sync.complete', { evaluated: report.evaluated, admitted: report.admitted, updated: report.updated, candidates: report.candidates });
+  log.info('rwa_sync.complete', { evaluated: report.evaluated, admitted: report.admitted, updated: report.updated, unchanged: report.unchanged, candidates: report.candidates });
   return report;
 }
 
@@ -167,10 +171,10 @@ export async function evaluateMints(
   toEvaluate: string[],
   listings: ReadonlyMap<string, Listing[]>,
   knownAssets?: Map<string, AssetRow>,
-): Promise<{ admitted: number; updated: number; candidates: number }> {
+): Promise<{ admitted: number; updated: number; unchanged: number; candidates: number; written: Set<string> }> {
   const { db } = ctx;
   const now = ctx.now();
-  const out = { admitted: 0, updated: 0, candidates: 0 };
+  const out = { admitted: 0, updated: 0, unchanged: 0, candidates: 0, written: new Set<string>() };
   if (toEvaluate.length === 0) return out;
   const weights = new Map(ctx.rwaSources.map((s) => [s.id, s.corroborationWeight]));
   const assets = knownAssets ?? (await assetsByMints(db, toEvaluate));
@@ -202,12 +206,17 @@ export async function evaluateMints(
         stmts.push(assetInsertStatement(db, profile, status, decision.primary?.sourceId ?? null, summary, isBackfill, now));
         stmts.push(eventStatement(db, { type: 'asset_admitted', mint, source: decision.primary?.sourceId ?? null, detail: { status } }, now));
         out.admitted++;
+        out.written.add(mint);
+      } else if (assetRowUnchanged(existing, profile, status, decision.primary?.sourceId ?? null, summary)) {
+        // Re-observed evidence, same decision and profile: the stored row already says this.
+        out.unchanged++;
       } else {
         stmts.push(assetUpdateStatement(db, profile, status, decision.primary?.sourceId ?? null, summary, now));
         if (existing.verification_status !== status) {
           stmts.push(eventStatement(db, { type: 'asset_status_changed', mint, detail: { from: existing.verification_status, to: status } }, now));
         }
         out.updated++;
+        out.written.add(mint);
       }
       const cand = candidates.get(mint);
       if (cand && (cand.status === 'candidate' || cand.status === 'review') && status !== 'rejected') {

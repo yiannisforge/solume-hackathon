@@ -10,7 +10,7 @@
  * data (pool identity, DEX, type, bin/tick, configured fee, creation time) comes from D1 and is never erased by a
  * missing live value.
  */
-import type { AssetListItem, AssetListResponse, AssetPoolsResponse, BestLpView, LpBestQuoteView, LpBestView, LpVenueView, PoolMetricView, PoolEnrichmentView, PoolView, VenueView, VolumeSplitView } from '../../shared/api-types';
+import type { AssetListItem, AssetListResponse, AssetPoolsResponse, BestLpView, LpBestQuoteView, LpBestView, LpVenueView, PoolMetricView, PoolEnrichmentView, PoolView, SparkPoint, VenueView, VolumeSplitView } from '../../shared/api-types';
 import { LP_MIN_UNIVERSE_POOLS, LP_VENUES, MIN_SCORE_LIQUIDITY_USD, bestAmongVenues, type BestPool, type LpRankingState } from '../../shared/lp-score';
 import { NOT_MONITORED_REASON } from '../../shared/venues';
 import type { UnderlyingUnavailable, UnderlyingView } from '../../shared/underlying';
@@ -31,7 +31,7 @@ import { isLiveMarket } from '../services/aggregation';
 import { isLivePool } from '../services/free-pools';
 import { ingestPools } from '../services/pool-ingest';
 import { rowToPoolWithState } from '../services/summaries';
-import { dexPresence, mapTransferFee, matchingAssets, newPoolAddresses, sparklineFor, type AssetWithRanking } from './read-model';
+import { dexPresence, mapTransferFee, matchingAssets, newPoolAddresses, sparklinesFor, type AssetWithRanking } from './read-model';
 import type { AssetListQuery } from './schemas';
 
 export interface LiveService {
@@ -499,6 +499,7 @@ function assetItem(
   meteora: AssetListItem['meteora'] = null,
   venues: VenueView[] = [],
   dexes: readonly string[] = LP_VENUES,
+  sparkline: SparkPoint[] = [],
 ): AssetListItem {
   // The active provider's latest snapshot, live or stale (its fetch time and freshness travel with it).
   const provider = config.tokenMarketProvider;
@@ -531,7 +532,7 @@ function assetItem(
     // Structural presence of the DEXes switched on only (a sleeping DEX's pools are not described).
     dexes: dexPresence(r).filter((d) => !asleep(d.dexId, config)),
     split,
-    sparkline: sparklineFor(r, tf, now),
+    sparkline,
     transferFee: mapTransferFee(r),
     bestLpSol: bestLpFor(r, live, rows, 'SOL'),
     bestLpUsdc: bestLpFor(r, live, rows, 'USDC'),
@@ -656,6 +657,8 @@ export async function listAssetsLive(
       if (totalVolume !== null) totalVolume += tok.stats.volume[tf] ?? 0;
     }
   }
+  // The page's price trends, windowed to the live service's clock like every other value of the response.
+  const sparklines = await sparklinesFor(db, page.map((r) => r.mint), tf, t);
   return {
     timeframe: tf,
     generatedAt: t,
@@ -675,6 +678,7 @@ export async function listAssetsLive(
         assetRows ? meteoraTop(assetRows, r.mint, r.symbol, merged, tf, t, poolQualifies) : { usdc: null, sol: null, otherCount: 0 },
         assetRows ? venueTop(assetRows, r.mint, r.symbol, merged, tf, t, config, poolQualifies) : [],
         scopeDexes,
+        sparklines.get(r.mint) ?? [],
       );
     }),
     // No asset with a live snapshot: unknown (—), never a "$0" total.
@@ -723,7 +727,8 @@ export async function assetItemLive(db: D1Database, liveService: LiveService, ro
   const mapping = mapUnderlying(row);
   const live = await liveService.request({ tf, tokens: [row.mint], assets: [], mode: 'visible', ...(mapping.priced ? { underlying: [mapping] } : {}) });
   const rows = (await eligiblePoolsByAsset(db, [row.mint])).get(row.mint)?.filter((p) => !asleep(p.dex_id, config));
-  return assetItem(row, tf, live, null, config, live.now, rows, null, [], config.dexes);
+  const sparklines = await sparklinesFor(db, [row.mint], tf, live.now);
+  return assetItem(row, tf, live, null, config, live.now, rows, null, [], config.dexes, sparklines.get(row.mint) ?? []);
 }
 
 export async function assetPoolsLive(

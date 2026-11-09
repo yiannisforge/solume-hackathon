@@ -19,7 +19,7 @@ import { chunk, safeJsonParse, sleep } from '../lib/util';
 import { JUPITER_MARKET_ID } from '../providers/market/jupiter-tokens';
 import type { TokenMarketProvider, TokenMarketStats } from '../providers/market/types';
 import type { JobContext } from '../jobs/context';
-import { allSparklines, appendPoint } from './price-series';
+import { appendPoint } from './price-series';
 
 export const TOKEN_REFRESH_MS = {
   active: 55_000,
@@ -93,20 +93,26 @@ export interface TokenSnapshotWrite {
   stats: TokenMarketStats | null;
   at: number;
   nextAt: number;
+  /** false = the stored row already holds these values (the scheduler's heartbeat decides when it is rewritten anyway). */
+  state?: boolean;
 }
 
 /**
  * Store the scheduler's latest snapshots (one row per token, tagged with the provider) and append the price points of
- * trading assets to their series. Only successful fetches reach here: a failed refresh never writes.
+ * trading assets to their series. Only successful fetches reach here: a failed refresh never writes. A snapshot the
+ * scheduler marked unchanged (`state: false`) is not rewritten; its price point is still appended.
  */
-export async function persistTokenSnapshots(db: D1Database, rows: readonly TokenSnapshotWrite[], source: string): Promise<{ stored: number; sparklines: number }> {
-  if (rows.length === 0) return { stored: 0, sparklines: 0 };
-  await runBatched(
-    db,
-    rows.map((r) => stateStatement(db, r.stats ?? unknownToken(r.mint, r.at), source, r.nextAt)),
-  );
+export async function persistTokenSnapshots(db: D1Database, rows: readonly TokenSnapshotWrite[], source: string): Promise<{ stored: number; skipped: number; sparklines: number }> {
+  if (rows.length === 0) return { stored: 0, skipped: 0, sparklines: 0 };
+  const changed = rows.filter((r) => r.state !== false);
+  if (changed.length > 0) {
+    await runBatched(
+      db,
+      changed.map((r) => stateStatement(db, r.stats ?? unknownToken(r.mint, r.at), source, r.nextAt)),
+    );
+  }
   const trading = rows.flatMap((r) => (r.stats && r.stats.priceUsd !== null && (r.stats.volume['24h'] ?? 0) >= SPARKLINE_MIN_24H_VOLUME ? [r.stats] : []));
-  return { stored: rows.length, sparklines: await appendSparklines(db, trading, source) };
+  return { stored: changed.length, skipped: rows.length - changed.length, sparklines: await appendSparklines(db, trading, source) };
 }
 
 interface StoredTokenRow {
@@ -266,9 +272,9 @@ export async function refreshTokenMarkets(
 }
 
 /**
- * Append headline prices to each asset's bounded series and refresh its sparkline. Each point is stamped with its fetch
- * time (`now`, else the snapshot's own); a series another provider started (or one stored before series were tagged)
- * is restarted, never extended.
+ * Append headline prices to each asset's bounded series (the sparklines are drawn from it when a page is served). Each
+ * point is stamped with its fetch time (`now`, else the snapshot's own); a series another provider started (or one
+ * stored before series were tagged) is restarted, never extended.
  */
 async function appendSparklines(db: D1Database, rows: TokenMarketStats[], source: string, now?: number): Promise<number> {
   if (rows.length === 0) return 0;
@@ -294,15 +300,6 @@ async function appendSparklines(db: D1Database, rows: TokenMarketStats[], source
              ON CONFLICT (mint) DO UPDATE SET updated_at = excluded.updated_at, points_json = excluded.points_json, source = excluded.source`,
           )
           .bind(r.mint, at, JSON.stringify(points), source),
-      );
-      // Sparkline lives on the summary row so the scanner reads one table.
-      stmts.push(
-        db
-          .prepare(
-            `INSERT INTO asset_market_summary (mint, computed_at, sparkline_json) VALUES (?1, ?2, ?3)
-             ON CONFLICT (mint) DO UPDATE SET sparkline_json = excluded.sparkline_json`,
-          )
-          .bind(r.mint, at, JSON.stringify(allSparklines(points, at))),
       );
       written++;
     }

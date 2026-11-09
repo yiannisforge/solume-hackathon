@@ -4,7 +4,7 @@
  * values shown to users come from the live service (see live-view.ts).
  */
 import type { CandidateListResponse, DexPresence, EvidenceView, FiltersResponse, SourceStatusView, SparkPoint, TransferFeeView } from '../../shared/api-types';
-import { ASSET_TYPES, TIMEFRAME_MS, type AssetType, type Timeframe } from '../../shared/domain';
+import { ASSET_TYPES, type AssetType, type Timeframe } from '../../shared/domain';
 import { dexDisplayName, dexFamily, dexFamilySql } from '../../shared/eligibility';
 import { QUOTE_KINDS, TRACKED_FAMILIES, isTrackedFamily, parseDexParam, parseQuoteParam, type QuoteKind, type TrackedFamily } from '../../shared/venues';
 import type { DexScope } from '../config';
@@ -12,6 +12,7 @@ import type { AssetRow, CandidateRow, EvidenceRow } from '../db/assets';
 import type { PoolWithStateRow } from '../db/pools';
 import { listSyncStates, type SyncStateRow } from '../db/sync-state';
 import { safeJsonParse } from '../lib/util';
+import { sparklineFor as seriesSparkline } from '../services/price-series';
 import { likePattern, type AssetListQuery } from './schemas';
 
 /** Background (D1) columns: ranking/filter only, never displayed as current values. */
@@ -19,7 +20,6 @@ export interface RankingColumns {
   pool_count: number | null;
   dex_ids: string | null;
   dex_breakdown_json: string | null;
-  sparkline_json: string | null;
   liquidity_usd: number | null;
   has_new_pool: number;
   t_price: number | null;
@@ -76,7 +76,7 @@ export function newPoolAddresses(pools: readonly Pick<PoolWithStateRow, 'address
 }
 
 function assetSelect(now: number): string {
-  return `SELECT a.*, s.pool_count, s.dex_ids, s.dex_breakdown_json, s.sparkline_json, s.liquidity_usd,
+  return `SELECT a.*, s.pool_count, s.dex_ids, s.dex_breakdown_json, s.liquidity_usd,
          ${newPoolExistsSql('a.mint', now - NEW_POOL_WINDOW_MS)} AS has_new_pool,
          t.price_usd AS t_price, t.captured_at AS t_at, t.source AS t_source,
          t.volume_5m AS t_vol_5m, t.volume_15m AS t_vol_15m, t.volume_30m AS t_vol_30m, t.volume_1h AS t_vol_1h, t.volume_6h AS t_vol_6h, t.volume_24h AS t_vol_24h,
@@ -193,14 +193,21 @@ export function dexPresence(r: RankingColumns): DexPresence[] {
   return (breakdown['24h'] ?? []).map((d) => ({ dexId: d.dexId, dexName: dexDisplayName(d.dexId, d.dexName), poolCount: d.poolCount }));
 }
 
-export function sparklineFor(r: RankingColumns, tf: Timeframe, now = Date.now()): SparkPoint[] {
-  const all = safeJsonParse<Partial<Record<Timeframe, SparkPoint[]>>>(r.sparkline_json, {});
-  const own = all[tf];
-  if (own) return own;
-  // A summary written before 15M / 30M existed (until its next refresh): the 1H series' own stored samples inside the
-  // window — the same price samples, sparser; nothing interpolated or extended.
-  if (tf === '15m' || tf === '30m') return (all['1h'] ?? []).filter((p) => p[0] >= now - TIMEFRAME_MS[tf] && p[0] <= now + 60_000);
-  return [];
+/**
+ * The price trend of each listed asset at `tf`: the stored price series (the token schedule appends a point per
+ * refresh) windowed to the last `tf` before `now`, so a series that stops growing empties out with time rather than
+ * showing an old line as current. One primary-key lookup per asset of the page.
+ */
+export async function sparklinesFor(db: D1Database, mints: readonly string[], tf: Timeframe, now: number): Promise<Map<string, SparkPoint[]>> {
+  const out = new Map<string, SparkPoint[]>();
+  if (mints.length === 0) return out;
+  const ph = mints.map((_, i) => `?${i + 1}`).join(',');
+  const { results } = await db
+    .prepare(`SELECT mint, points_json FROM price_series WHERE mint IN (${ph})`)
+    .bind(...mints)
+    .all<{ mint: string; points_json: string }>();
+  for (const r of results) out.set(r.mint, seriesSparkline(safeJsonParse<SparkPoint[]>(r.points_json, []), tf, now));
+  return out;
 }
 
 export async function getEvidence(db: D1Database, mint: string, labels: ReadonlyMap<string, string>): Promise<EvidenceView[]> {

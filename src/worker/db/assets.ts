@@ -1,6 +1,6 @@
 /** Assets, verification evidence and candidates. */
 import type { AssetStatus, AssetType, CandidateStatus } from '../../shared/domain';
-import { chunk } from '../lib/util';
+import { chunk, safeJsonParse } from '../lib/util';
 import type { EvidenceInput } from '../services/verification';
 
 export interface AssetRow {
@@ -230,6 +230,36 @@ export function assetUpdateStatement(
       p.marketHintUsd,
       JSON.stringify(p.metadata),
     );
+}
+
+/**
+ * Whether the stored row already holds everything assetUpdateStatement would write, so re-evaluating re-observed
+ * (unchanged) evidence rewrites nothing. Not compared: last_seen (touchAssetsLastSeen keeps it current), the evidence
+ * summary's observedAt and the metadata's `sources` (which adapters happened to list the mint in this run) — no code
+ * reads either, and both differ from run to run without any change to the asset.
+ */
+export function assetRowUnchanged(existing: AssetRow, p: AssetProfile, status: AssetStatus, source: string | null, evidenceSummary: Record<string, unknown>): boolean {
+  const same = (a: unknown, b: unknown) => (a ?? null) === (b ?? null);
+  // COALESCE(?, column): a null leaves the stored value in place.
+  const coalesced = (next: unknown, stored: unknown) => next === null || next === undefined || next === stored;
+  const without = (o: Record<string, unknown>, key: string) => JSON.stringify(Object.fromEntries(Object.entries(o).filter(([k]) => k !== key)));
+  return (
+    same(p.symbol, existing.symbol) &&
+    same(p.name, existing.name) &&
+    same(p.issuerName, existing.issuer) &&
+    same(p.issuerId, existing.issuer_id) &&
+    same(p.assetType, existing.asset_type) &&
+    same(p.underlyingSymbol, existing.underlying_symbol) &&
+    same(p.underlyingName, existing.underlying_name) &&
+    coalesced(p.isin, existing.isin) &&
+    coalesced(p.logoUrl, existing.logo_url) &&
+    same(status, existing.verification_status) &&
+    same(source, existing.verification_source) &&
+    (p.listingActive ? 1 : 0) === existing.listing_active &&
+    coalesced(p.marketHintUsd, existing.market_hint_usd) &&
+    without(evidenceSummary, 'observedAt') === without(safeJsonParse<Record<string, unknown>>(existing.verification_evidence, {}), 'observedAt') &&
+    without(p.metadata, 'sources') === without(safeJsonParse<Record<string, unknown>>(existing.metadata_json, {}), 'sources')
+  );
 }
 
 export async function touchAssetsLastSeen(db: D1Database, mints: string[], now: number, olderThan: number): Promise<void> {
