@@ -13,15 +13,18 @@
  *     Alpaca endpoints / feeds the account can use (logged as `underlying.probe`,
  *     visible in the owner diagnostics); nothing is assumed.
  */
+import { TIMEFRAME_MS, type Timeframe } from '../../shared/domain';
+import type { RangeSession, UnderlyingRangeView } from '../../shared/ranges';
 import type { MarketStatusResponse, UnderlyingUnavailable, UnderlyingView, UsSession } from '../../shared/underlying';
 import { divergenceKind, divergencePct, marketLabel, sessionLabel } from '../../shared/underlying';
 import type { Logger } from '../lib/log';
 import { errorMessage } from '../lib/log';
 import { ProviderError } from '../lib/http';
-import { mapWithConcurrency } from '../lib/util';
-import { DATA_BASE, NotEntitledError, TRADING_BASES, type AlpacaAsset, type AlpacaClient, type AlpacaFeed, type CalendarDay, type RawQuote, type RawSnapshot } from './alpaca';
+import { chunk, mapWithConcurrency } from '../lib/util';
+import { DATA_BASE, NotEntitledError, TRADING_BASES, type AlpacaAsset, type AlpacaClient, type AlpacaFeed, type CalendarDay, type RawBar, type RawQuote, type RawSnapshot } from './alpaca';
+import { BAR_MS, MinuteBarStore, barsRange, sessionSpans, withheldRange } from './bars';
 import { allMarketStatus } from './exchanges';
-import { withinListing, type UnderlyingMapping } from './mapping';
+import { listingStartMs, withinListing, type UnderlyingMapping } from './mapping';
 import { QUALITY, selectReference, type LastClose, type ReferenceResult } from './reference';
 import { NEW_YORK, classifyUsSession, shiftDate, zonedParts, zonedTime, type UsSessionState } from './session';
 
@@ -43,6 +46,19 @@ export const UNDERLYING_TIMING = {
   coldStartWaitMs: 2_500,
   /** After a provider failure, no new upstream call for this long (the previous state keeps serving). */
   failureBackoffMs: 30_000,
+  /** 1-minute bars (timeframe high / low): the real-time feed is extended this often during a live US session… */
+  barsRefreshMs: 60_000,
+  /** …the consolidated tape (15 min delayed) this often; nothing is asked while the market is closed. */
+  sipBarsRefreshMs: 5 * 60_000,
+  /** A symbol without bars is backfilled over this long (the longest timeframe plus slack)… */
+  barsBackfillMs: 24 * 3_600_000 + 5 * 60_000,
+  /** …this many symbols per backfill call (≤ 1,440 bars each: under the 10,000-bar page) and at most this many pages. */
+  barsBackfillSymbols: 8,
+  barsPages: 10,
+  /** Incremental fetches start this far before the covered edge (a bar served late is picked up next time). */
+  barsOverlapMs: 3 * 60_000,
+  /** SIP bars may be asked for up to this far in the past only (Basic plan: historical SIP data older than 15 minutes). */
+  sipDelayMs: 16 * 60_000,
 } as const;
 
 export const PROBE_SYMBOLS = ['TTWO', 'NFLX', 'DJT', 'NVDA', 'TSLA', 'SPY', 'QQQ'];
@@ -119,6 +135,8 @@ export interface UnderlyingDiagnostics {
   refreshes: number;
   lastRefreshAt: number;
   lastError: { at: number; message: string } | null;
+  /** The last failure of the minute-bar refresh (the references are unaffected by it). */
+  barsError: { at: number; message: string } | null;
   interested: string[];
   calls: number;
   symbols: SymbolDiagnostics[];
@@ -141,6 +159,17 @@ export interface SymbolDiagnostics {
   split: SymbolState['split'] | null;
   snapshotAt: number;
   selected: ReferenceResult | null;
+  /** 1-minute bar store: bars held, the fetched (covered) range and how far the consolidated tape reaches. */
+  bars: { count: number; coveredFrom: number | null; coveredTo: number | null; sipTo: number | null } | null;
+}
+
+/** One request's window and the US sessions inside it (computed once, shared by every symbol of the request). */
+export interface RangeContext {
+  tf: Timeframe;
+  start: number;
+  end: number;
+  now: number;
+  spans: RangeSession[];
 }
 
 function withTimeout<T>(p: Promise<T>, ms: number): Promise<T | undefined> {
@@ -198,6 +227,11 @@ export class UnderlyingService {
   private inflight: Promise<void> | null = null;
   private lastError: { at: number; message: string } | null = null;
   private refreshes = 0;
+  /** 1-minute bars per provider symbol (rolling 24 h), for the timeframe high / low. */
+  private readonly bars = new Map<string, MinuteBarStore>();
+  private barsAt = 0;
+  private sipBarsAt = 0;
+  private barsError: { at: number; message: string } | null = null;
   capabilities: Capabilities = {
     probedAt: null,
     snapshotsIex: null,
@@ -401,8 +435,121 @@ export class UnderlyingService {
       this.lastError = null;
     }
     if (sess?.lastCloseDate) await this.refreshLastCloses(symbols, sess, now);
+    // Minute bars (timeframe high / low): a failure here never takes the references down with it.
+    try {
+      await this.refreshBars(symbols, session, now);
+      this.barsError = null;
+    } catch (err) {
+      this.barsError = { at: this.deps.now(), message: errorMessage(err) };
+      this.deps.log.warn('underlying.bars_failed', { error: errorMessage(err) });
+    }
     await this.refreshSplits(symbols, now);
     await this.checkAssets(symbols, now);
+  }
+
+  private barStore(symbol: string): MinuteBarStore {
+    let st = this.bars.get(symbol);
+    if (!st) {
+      st = new MinuteBarStore();
+      this.bars.set(symbol, st);
+    }
+    return st;
+  }
+
+  /** The instant before which bars under a reused ticker belong to the predecessor (null = never reused). */
+  private listedFrom(symbol: string): number | null {
+    return listingStartMs(symbol, (date) => zonedTime(date, '00:00', NEW_YORK));
+  }
+
+  /**
+   * 1-minute bars for the timeframe high / low. A symbol without bars is backfilled over the last 24 h at once (the
+   * real-time IEX feed; the consolidated tape too, up to 16 minutes ago, where the account is entitled). During a
+   * live US session the real-time feed is then extended once a minute in one batched call for every symbol, and
+   * the consolidated tape every five minutes; while the market is closed or overnight nothing moves, so nothing is
+   * asked. Coverage is recorded as the fetched range, so a minute without a trade (no bar) still counts as covered.
+   */
+  private async refreshBars(symbols: string[], session: UsSession | null, now: number): Promise<void> {
+    const client = this.deps.client;
+    if (!client || symbols.length === 0) return;
+    const live = session === 'core' || session === 'pre_market' || session === 'after_hours';
+    const edge = Math.floor(now / BAR_MS) * BAR_MS;
+    const sipEnd = now - UNDERLYING_TIMING.sipDelayMs;
+    const cold = symbols.filter((s) => !this.bars.get(s)?.covered);
+    // A backfill reaches the live edge: the once-a-minute extension starts counting from it.
+    if (cold.length > 0) this.barsAt = now;
+    for (const part of chunk(cold, UNDERLYING_TIMING.barsBackfillSymbols)) {
+      const start = now - UNDERLYING_TIMING.barsBackfillMs;
+      let iex: Map<string, RawBar[]>;
+      try {
+        iex = await client.bars(part, 'iex', '1Min', start, now, UNDERLYING_TIMING.barsPages, part.length);
+      } catch (err) {
+        if (err instanceof NotEntitledError) this.capabilities.barsIex = false;
+        throw err;
+      }
+      this.capabilities.barsIex = true;
+      for (const s of part) {
+        const st = this.barStore(s);
+        st.add(iex.get(s) ?? [], 'iex', this.listedFrom(s));
+        st.extendCoverage(start, edge);
+      }
+      if (this.capabilities.barsSip !== false && sipEnd > start) {
+        await this.sipBars(part, start, sipEnd, part.length);
+        this.sipBarsAt = now;
+      }
+    }
+    const warm = symbols.filter((s) => !cold.includes(s) && this.bars.get(s)?.covered);
+    if (!live || warm.length === 0 || now - this.barsAt < UNDERLYING_TIMING.barsRefreshMs) return;
+    this.barsAt = now;
+    const from = Math.min(...warm.map((s) => this.bars.get(s)!.covered!.to)) - UNDERLYING_TIMING.barsOverlapMs;
+    const iex = await client.bars(warm, 'iex', '1Min', from, now, 3);
+    for (const s of warm) {
+      const st = this.bars.get(s)!;
+      st.add(iex.get(s) ?? [], 'iex', this.listedFrom(s));
+      st.extendCoverage(from, edge);
+      st.prune(now);
+    }
+    if (this.capabilities.barsSip !== false && now - this.sipBarsAt >= UNDERLYING_TIMING.sipBarsRefreshMs) {
+      this.sipBarsAt = now;
+      const sipFrom = Math.min(...warm.map((s) => this.bars.get(s)!.sipTo ?? from)) - UNDERLYING_TIMING.barsOverlapMs;
+      if (sipEnd > sipFrom) await this.sipBars(warm, sipFrom, sipEnd);
+    }
+  }
+
+  /** Consolidated (SIP) minute bars for [start, end] (end ≥ 16 min ago): entitlement is learnt from the answer, never assumed. */
+  private async sipBars(symbols: string[], start: number, end: number, perCall?: number): Promise<void> {
+    try {
+      const sip = await this.deps.client!.bars(symbols, 'sip', '1Min', start, end, UNDERLYING_TIMING.barsPages, perCall);
+      for (const s of symbols) {
+        const st = this.barStore(s);
+        st.add(sip.get(s) ?? [], 'sip', this.listedFrom(s));
+        st.sipTo = end;
+      }
+      this.capabilities.barsSip = true;
+    } catch (err) {
+      if (err instanceof NotEntitledError) this.capabilities.barsSip = false;
+      else this.deps.log.warn('underlying.sip_bars_failed', { error: errorMessage(err) });
+    }
+  }
+
+  /** The window of one request (rolling, ending now) and the US sessions inside it, from the cached calendar. */
+  rangeContext(tf: Timeframe, now = this.deps.now()): RangeContext {
+    const start = now - TIMEFRAME_MS[tf];
+    return { tf, start, end: now, now, spans: sessionSpans(this.calendar, start, now) };
+  }
+
+  /**
+   * The underlying's high / low over the window's trading sessions for one mapped asset: null when nothing listed is
+   * priced; withheld with its reason when the symbol is not verified (as the reference is), the calendar is unknown
+   * or the bars are not loaded; otherwise the bar figures with their coverage and freshness.
+   */
+  range(m: UnderlyingMapping, ctx: RangeContext): UnderlyingRangeView | null {
+    if (!m.priced || !m.providerSymbol) return null;
+    if (!this.deps.client) return withheldRange(ctx.start, ctx.end, ctx.spans, 'not_configured');
+    if (this.calendar.length === 0) return withheldRange(ctx.start, ctx.end, ctx.spans, 'no_calendar');
+    const st = this.states.get(m.providerSymbol);
+    if (st?.asset && !st.asset.listed) return withheldRange(ctx.start, ctx.end, ctx.spans, 'not_listed');
+    if (st?.asset && !st.asset.verified) return withheldRange(ctx.start, ctx.end, ctx.spans, 'symbol_unverified');
+    return barsRange(this.bars.get(m.providerSymbol) ?? null, ctx.start, ctx.end, ctx.spans);
   }
 
   private async ensureCalendar(now: number): Promise<void> {
@@ -621,6 +768,10 @@ export class UnderlyingService {
         split: st?.split ?? null,
         snapshotAt: st?.snapshotAt ?? 0,
         selected: sel?.result ?? null,
+        bars: (() => {
+          const b = this.bars.get(symbol);
+          return b ? { count: b.bars.size, coveredFrom: b.covered?.from ?? null, coveredTo: b.covered?.to ?? null, sipTo: b.sipTo } : null;
+        })(),
       };
     });
     return {
@@ -634,6 +785,7 @@ export class UnderlyingService {
       refreshes: this.refreshes,
       lastRefreshAt: this.refreshAt,
       lastError: this.lastError,
+      barsError: this.barsError,
       interested: [...this.interest.keys()],
       calls: this.deps.client?.calls ?? 0,
       symbols: perSymbol,

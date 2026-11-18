@@ -25,6 +25,7 @@ import { CANDLE_MS, GMGN_WEIGHT, createGmgnMarketProvider } from '../providers/m
 import { createJupiterMarketProvider } from '../providers/market/jupiter-tokens';
 import type { CandleWindowProvider, CandleWindows, TokenMarketProvider, TokenMarketStats } from '../providers/market/types';
 import type { TokenSnapshotWrite } from '../services/token-markets';
+import type { PriceSampleStore } from './price-samples';
 
 export type TokenTier = 'listed' | 'hot' | 'warm' | 'cold' | 'unknown';
 const TIERS: readonly TokenTier[] = ['listed', 'hot', 'warm', 'cold', 'unknown'];
@@ -159,6 +160,8 @@ export interface TokenSchedulerDeps {
   limiter: ProviderLimiter;
   /** The snapshots the live service serves (shared with LiveMarketCore). */
   store: Map<string, LiveToken>;
+  /** Every priced snapshot also leaves one [fetch time, price] sample here (the timeframe high / low reads them). */
+  samples?: PriceSampleStore;
   log: Logger;
   now: () => number;
   /** false = selected but not usable (no API key): nothing is requested, the reason is reported. */
@@ -170,7 +173,7 @@ export interface TokenSchedulerDeps {
  * so it can make no request and can never stand in for the selected one. GMGN without its key is selected but not
  * configured (nothing is fetched; token figures are unavailable and the reason is reported).
  */
-export function createTokenScheduler(config: Pick<AppConfig, 'tokenMarketProvider' | 'gmgnApiKey' | 'jupiterApiKey'> & Partial<Pick<AppConfig, 'gmgnUnitsPerSec'>>, deps: { http: HttpClient; store: Map<string, LiveToken>; log: Logger; now: () => number }): TokenScheduler {
+export function createTokenScheduler(config: Pick<AppConfig, 'tokenMarketProvider' | 'gmgnApiKey' | 'jupiterApiKey'> & Partial<Pick<AppConfig, 'gmgnUnitsPerSec'>>, deps: { http: HttpClient; store: Map<string, LiveToken>; samples?: PriceSampleStore; log: Logger; now: () => number }): TokenScheduler {
   const providerKey = config.tokenMarketProvider;
   const base = TOKEN_SCHEDULES[providerKey];
   // GMGN: an operator-set cap (GMGN_RATE_UNITS_PER_SEC) replaces the default; bursts never exceed the cap.
@@ -182,7 +185,8 @@ export function createTokenScheduler(config: Pick<AppConfig, 'tokenMarketProvide
     providerKey === 'gmgn'
       ? createGmgnMarketProvider({ http: deps.http, apiKey: config.gmgnApiKey, acquire: (w) => limiter.acquire(w), now: deps.now })
       : createJupiterMarketProvider({ http: deps.http, apiKey: config.jupiterApiKey, now: deps.now, gate: { acquire: () => limiter.acquire(1), get granted() { return limiter.stats().granted; } } });
-  return new TokenScheduler({ provider, providerKey, schedule, limiter, store: deps.store, log: deps.log, now: deps.now, configured: providerKey === 'gmgn' ? config.gmgnApiKey !== null : true });
+  if (deps.samples) deps.samples.nominalIntervalMs = schedule.every.listed;
+  return new TokenScheduler({ provider, providerKey, schedule, limiter, store: deps.store, ...(deps.samples ? { samples: deps.samples } : {}), log: deps.log, now: deps.now, configured: providerKey === 'gmgn' ? config.gmgnApiKey !== null : true });
 }
 
 export class TokenScheduler {
@@ -507,6 +511,8 @@ export class TokenScheduler {
     const e = this.entries.get(mint);
     const every = this.deps.schedule.every[this.tier(mint, e)];
     this.deps.store.set(mint, { at, stats: this.merge(mint, stats, this.deps.now()), source: this.deps.provider.id, freshUntil: at + every + TOKEN_FRESH_GRACE_MS });
+    // The observed price at its fetch time (restored snapshots included: their fetch time is their sample time).
+    this.deps.samples?.add(mint, at, stats?.priceUsd ?? null);
     this.dirty.add(mint);
   }
 

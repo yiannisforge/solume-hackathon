@@ -22,6 +22,7 @@ const VOLUME_ISSUE_TEXT: Record<NonNullable<AssetListItem['volumeIssue']>, (tf: 
   source_stale: (tf) => `${tf} token volume withheld: Jupiter last updated this token longer ago than ${tf}, so its ${tf} figure no longer describes the last ${tf}.`,
 };
 import { UnderlyingBlock } from './Underlying';
+import { PriceRangeBlock } from './PriceRange';
 
 const STRENGTH_LABEL: Record<string, string> = {
   first_party: 'Issuer source',
@@ -303,6 +304,7 @@ export const AssetCard = memo(function AssetCard({ a, timeframe, lpReady, others
           </div>
         </dl>
         <UnderlyingBlock u={a.underlying} tokenLive={live} />
+        <PriceRangeBlock ranges={a.ranges} timeframe={timeframe} underlying={a.underlying} providerLabel={tm.label} now={now} />
         </div>
         <div className="card-spark">
           <TrendBox points={a.sparkline} timeframeLabel={tf} {...(live && tokenWindow ? { trend: change } : {})} />

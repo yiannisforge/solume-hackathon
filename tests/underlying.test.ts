@@ -450,7 +450,8 @@ describe('underlying service', () => {
     expect(v).toMatchObject({ session: 'closed', sessionLabel: 'NASDAQ · CLOSED', reference: { price: 203.69, kind: 'last_close', feed: 'sip_daily', sourceLabel: 'Last close', sessionDate: '2026-10-30', isClose: true, at: et('2026-10-30', '16:00') } });
     expect(v.divergence).toMatchObject({ comparison: 'TOKEN / LAST CLOSE', kind: 'premium' });
     expect(v.divergence!.pct.toFixed(2)).toBe('3.14');
-    const barCalls = () => calls.filter((u) => u.includes('/v2/stocks/bars'));
+    // Daily bars only: the 1-minute bars of the timeframe highs / lows are fetched by the same endpoint (tested in price-ranges.test.ts).
+    const barCalls = () => calls.filter((u) => u.includes('/v2/stocks/bars') && u.includes('timeframe=1Day'));
     expect(barCalls()).toHaveLength(1);
     expect(barCalls()[0]).toContain('feed=sip');
     // Ten minutes of ticks on a weekend: no new upstream calls (the close is cached until the session changes).

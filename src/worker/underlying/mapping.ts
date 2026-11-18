@@ -70,6 +70,13 @@ const PRIVATE_ISSUERS = new Set(['prestocks', 'tessera']);
  */
 export const REFERENCE_LISTED_FROM: Readonly<Record<string, string>> = { SPCX: '2026-06-12' };
 
+/** The instant (epoch ms) from which provider data under `symbol` belongs to the current instrument; null when the ticker was never reused. */
+export function listingStartMs(symbol: string | null | undefined, toInstant: (date: string) => number): number | null {
+  if (!symbol) return null;
+  const from = REFERENCE_LISTED_FROM[symbol.toUpperCase()];
+  return from === undefined ? null : toInstant(from);
+}
+
 /** True when provider data dated `date` (YYYY-MM-DD, New York) may be attributed to the current instrument behind `symbol`. */
 export function withinListing(symbol: string | null | undefined, date: string | null | undefined): boolean {
   if (!symbol || !date) return true;

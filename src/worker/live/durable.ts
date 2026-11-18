@@ -28,7 +28,7 @@ import { createRpcClient, rpcEndpoints, type CreditUsage, type RpcClient } from 
 import type { TrackedPool } from '../onchain/turnover';
 import { TOKEN_MARKET_INFO } from '../../shared/domain';
 import { recordFailure, recordSuccess } from '../db/sync-state';
-import { loadTokenSnapshots, loadTokenUniverse, persistTokenSnapshots } from '../services/token-markets';
+import { loadPriceSeries, loadTokenSnapshots, loadTokenUniverse, persistTokenSnapshots } from '../services/token-markets';
 import { createTokenScheduler, type TokenScheduler } from './token-scheduler';
 import { mapUnderlying } from '../underlying/mapping';
 import type { MarketStatusResponse, UnderlyingView } from '../../shared/underlying';
@@ -171,7 +171,7 @@ export class LiveMarket extends DurableObject<Env> {
     const core = this.core;
     // Token-market data: ONLY the selected provider exists here (TOKEN_MARKET_PROVIDER); the other is never built, so it
     // can make no request and can never stand in. GMGN without a key is selected-but-unconfigured: nothing is fetched.
-    this.tokenScheduler = createTokenScheduler(this.config, { http, store: core.tokens, log: this.log, now });
+    this.tokenScheduler = createTokenScheduler(this.config, { http, store: core.tokens, samples: core.samples, log: this.log, now });
     // The on-chain collector values swaps in USD with SOL's price: kept current at the hot cadence while it runs.
     if (collector) this.tokenScheduler.pin(WSOL_MINT);
     const tokens = this.tokenScheduler;
@@ -180,7 +180,11 @@ export class LiveMarket extends DurableObject<Env> {
         // The last stored snapshots of THIS provider (never another's): served with their fetch time until refreshed.
         tokens.setUniverse(await loadTokenUniverse(env.DB));
         const restored = tokens.restore(await loadTokenSnapshots(env.DB, tokens.providerId));
-        this.log.info('tokens.restored', { provider: this.config.tokenMarketProvider, snapshots: restored });
+        // The stored price series (this provider's) seeds the timeframe high / low samples a restart would otherwise lose.
+        let seeded = 0;
+        const t = Date.now();
+        for (const s of await loadPriceSeries(env.DB, tokens.providerId)) seeded += core.samples.seed(s.mint, s.points, t);
+        this.log.info('tokens.restored', { provider: this.config.tokenMarketProvider, snapshots: restored, samples: seeded });
       } catch (err) {
         this.log.warn('tokens.restore_failed', { error: errorMessage(err) });
       }
@@ -221,6 +225,14 @@ export class LiveMarket extends DurableObject<Env> {
     this.loop.minuteRequests++;
     const res = await this.core.request(req);
     if (req.underlying && req.underlying.length > 0) res.underlying = this.underlyingViews(req.underlying, res);
+    // The underlying half of the timeframe highs / lows (the core filled the on-chain half), over the same window.
+    if (req.ranges && res.ranges && req.underlying && req.underlying.length > 0) {
+      const ctx = this.underlying.rangeContext(req.tf, res.now);
+      for (const m of req.underlying) {
+        const r = res.ranges[m.mint];
+        if (r) r.underlying = this.underlying.range(m, ctx);
+      }
+    }
     await this.ensureLoop();
     return res;
   }

@@ -216,6 +216,7 @@ main {
 .label,
 .card-market dt,
 .card-under dt,
+.card-range dt,
 .card-details dt,
 .lp-head-label,
 .trend-label,
@@ -2423,6 +2424,67 @@ main {
   color: var(--faint);
 }
 
+/* Timeframe highs / lows: on-chain (sampled token price) and the underlying market (1-minute bars over its sessions). */
+.card-range {
+  flex: 2 1 250px;
+  display: grid;
+  grid-template-columns: 1fr;
+  gap: var(--sp-2) 0;
+  margin: 0;
+  min-width: 0;
+}
+.card-range > div {
+  min-width: 0;
+}
+.card-range dt {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  cursor: help;
+}
+.card-range dd {
+  margin: 2px 0 0;
+  font-size: var(--fs-md);
+  color: var(--text);
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  cursor: help;
+}
+.card-range dd.na {
+  color: var(--faint);
+}
+.card-range .range-sep {
+  margin: 0 5px;
+  color: var(--muted);
+}
+.card-range .range-approx {
+  margin-right: 3px;
+  color: var(--muted);
+}
+/* The session(s) the market figure covers, and the coverage / reason tag: small, upper-case, never coloured by value. */
+.card-range .range-session,
+.card-range .range-tag {
+  display: inline-block;
+  padding: 0 4px;
+  border: 1px solid var(--line-3);
+  border-radius: var(--r-sm);
+  font-family: var(--sans);
+  font-size: 9.5px;
+  font-weight: 600;
+  letter-spacing: 0.06em;
+  line-height: 13px;
+  text-transform: uppercase;
+  color: var(--muted);
+  vertical-align: 1px;
+}
+.card-range .range-tag {
+  margin-left: 6px;
+}
+
 /* Global market-status strip: one terminal line, wraps on narrow screens, scrolls on phones. */
 .market-strip {
   display: flex;
@@ -3626,6 +3688,13 @@ main {
   }
   .card-under .under-src {
     grid-column: 1 / -1;
+  }
+  .card-range {
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+    column-gap: var(--sp-5);
+  }
+  .card-range dd {
+    font-size: var(--fs-sm);
   }
   .card-market {
     grid-auto-flow: row;

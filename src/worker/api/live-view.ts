@@ -549,6 +549,7 @@ function assetItem(
     isNew: r.is_backfill === 0 && now - r.first_seen <= config.newBadgeMs,
     hasNewPool: r.has_new_pool === 1,
     underlying: live.underlying?.[r.mint] ?? underlyingFallback(mapping),
+    ranges: live.ranges?.[r.mint] ?? null,
   };
 }
 
@@ -608,8 +609,9 @@ export async function listAssetsLive(
   // A sleeping DEX's pools are not part of the card (rows, DEX volume split, totals); other DEXes' structure stays.
   const rowsByAsset = new Map([...loadedRows].map(([m, rs]) => [m, rs.filter((p) => !asleep(p.dex_id, config))]));
   const underlying = page.map(mapUnderlying).filter((m) => m.priced);
+  // The page's own request also carries the timeframe highs / lows of its assets (on-chain and underlying).
   const live =
-    withPools.length > 0 || underlying.length > 0
+    page.length > 0
       ? await liveService.request({
           tf,
           tokens: page.map((r) => r.mint),
@@ -617,6 +619,7 @@ export async function listAssetsLive(
           mode: 'visible',
           underlying,
           dexes: [...scopeDexes],
+          ranges: true,
           ...minFees,
         })
       : headline;
@@ -725,7 +728,7 @@ function meteoraTop(rows: PoolWithStateRow[], mint: string, symbol: string, live
 
 export async function assetItemLive(db: D1Database, liveService: LiveService, row: AssetWithRanking, tf: Timeframe, config: AppConfig): Promise<AssetListItem> {
   const mapping = mapUnderlying(row);
-  const live = await liveService.request({ tf, tokens: [row.mint], assets: [], mode: 'visible', ...(mapping.priced ? { underlying: [mapping] } : {}) });
+  const live = await liveService.request({ tf, tokens: [row.mint], assets: [], mode: 'visible', ranges: true, ...(mapping.priced ? { underlying: [mapping] } : {}) });
   const rows = (await eligiblePoolsByAsset(db, [row.mint])).get(row.mint)?.filter((p) => !asleep(p.dex_id, config));
   const sparklines = await sparklinesFor(db, [row.mint], tf, live.now);
   return assetItem(row, tf, live, null, config, live.now, rows, null, [], config.dexes, sparklines.get(row.mint) ?? []);

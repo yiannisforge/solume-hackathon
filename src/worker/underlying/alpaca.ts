@@ -199,15 +199,24 @@ export class AlpacaClient {
    * Daily bars per symbol, oldest first. `endMs` must be ≥ 15 minutes in the past for the
    * SIP feed on the Basic plan (documented: historical SIP data older than 15 minutes is included).
    */
-  async dailyBars(symbols: string[], feed: AlpacaFeed, startMs: number, endMs: number): Promise<Map<string, RawBar[]>> {
+  dailyBars(symbols: string[], feed: AlpacaFeed, startMs: number, endMs: number): Promise<Map<string, RawBar[]>> {
+    return this.bars(symbols, feed, '1Day', startMs, endMs, 5);
+  }
+
+  /**
+   * Bars per symbol (oldest first) for a timeframe, paginated. Symbols are sent `perCall` at a time (the minute-bar
+   * backfill keeps each call's bar count under the 10,000 page limit). SIP: `endMs` ≥ 15 min in the past (Basic plan).
+   */
+  async bars(symbols: string[], feed: AlpacaFeed, timeframe: '1Min' | '1Day', startMs: number, endMs: number, maxPages = 5, perCall = SYMBOLS_PER_CALL): Promise<Map<string, RawBar[]>> {
     const out = new Map<string, RawBar[]>();
     const iso = (t: number) => new Date(t).toISOString().replace(/\.\d{3}Z$/, 'Z');
-    for (const part of chunk(symbols, SYMBOLS_PER_CALL)) {
+    const what = `${timeframe === '1Day' ? 'daily' : 'minute'} bars (${feed})`;
+    for (const part of chunk(symbols, perCall)) {
       let pageToken: string | null = null;
-      for (let page = 0; page < 5; page++) {
+      for (let page = 0; page < maxPages; page++) {
         const pageParam: string = pageToken ? `&page_token=${encodeURIComponent(pageToken)}` : '';
-        const url: string = `${DATA_BASE}/v2/stocks/bars?symbols=${encodeURIComponent(part.join(','))}&timeframe=1Day&feed=${feed}&adjustment=raw&limit=10000&start=${iso(startMs)}&end=${iso(endMs)}${pageParam}`;
-        const json: { bars?: Record<string, unknown[]>; next_page_token?: string | null } | null = await this.get(url, `daily bars (${feed})`);
+        const url: string = `${DATA_BASE}/v2/stocks/bars?symbols=${encodeURIComponent(part.join(','))}&timeframe=${timeframe}&feed=${feed}&adjustment=raw&limit=10000&start=${iso(startMs)}&end=${iso(endMs)}${pageParam}`;
+        const json: { bars?: Record<string, unknown[]>; next_page_token?: string | null } | null = await this.get(url, what, { timeoutMs: 20_000 });
         for (const [symbol, raws] of Object.entries(json?.bars ?? {})) {
           const bars = (Array.isArray(raws) ? raws : []).map(toBar).filter((b): b is RawBar => b !== null);
           out.set(symbol, [...(out.get(symbol) ?? []), ...bars]);

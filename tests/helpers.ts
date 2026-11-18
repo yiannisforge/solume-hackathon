@@ -255,7 +255,7 @@ export function liveCore(opts: { tokens?: TokenMarketProvider & Partial<CandleWi
   });
   // A limiter far above any test's needs (the production limits are tested in central-fetch.test.ts).
   const limiter = new ProviderLimiter({ provider: providerKey, ratePerSec: 1_000, burst: 1_000, now });
-  core.scheduler = new TokenScheduler({ provider, providerKey, schedule: TOKEN_SCHEDULES[providerKey], limiter, store: core.tokens, log: silentLogger, now, configured: true });
+  core.scheduler = new TokenScheduler({ provider, providerKey, schedule: TOKEN_SCHEDULES[providerKey], limiter, store: core.tokens, samples: core.samples, log: silentLogger, now, configured: true });
   return core;
 }
 

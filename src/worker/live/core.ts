@@ -33,6 +33,8 @@ import type { PoolEnrichment } from '../providers/dex/types';
 import type { NormalizedPool, WindowBounds } from '../providers/market/types';
 import { BUCKET_S, DAMM_V2, DLMM, MINTS_PER_LIST_CALL, applyMeteoraWindows, fetchHistoryWindows, fetchMeteoraPool, historyRange, listEligibleMeteoraPools, listMeteoraPoolsForMints, type MeteoraWindows } from '../providers/pools/meteora-pools';
 import type { LiveToken } from './token-scheduler';
+import { PriceSampleStore } from './price-samples';
+import type { PriceRangesView } from '../../shared/ranges';
 import { orcaPoolSource } from '../providers/pools/orca-pools';
 import { raydiumPoolSource } from '../providers/pools/raydium-pools';
 import type { KnownPool } from '../providers/pools/types';
@@ -114,6 +116,11 @@ export interface LiveRequest {
    * the published ones, never recomputed.
    */
   minFees?: number;
+  /**
+   * Timeframe highs and lows for request.tokens: the on-chain part from the price samples (core); the LiveMarket
+   * object adds the underlying part for request.underlying. Only the page / detail requests ask (never the ranking pass).
+   */
+  ranges?: boolean;
 }
 
 export interface LivePool {
@@ -214,6 +221,8 @@ export interface LiveResponse {
   poolDataReady?: boolean;
   /** Underlying reference views per mint for request.underlying (absent when the live service has no provider). */
   underlying?: Record<string, UnderlyingView>;
+  /** request.tf highs / lows per mint for request.tokens when request.ranges is set (underlying part: LiveMarket object). */
+  ranges?: Record<string, PriceRangesView>;
 }
 
 /** One metric's winning pool (among one DEX's pools, or the selected DEXes'). */
@@ -346,6 +355,8 @@ interface HistoryJob {
 export class LiveMarketCore {
   /** Token-market snapshots: written only by the central token scheduler (token-scheduler.ts), read by requests. */
   readonly tokens = new Map<string, LiveToken>();
+  /** One price sample per token refresh (written by the token scheduler): the on-chain timeframe high / low reads them. */
+  readonly samples = new PriceSampleStore();
   readonly pools = new Map<string, LivePool>();
   /** Per asset and source: when that source last answered for the asset. */
   readonly sourceAt = new Map<string, Map<string, number>>();
@@ -795,10 +806,17 @@ export class LiveMarketCore {
     }
     const bestByVenue = minFees > 0 ? this.bestByVenueWhere(req.tf, now, eligible) : universe.bestByVenue;
     const bestLp = minFees > 0 ? Object.fromEntries(Object.entries(bestByVenue).flatMap(([mint, byFamily]) => (byFamily[LP_UNIVERSE_FAMILY] ? [[mint, byFamily[LP_UNIVERSE_FAMILY]]] : []))) : universe.best;
+    // Timeframe highs / lows of the requested tokens from the observed price samples (the rolling window ends now).
+    let ranges: Record<string, PriceRangesView> | undefined;
+    if (req.ranges) {
+      ranges = {};
+      for (const m of req.tokens) ranges[m] = { onchain: this.samples.range(m, now - TIMEFRAME_MS[req.tf], now, now), underlying: null };
+    }
     return {
       now,
       tokens,
       pools,
+      ...(ranges ? { ranges } : {}),
       discovered,
       lp,
       feesByPool,

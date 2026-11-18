@@ -167,6 +167,17 @@ export async function loadTokenSnapshots(db: D1Database, source: string): Promis
   }));
 }
 
+/**
+ * The stored price series of ONE provider (the sparkline points: fine for the last 6 h, 15-minute buckets before), to
+ * seed the in-memory price samples after a restart. A series stored before series were tagged is Jupiter's.
+ */
+export async function loadPriceSeries(db: D1Database, source: string): Promise<{ mint: string; points: SparkPoint[] }[]> {
+  const { results } = await db.prepare(`SELECT mint, points_json, source FROM price_series`).all<{ mint: string; points_json: string; source: string | null }>();
+  return results
+    .filter((r) => r.source === source || (r.source === null && source === JUPITER_MARKET_ID))
+    .map((r) => ({ mint: r.mint, points: safeJsonParse<SparkPoint[]>(r.points_json, []).filter((p) => Array.isArray(p) && p.length === 2) }));
+}
+
 /** The token-market universe: every verified asset, and whether it has pools (assets with markets come first). */
 export async function loadTokenUniverse(db: D1Database): Promise<{ mint: string; hasPools: boolean }[]> {
   const { results } = await db

@@ -481,6 +481,22 @@ export function AboutPage() {
             the US overnight session, or closed, from the exchange calendar (holidays
             and early closes included), in New York time.
           </Row>
+          <Row term="Highs and lows">
+            Two lines per card show the selected timeframe’s highest and lowest
+            observed prices. <strong>On-chain H / L</strong> is read from the token
+            price samples Solume already collects (about one a minute for listed
+            assets, kept for 24 hours): sampled, not trade-by-trade candles, so an
+            extreme between two samples is not captured, and the figure says so.{" "}
+            <strong>Market H / L</strong> is read from 1-minute bars (the consolidated
+            tape where the account has it, 15 minutes delayed; IEX for the latest
+            minutes) over the US sessions inside the rolling window only, with the
+            session named on the line (<em>CORE</em>, <em>PRE · CORE</em>,{" "}
+            <em>Mon AH – Tue CORE</em>). A window with no trading reads{" "}
+            <em>— Closed</em>; one the bars do not fully cover yet reads{" "}
+            <em>≈ … partial</em> with its coverage. Coverage (how much of the window
+            the observations describe) and freshness (when the newest observation was
+            made) are reported separately.
+          </Row>
           <Row term="Premium ≠ signal">
             A premium does <strong>not</strong> mean the stock will rise, and a
             discount does <strong>not</strong> mean the token must rise. Solume does

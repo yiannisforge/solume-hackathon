@@ -12,6 +12,7 @@ import type { AssetStatus, AssetType, CandidateStatus, SourceHealth, Timeframe, 
 import type { LpRankingState, LpRankingStatus, LpScore } from './lp-score';
 import type { VolumeSplit } from './markets';
 import type { FeeModel, FeeValue } from './pools';
+import type { PriceRangesView } from './ranges';
 import type { UnderlyingView } from './underlying';
 import type { TrackedFamily } from './venues';
 
@@ -133,6 +134,12 @@ export interface AssetListItem {
   hasNewPool: boolean;
   /** Underlying market intelligence: labelled reference price, session and token / underlying divergence (never a signal). */
   underlying: UnderlyingView;
+  /**
+   * The selected timeframe's highest and lowest observed prices: on-chain (token price samples) and on the underlying's
+   * market (1-minute bars over the window's US trading sessions), each with coverage and freshness; null in older
+   * responses / when not computed.
+   */
+  ranges?: PriceRangesView | null;
 }
 
 /** GET /api/config: public product configuration the UI renders from. */
@@ -441,6 +448,7 @@ export interface SupportConfigResponse {
 }
 
 export type { MarketStatusResponse, MarketStatusView, UnderlyingView } from './underlying';
+export type { OnchainRangeView, PriceRangesView, UnderlyingRangeView } from './ranges';
 
 export interface ApiErrorBody {
   error: { code: string; message: string };
