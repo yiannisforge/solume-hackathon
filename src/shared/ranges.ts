@@ -46,6 +46,8 @@ export type RangeReason =
   | 'no_bars'
   /** Underlying: the window's trading time is not (fully) loaded yet (cold start / provider failure). */
   | 'not_covered'
+  /** Underlying: the symbol is not registered with the market service (the asset has no live Meteora pool), so no bars are kept. */
+  | 'not_tracked'
   /** Underlying: no market-data source is connected. */
   | 'not_configured'
   /** Underlying: the trading calendar is not known yet. */

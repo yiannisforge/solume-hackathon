@@ -29,6 +29,7 @@ import { mapUnderlying, mappingCoverage } from '../underlying/mapping';
 import { createLogger, errorMessage } from '../lib/log';
 import type { LiveResponse } from '../live/core';
 import { LIVE_OBJECT_NAME } from '../live/durable';
+import { OHLCV_TIMEFRAMES, type OhlcvTimeframe } from '../providers/pools/meteora-ohlcv';
 import type { PoolWithStateRow } from '../db/pools';
 import { createRwaSources } from '../providers/rwa/registry';
 import { tokenLinks } from './links';
@@ -181,6 +182,20 @@ export function createApp(opts: AppOptions = {}) {
     const info = TOKEN_MARKET_INFO[config.tokenMarketProvider];
     const body: AppConfigResponse = { dexes: config.dexes, tokenMarket: { provider: config.tokenMarketProvider, label: info.label, timeframes: [...info.timeframes] } };
     return c.json(body, 200, { 'cache-control': 'no-store' });
+  });
+
+  // Owner-only, read-only probe of Meteora's per-pool OHLCV candles (feasibility of genuine on-chain highs / lows):
+  // one upstream call per request, rate-limited inside the LiveMarket object, never scheduled, never shown on a card.
+  app.get('/api/live/meteora-ohlcv', async (c) => {
+    requireAdmin(c);
+    const pool = (c.req.query('pool') ?? '').trim();
+    if (!/^[1-9A-HJ-NP-Za-km-z]{32,44}$/.test(pool)) throw new ApiError(400, 'invalid_request', 'pool: a Solana pool address is required');
+    const flavor = c.req.query('flavor') === 'damm-v2' ? 'damm-v2' : 'dlmm';
+    const tf = c.req.query('timeframe') ?? '5m';
+    if (!(OHLCV_TIMEFRAMES as readonly string[]).includes(tf)) throw new ApiError(400, 'invalid_request', `timeframe: one of ${OHLCV_TIMEFRAMES.join(', ')}`);
+    const hours = Math.min(48, Math.max(1, Math.floor(Number(c.req.query('hours') ?? 6) || 6)));
+    c.header('cache-control', 'no-store');
+    return c.json(await c.env.LIVE.get(c.env.LIVE.idFromName(LIVE_OBJECT_NAME)).probeOhlcv(pool, flavor, tf as OhlcvTimeframe, hours));
   });
 
   // Central-fetch diagnostics (owner-only): token-market provider health, 429s, stale data, Meteora pool / history passes.

@@ -15,6 +15,7 @@ import { PriceRangeBlock } from '../src/frontend/components/PriceRange';
 import { createApp } from '../src/worker/api/app';
 import type { LiveService } from '../src/worker/api/live-view';
 import { createHttpClient } from '../src/worker/lib/http';
+import { probeMeteoraOhlcv, summarizeOhlcv } from '../src/worker/providers/pools/meteora-ohlcv';
 import { silentLogger } from '../src/worker/lib/log';
 import type { LiveRequest, LiveResponse } from '../src/worker/live/core';
 import { PriceSampleStore, SAMPLE_MAX_GAP_MS } from '../src/worker/live/price-samples';
@@ -25,6 +26,7 @@ import { mapUnderlying } from '../src/worker/underlying/mapping';
 import { UNDERLYING_TIMING, UnderlyingService } from '../src/worker/underlying/service';
 import { zonedTime } from '../src/worker/underlying/session';
 import { FakeTokenProvider, addr, liveCore, resetDb, rwaAsset, staticSource, testContext } from './helpers';
+import type { Env } from '../src/worker/env';
 
 const NY = 'America/New_York';
 const et = (date: string, hhmm: string) => zonedTime(date, hhmm, NY);
@@ -260,6 +262,8 @@ interface BarScript {
   iex: Record<string, RawBar[]>;
   sip: Record<string, RawBar[]>;
   sipStatus?: number;
+  /** Make the next `times` 1-minute bar requests fail with this status (optionally a Retry-After header). */
+  fail?: { status: number; retryAfter?: string; times: number };
 }
 
 function scriptedAlpaca(script: BarScript, calls: string[], now: () => number) {
@@ -287,6 +291,10 @@ function scriptedAlpaca(script: BarScript, calls: string[], now: () => number) {
       // The Basic plan: SIP data newer than 15 minutes is not allowed.
       if (feed === 'sip' && (script.sipStatus || end > now() - 15 * MIN)) return new Response('{"message":"subscription does not permit querying recent SIP data"}', { status: script.sipStatus ?? 403 });
       if (u.searchParams.get('timeframe') === '1Day') return Response.json({ bars: {}, next_page_token: null });
+      if (script.fail && script.fail.times > 0) {
+        script.fail.times--;
+        return new Response('{"message":"upstream trouble"}', { status: script.fail.status, headers: script.fail.retryAfter ? { 'retry-after': script.fail.retryAfter } : {} });
+      }
       const syms = (u.searchParams.get('symbols') ?? '').split(',');
       const bars: Record<string, unknown[]> = {};
       for (const s of syms) {
@@ -373,9 +381,11 @@ describe('underlying service: minute bars from Alpaca', () => {
     await svc.request([TTWO], { wait: true, ttlMs: 3_600_000 });
     await svc.refreshNow();
     const barCalls = () => calls.filter((u) => u.includes('/v2/stocks/bars') && u.includes('timeframe=1Min'));
-    // The daily-bar (last close) request already learnt that SIP is not entitled, so the backfill asks IEX only.
-    expect(barCalls()).toHaveLength(1);
+    // The IEX backfill and ONE consolidated-tape check (the daily-bar path had already seen a denial; minute bars are
+    // checked once per object start, then hourly in sessions, never on every pass).
+    expect(barCalls()).toHaveLength(2);
     expect(barCalls()[0]).toContain('feed=iex');
+    expect(barCalls()[1]).toContain('feed=sip');
     expect(svc.capabilities.barsSip).toBe(false);
     expect(svc.range(TTWO, svc.rangeContext('6h', t))).toMatchObject({ status: 'unavailable', reason: 'closed', tradingMinutes: 0 });
     expect(svc.range(TTWO, svc.rangeContext('24h', t))).toMatchObject({ status: 'complete', high: 260, highAt: et('2026-10-30', '14:30'), low: 180, feeds: ['iex'], sessionLabel: 'CORE · AH', stale: false });
@@ -383,7 +393,7 @@ describe('underlying service: minute bars from Alpaca', () => {
       t += 5_000;
       await svc.tick();
     }
-    expect(barCalls()).toHaveLength(1);
+    expect(barCalls()).toHaveLength(2);
     // Unmapped / not configured.
     const priv = mapUnderlying({ mint: addr('p'), symbol: 'OPENAI', name: 'OpenAI', issuer_id: 'prestocks', asset_type: 'private_equity', underlying_symbol: null, underlying_name: 'OpenAI', isin: null, metadata_json: null });
     expect(svc.range(priv, svc.rangeContext('1h', t))).toBeNull();
@@ -475,6 +485,8 @@ describe('card block', () => {
   it('shows both pairs with the timeframe, the market and its session, and explains source and coverage in the tooltips', () => {
     const html = render({ onchain: on(), underlying: under() });
     expect(html).toContain('>1H on-chain H / L<');
+    expect(html).toContain('<span class="range-mark" title="Sampled: the highest and lowest Jupiter token prices Solume sampled, about every 55 s');
+    expect(html).toMatch(/class="range-mark"[^>]*>SAMPLED</);
     expect(html).toContain('1H NASDAQ H / L<span class="range-session">CORE</span>');
     expect(html).toContain('$208.90<span class="range-sep">/</span>$207.10');
     expect(html).toContain('$208.70<span class="range-sep">/</span>$207.30');
@@ -511,5 +523,210 @@ describe('card block', () => {
     expect(html).toContain('$208.90');
     const none = render(null);
     expect(none.match(/>—</g)).toHaveLength(2);
+  });
+});
+
+// ---- Pre-deployment fixes: backoff, SIP re-probe, not tracked, diagnostics, the OHLCV probe -----------------
+
+describe('bar refresh resilience', () => {
+  const core = et('2026-10-27', '09:30');
+  const script = (): BarScript => ({ iex: { TTWO: minuteBars(core, 43, { 15: [210, 205] }) }, sip: {}, sipStatus: 403 });
+
+  it('a failed bar request (5xx) backs the bar refresh off for 30 s, then 60 s, with no repeated cold-start backfill meanwhile; a 429 waits out Retry-After', async () => {
+    let t = et('2026-10-27', '10:13');
+    const now = () => t;
+    const calls: string[] = [];
+    const sc = script();
+    sc.fail = { status: 500, times: 2 }; // the client retries a 5xx once: both attempts fail
+    const svc = new UnderlyingService({ client: scriptedAlpaca(sc, calls, now), log: silentLogger, now, skipProbe: true });
+    const TTWO = mapping('TTWO');
+    await svc.request([TTWO], { wait: true, ttlMs: 3_600_000 });
+    await svc.refreshNow();
+    const barCalls = () => calls.filter((u) => u.includes('/v2/stocks/bars') && u.includes('timeframe=1Min'));
+    expect(barCalls()).toHaveLength(2); // one request, one retry
+    const d1 = svc.diagnostics([], t);
+    expect(d1.barsError?.message).toContain('500');
+    expect(d1.bars).toMatchObject({ failures: 1, symbols: 0, bars: 0 });
+    expect(d1.bars.backoffUntil).toBe(t + UNDERLYING_TIMING.barsBackoffMs);
+    expect(svc.range(TTWO, svc.rangeContext('1h', t))).toMatchObject({ status: 'unavailable', reason: 'not_covered' });
+    // The references were refreshed as usual: the bar failure never reached them.
+    expect(svc.view(TTWO, { price: 200, at: t }, t).reference).toMatchObject({ kind: 'quote_mid' });
+    // Within the backoff, the next refresh (20 s cadence) makes no bar request at all — no repeated backfill.
+    t += 20_000;
+    await svc.tick();
+    expect(barCalls()).toHaveLength(2);
+    // The refresh after it (40 s, past the 30 s backoff): the backfill runs and succeeds; the failure count resets.
+    t += 20_000;
+    await svc.tick();
+    expect(barCalls()).toHaveLength(4); // the IEX backfill and the one consolidated-tape check (denied)
+    expect(svc.diagnostics([], t).bars).toMatchObject({ failures: 0, symbols: 1 });
+    expect(svc.range(TTWO, svc.rangeContext('1h', t))).toMatchObject({ status: 'complete', high: 210 });
+    // A 429 with Retry-After: 120 on the next incremental fetch pauses bar requests for those 120 s (not just 30).
+    t += 61_000;
+    sc.fail = { status: 429, retryAfter: '120', times: 1 };
+    await svc.tick();
+    expect(barCalls()).toHaveLength(5);
+    const d2 = svc.diagnostics([], t);
+    expect(d2.bars.backoffUntil).toBe(t + 120_000);
+    expect(d2.barsError?.message).toMatch(/rate limited/);
+    for (let i = 0; i < 5; i++) {
+      t += 20_000;
+      await svc.tick();
+    }
+    expect(barCalls()).toHaveLength(5);
+    t += 21_000; // 121 s after the 429
+    await svc.tick();
+    expect(barCalls()).toHaveLength(6);
+    // Consecutive failures double the backoff to 60 s and never beyond; a pass that sends nothing (the one-minute
+    // extension is not due yet) neither fails nor resets the count.
+    sc.fail = { status: 503, times: 20 };
+    t += 61_000;
+    await svc.tick();
+    const f1 = svc.diagnostics([], t).bars;
+    expect(f1.failures).toBe(1);
+    expect(f1.backoffUntil).toBe(t + 30_000);
+    t += 31_000;
+    await svc.tick();
+    expect(svc.diagnostics([], t).bars).toMatchObject({ failures: 1, backoffUntil: f1.backoffUntil });
+    t += 30_000; // 61 s after the failed extension: retried, fails again
+    await svc.tick();
+    const f2 = svc.diagnostics([], t).bars;
+    expect(f2).toMatchObject({ failures: 2 });
+    expect(f2.backoffUntil).toBe(t + 60_000);
+    t += 61_000;
+    await svc.tick();
+    expect(svc.diagnostics([], t).bars).toMatchObject({ failures: 3, backoffUntil: t + 60_000 });
+    // Through all of it the loaded bars kept serving (coverage honest about the unobserved tail, never blanked).
+    expect(svc.range(TTWO, svc.rangeContext('1h', t))?.high).toBe(210);
+  });
+
+  it('a SIP denial switches the consolidated tape off and re-checks it once an hour (one call), not on every pass; a later entitlement is picked up', async () => {
+    let t = et('2026-10-27', '10:13');
+    const now = () => t;
+    const calls: string[] = [];
+    const sc = script();
+    const svc = new UnderlyingService({ client: scriptedAlpaca(sc, calls, now), log: silentLogger, now, skipProbe: true });
+    const TTWO = mapping('TTWO');
+    await svc.request([TTWO], { wait: true, ttlMs: 10 * 3_600_000 });
+    await svc.refreshNow();
+    const sipCalls = () => calls.filter((u) => u.includes('/v2/stocks/bars') && u.includes('timeframe=1Min') && u.includes('feed=sip'));
+    expect(sipCalls()).toHaveLength(1); // the backfill's attempt learnt the denial
+    expect(svc.capabilities.barsSip).toBe(false);
+    expect(svc.diagnostics([], t).bars).toMatchObject({ sipDeniedAt: t, sipCheckedAt: t });
+    // 59 minutes of session ticks: IEX keeps being extended, SIP is never asked again.
+    for (let i = 0; i < 59; i++) {
+      t += 60_000;
+      await svc.tick();
+    }
+    expect(sipCalls()).toHaveLength(1);
+    expect(svc.range(TTWO, svc.rangeContext('1h', t))).toMatchObject({ feeds: ['iex'] });
+    // The hourly re-check: one call (a denial answers on the first backfill-sized call); still denied → quiet for another hour.
+    t += 60_000;
+    await svc.tick();
+    expect(sipCalls()).toHaveLength(2);
+    expect(new URL(sipCalls()[1]!).searchParams.get('symbols')).toBe('TTWO');
+    expect(Date.parse(new URL(sipCalls()[1]!).searchParams.get('end')!)).toBe(t - UNDERLYING_TIMING.sipDelayMs);
+    expect(svc.capabilities.barsSip).toBe(false);
+    for (let i = 0; i < 59; i++) {
+      t += 60_000;
+      await svc.tick();
+    }
+    expect(sipCalls()).toHaveLength(2);
+    // The account gains the entitlement: the next hourly check restores SIP, which is then fetched every 5 minutes again.
+    sc.sipStatus = undefined;
+    sc.sip.TTWO = minuteBars(core, 100, { 15: [210.5, 204.5] });
+    t += 60_000;
+    await svc.tick();
+    expect(sipCalls()).toHaveLength(3);
+    expect(svc.capabilities.barsSip).toBe(true);
+    expect(svc.diagnostics([], t).bars.sipDeniedAt).toBeNull();
+    for (let i = 0; i < 10; i++) {
+      t += 60_000;
+      await svc.tick();
+    }
+    expect(sipCalls()).toHaveLength(5);
+    expect(svc.range(TTWO, svc.rangeContext('6h', t))?.feeds).toContain('sip');
+  });
+
+  it('a mapped symbol the service was never asked to track reads "not tracked"; one registered but not loaded yet reads "loading"', async () => {
+    const t = et('2026-10-27', '10:13');
+    const sc = script();
+    const svc = new UnderlyingService({ client: scriptedAlpaca(sc, [], () => t), log: silentLogger, now: () => t, skipProbe: true });
+    const TTWO = mapping('TTWO');
+    const MSFT = mapping('MSFT');
+    await svc.request([TTWO], { wait: true });
+    await svc.refreshNow();
+    expect(svc.range(TTWO, svc.rangeContext('1h', t))?.status).toBe('complete');
+    expect(svc.range(MSFT, svc.rangeContext('1h', t))).toMatchObject({ status: 'unavailable', reason: 'not_tracked' });
+    // Registered, but its backfill failed: loading, not "not tracked".
+    sc.fail = { status: 500, times: 20 };
+    await svc.request([MSFT], { wait: true });
+    await svc.refreshNow();
+    expect(svc.range(MSFT, svc.rangeContext('1h', t))).toMatchObject({ status: 'unavailable', reason: 'not_covered' });
+    expect(svc.diagnostics([], t).bars).toMatchObject({ symbols: 1 });
+  });
+});
+
+describe('diagnostics counts', () => {
+  it('the sample store reports tokens and samples held; nothing is written for it', () => {
+    const s = new PriceSampleStore();
+    expect(s.count()).toBe(0);
+    for (let i = 0; i < 5; i++) s.add('A', 1_000 + i * 60_000, 100);
+    s.add('B', 1_000, 1);
+    expect(s.size()).toBe(2);
+    expect(s.count()).toBe(6);
+  });
+});
+
+describe('Meteora OHLCV diagnostic probe (read-only)', () => {
+  const requested = { base: 'https://dlmm.datapi.meteora.ag', address: addr('pool'), timeframe: '5m' as const, start: 1_792_654_500, end: 1_792_676_100 };
+  const listed = { baseMint: addr('TTWO'), quoteMint: addr('USDC'), basePriceUsd: 205, quotePriceUsd: 1, listedAt: 1 };
+  const candles = (n: number, price: number, from = requested.start) => Array.from({ length: n }, (_, i) => ({ timestamp: from + i * 300, timestamp_str: 'x', open: price, high: price * 1.01, low: price * 0.99, close: price, volume: 10 }));
+
+  it('summarises shape, spacing, whether the time range was honoured and whether prices read as USD or quote units', () => {
+    const full = summarizeOhlcv({ start_time: requested.start, end_time: requested.end, timeframe: '5m', data: candles(73, 205) }, requested, listed);
+    expect(full).toMatchObject({ status: 'ok', candles: 73, spacingS: 300, rangeHonoured: true, invalid: 0, units: { guess: 'usd' } });
+    expect(full.fields).toEqual(['timestamp', 'timestamp_str', 'open', 'high', 'low', 'close', 'volume']);
+    expect(full.sample).toHaveLength(4);
+    expect(full.units?.closeOverBaseUsd).toBe(1);
+    // Only the newest ten candles, whatever the range asked: the range was not honoured.
+    const tail = summarizeOhlcv({ data: candles(10, 205, requested.end - 9 * 300) }, requested, listed);
+    expect(tail).toMatchObject({ status: 'ok', candles: 10, rangeHonoured: false });
+    // A SOL-quoted pool priced in SOL per token: the close matches base / quote, not USD.
+    const sol = summarizeOhlcv({ data: candles(5, 205 / 180) }, requested, { ...listed, quotePriceUsd: 180 });
+    expect(sol.units).toMatchObject({ guess: 'quote_per_base' });
+    expect(sol.units?.closeOverBasePerQuote).toBeCloseTo(1, 6);
+    expect(summarizeOhlcv({ data: candles(5, 3) }, requested, listed).units?.guess).toBe('unknown');
+    expect(summarizeOhlcv({ data: candles(5, 3) }, requested, null).units).toBeNull();
+    // Shapes that cannot be used are reported, never thrown.
+    expect(summarizeOhlcv(null, requested, listed).status).toBe('not_found');
+    expect(summarizeOhlcv({ data: [] }, requested, listed).status).toBe('empty');
+    expect(summarizeOhlcv({ candles: [] }, requested, listed)).toMatchObject({ status: 'unexpected_shape', fields: ['candles'] });
+    expect(summarizeOhlcv({ data: [{ t: 1, o: 1 }] }, requested, listed).status).toBe('unexpected_shape');
+    const bad = summarizeOhlcv({ data: [...candles(3, 205), { timestamp: requested.start + 900, open: 1, high: 1, low: 2, close: 1 }, { timestamp: requested.start + 1200, open: 0, high: 0, low: 0, close: 0 }] }, requested, listed);
+    expect(bad.invalid).toBe(2);
+  });
+
+  it('one call, no retries; a transport or HTTP failure is a result, not an exception', async () => {
+    const calls: string[] = [];
+    const http = createHttpClient(silentLogger, async (url) => {
+      calls.push(url);
+      return new Response('boom', { status: 503 });
+    }, async () => undefined);
+    const r = await probeMeteoraOhlcv(http, 'https://dlmm.datapi.meteora.ag', addr('pool'), '5m', requested.start * 1000, requested.end * 1000, null);
+    expect(r.status).toBe('error');
+    expect(r.error).toContain('503');
+    expect(calls).toHaveLength(1);
+    expect(calls[0]).toBe(`https://dlmm.datapi.meteora.ag/pools/${addr('pool')}/ohlcv?timeframe=5m&start_time=${requested.start}&end_time=${requested.end}`);
+  });
+
+  it('the probe route is owner-only and validates its input before touching the live object', async () => {
+    const app = createApp({ live: () => liveCore() });
+    expect((await app.request('/api/live/meteora-ohlcv?pool=x', {}, env)).status).toBe(404);
+    const withToken = { ...env, ADMIN_TOKEN: 'admin-SECRET-3' } as unknown as Env;
+    expect((await app.request('/api/live/meteora-ohlcv?pool=x', {}, withToken)).status).toBe(401);
+    const auth = { headers: { authorization: 'Bearer admin-SECRET-3' } };
+    expect((await app.request('/api/live/meteora-ohlcv?pool=not-an-address', auth, withToken)).status).toBe(400);
+    expect((await app.request(`/api/live/meteora-ohlcv?pool=${addr('pool')}&timeframe=7m`, auth, withToken)).status).toBe(400);
   });
 });

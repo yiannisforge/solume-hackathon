@@ -19,7 +19,7 @@ import type { MarketStatusResponse, UnderlyingUnavailable, UnderlyingView, UsSes
 import { divergenceKind, divergencePct, marketLabel, sessionLabel } from '../../shared/underlying';
 import type { Logger } from '../lib/log';
 import { errorMessage } from '../lib/log';
-import { ProviderError } from '../lib/http';
+import { ProviderError, RateLimitedError } from '../lib/http';
 import { chunk, mapWithConcurrency } from '../lib/util';
 import { DATA_BASE, NotEntitledError, TRADING_BASES, type AlpacaAsset, type AlpacaClient, type AlpacaFeed, type CalendarDay, type RawBar, type RawQuote, type RawSnapshot } from './alpaca';
 import { BAR_MS, MinuteBarStore, barsRange, sessionSpans, withheldRange } from './bars';
@@ -59,6 +59,12 @@ export const UNDERLYING_TIMING = {
   barsOverlapMs: 3 * 60_000,
   /** SIP bars may be asked for up to this far in the past only (Basic plan: historical SIP data older than 15 minutes). */
   sipDelayMs: 16 * 60_000,
+  /** After a failed bar request (429, 5xx, timeout) no bar request for 30 s, doubling to 60 s; Retry-After (≤ 15 min) overrides. */
+  barsBackoffMs: 30_000,
+  barsBackoffMaxMs: 60_000,
+  barsRetryAfterMaxMs: 15 * 60_000,
+  /** A SIP denial (403) is re-checked this often (one call), never on every pass. */
+  sipReprobeMs: 3_600_000,
 } as const;
 
 export const PROBE_SYMBOLS = ['TTWO', 'NFLX', 'DJT', 'NVDA', 'TSLA', 'SPY', 'QQQ'];
@@ -137,9 +143,23 @@ export interface UnderlyingDiagnostics {
   lastError: { at: number; message: string } | null;
   /** The last failure of the minute-bar refresh (the references are unaffected by it). */
   barsError: { at: number; message: string } | null;
+  /** Minute-bar store totals, backoff and SIP entitlement state. */
+  bars: BarsSummary;
   interested: string[];
   calls: number;
   symbols: SymbolDiagnostics[];
+}
+
+export interface BarsSummary {
+  /** Symbols with a bar store, and bars held in all (memory). */
+  symbols: number;
+  bars: number;
+  /** No bar request before this time (0 = none pending) and the consecutive failures behind it. */
+  backoffUntil: number;
+  failures: number;
+  /** SIP minute bars: when last attempted, and when last denied (403); null = never denied. */
+  sipCheckedAt: number;
+  sipDeniedAt: number | null;
 }
 
 export interface SymbolDiagnostics {
@@ -232,6 +252,10 @@ export class UnderlyingService {
   private barsAt = 0;
   private sipBarsAt = 0;
   private barsError: { at: number; message: string } | null = null;
+  private barsBackoffUntil = 0;
+  private barsFailures = 0;
+  private sipCheckedAt = 0;
+  private sipDeniedAt: number | null = null;
   capabilities: Capabilities = {
     probedAt: null,
     snapshotsIex: null,
@@ -435,13 +459,24 @@ export class UnderlyingService {
       this.lastError = null;
     }
     if (sess?.lastCloseDate) await this.refreshLastCloses(symbols, sess, now);
-    // Minute bars (timeframe high / low): a failure here never takes the references down with it.
-    try {
-      await this.refreshBars(symbols, session, now);
-      this.barsError = null;
-    } catch (err) {
-      this.barsError = { at: this.deps.now(), message: errorMessage(err) };
-      this.deps.log.warn('underlying.bars_failed', { error: errorMessage(err) });
+    // Minute bars (timeframe high / low): a failure here never takes the references down with it, and backs off
+    // (30 s doubling to 60 s, or the provider's Retry-After) before any bar request — the cold backfill included.
+    if (now >= this.barsBackoffUntil) {
+      try {
+        // The failure count resets only after a request actually succeeded (a pass that sends nothing proves nothing).
+        if (await this.refreshBars(symbols, session, now)) {
+          this.barsError = null;
+          this.barsFailures = 0;
+        }
+      } catch (err) {
+        const t = this.deps.now();
+        this.barsFailures++;
+        const retryAfter = err instanceof RateLimitedError ? Math.min(err.retryAfterMs, UNDERLYING_TIMING.barsRetryAfterMaxMs) : 0;
+        const backoff = Math.min(UNDERLYING_TIMING.barsBackoffMaxMs, UNDERLYING_TIMING.barsBackoffMs * 2 ** (this.barsFailures - 1));
+        this.barsBackoffUntil = t + Math.max(backoff, retryAfter);
+        this.barsError = { at: t, message: errorMessage(err) };
+        this.deps.log.warn('underlying.bars_failed', { error: errorMessage(err), failures: this.barsFailures, backoffMs: this.barsBackoffUntil - t });
+      }
     }
     await this.refreshSplits(symbols, now);
     await this.checkAssets(symbols, now);
@@ -462,15 +497,17 @@ export class UnderlyingService {
   }
 
   /**
-   * 1-minute bars for the timeframe high / low. A symbol without bars is backfilled over the last 24 h at once (the
+   * 1-minute bars for the timeframe high / low (returns whether a request was made and succeeded). A symbol without
+   * bars is backfilled over the last 24 h at once (the
    * real-time IEX feed; the consolidated tape too, up to 16 minutes ago, where the account is entitled). During a
    * live US session the real-time feed is then extended once a minute in one batched call for every symbol, and
    * the consolidated tape every five minutes; while the market is closed or overnight nothing moves, so nothing is
    * asked. Coverage is recorded as the fetched range, so a minute without a trade (no bar) still counts as covered.
    */
-  private async refreshBars(symbols: string[], session: UsSession | null, now: number): Promise<void> {
+  private async refreshBars(symbols: string[], session: UsSession | null, now: number): Promise<boolean> {
     const client = this.deps.client;
-    if (!client || symbols.length === 0) return;
+    // IEX bars denied (never on the Basic plan, which includes them): nothing to fetch, no request repeated.
+    if (!client || symbols.length === 0 || this.capabilities.barsIex === false) return false;
     const live = session === 'core' || session === 'pre_market' || session === 'after_hours';
     const edge = Math.floor(now / BAR_MS) * BAR_MS;
     const sipEnd = now - UNDERLYING_TIMING.sipDelayMs;
@@ -492,13 +529,13 @@ export class UnderlyingService {
         st.add(iex.get(s) ?? [], 'iex', this.listedFrom(s));
         st.extendCoverage(start, edge);
       }
-      if (this.capabilities.barsSip !== false && sipEnd > start) {
-        await this.sipBars(part, start, sipEnd, part.length);
+      if (this.sipAllowed(now) && sipEnd > start) {
+        await this.sipBars(part, start, sipEnd, now, part.length);
         this.sipBarsAt = now;
       }
     }
     const warm = symbols.filter((s) => !cold.includes(s) && this.bars.get(s)?.covered);
-    if (!live || warm.length === 0 || now - this.barsAt < UNDERLYING_TIMING.barsRefreshMs) return;
+    if (!live || warm.length === 0 || now - this.barsAt < UNDERLYING_TIMING.barsRefreshMs) return cold.length > 0;
     this.barsAt = now;
     const from = Math.min(...warm.map((s) => this.bars.get(s)!.covered!.to)) - UNDERLYING_TIMING.barsOverlapMs;
     const iex = await client.bars(warm, 'iex', '1Min', from, now, 3);
@@ -508,15 +545,28 @@ export class UnderlyingService {
       st.extendCoverage(from, edge);
       st.prune(now);
     }
-    if (this.capabilities.barsSip !== false && now - this.sipBarsAt >= UNDERLYING_TIMING.sipBarsRefreshMs) {
+    if (this.sipAllowed(now) && now - this.sipBarsAt >= UNDERLYING_TIMING.sipBarsRefreshMs) {
       this.sipBarsAt = now;
-      const sipFrom = Math.min(...warm.map((s) => this.bars.get(s)!.sipTo ?? from)) - UNDERLYING_TIMING.barsOverlapMs;
-      if (sipEnd > sipFrom) await this.sipBars(warm, sipFrom, sipEnd);
+      // From where the tape was last fetched; a symbol never fetched on it (or after a denial) from the start of its
+      // held range, in backfill-sized calls — a denial answers on the first one, an entitlement fills the whole range.
+      const reprobe = this.capabilities.barsSip === false;
+      const sipFrom = Math.min(...warm.map((s) => this.bars.get(s)!.sipTo ?? this.bars.get(s)!.covered!.from)) - UNDERLYING_TIMING.barsOverlapMs;
+      if (sipEnd > sipFrom) await this.sipBars(warm, sipFrom, sipEnd, now, reprobe ? UNDERLYING_TIMING.barsBackfillSymbols : undefined);
     }
+    return true;
   }
 
-  /** Consolidated (SIP) minute bars for [start, end] (end ≥ 16 min ago): entitlement is learnt from the answer, never assumed. */
-  private async sipBars(symbols: string[], start: number, end: number, perCall?: number): Promise<void> {
+  /** SIP minute bars are asked for while entitled, and — after a denial — once an hour to see whether that changed. */
+  private sipAllowed(now: number): boolean {
+    return this.capabilities.barsSip !== false || now - this.sipCheckedAt >= UNDERLYING_TIMING.sipReprobeMs;
+  }
+
+  /**
+   * Consolidated (SIP) minute bars for [start, end] (end ≥ 16 min ago): entitlement is learnt from the answer, never
+   * assumed; a 403 switches SIP off (re-checked hourly); any other failure backs the bar refresh off like an IEX one.
+   */
+  private async sipBars(symbols: string[], start: number, end: number, now: number, perCall?: number): Promise<void> {
+    this.sipCheckedAt = now;
     try {
       const sip = await this.deps.client!.bars(symbols, 'sip', '1Min', start, end, UNDERLYING_TIMING.barsPages, perCall);
       for (const s of symbols) {
@@ -525,10 +575,19 @@ export class UnderlyingService {
         st.sipTo = end;
       }
       this.capabilities.barsSip = true;
+      this.sipDeniedAt = null;
     } catch (err) {
-      if (err instanceof NotEntitledError) this.capabilities.barsSip = false;
-      else this.deps.log.warn('underlying.sip_bars_failed', { error: errorMessage(err) });
+      if (!(err instanceof NotEntitledError)) throw err;
+      this.capabilities.barsSip = false;
+      this.sipDeniedAt = now;
     }
+  }
+
+  /** Minute-bar store totals, backoff and SIP state (diagnostics; no storage involved). */
+  barsSummary(): BarsSummary {
+    let bars = 0;
+    for (const st of this.bars.values()) bars += st.bars.size;
+    return { symbols: this.bars.size, bars, backoffUntil: this.barsBackoffUntil, failures: this.barsFailures, sipCheckedAt: this.sipCheckedAt, sipDeniedAt: this.sipDeniedAt };
   }
 
   /** The window of one request (rolling, ending now) and the US sessions inside it, from the cached calendar. */
@@ -549,7 +608,10 @@ export class UnderlyingService {
     const st = this.states.get(m.providerSymbol);
     if (st?.asset && !st.asset.listed) return withheldRange(ctx.start, ctx.end, ctx.spans, 'not_listed');
     if (st?.asset && !st.asset.verified) return withheldRange(ctx.start, ctx.end, ctx.spans, 'symbol_unverified');
-    return barsRange(this.bars.get(m.providerSymbol) ?? null, ctx.start, ctx.end, ctx.spans);
+    const bars = this.bars.get(m.providerSymbol) ?? null;
+    // Never registered here (no live Meteora pool keeps it in the universe): nothing will load, so say so.
+    if (!bars && !this.interest.has(m.providerSymbol)) return withheldRange(ctx.start, ctx.end, ctx.spans, 'not_tracked');
+    return barsRange(bars, ctx.start, ctx.end, ctx.spans);
   }
 
   private async ensureCalendar(now: number): Promise<void> {
@@ -786,6 +848,7 @@ export class UnderlyingService {
       lastRefreshAt: this.refreshAt,
       lastError: this.lastError,
       barsError: this.barsError,
+      bars: this.barsSummary(),
       interested: [...this.interest.keys()],
       calls: this.deps.client?.calls ?? 0,
       symbols: perSymbol,

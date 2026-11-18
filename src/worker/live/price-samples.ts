@@ -64,8 +64,16 @@ export class PriceSampleStore {
     return this.series.get(mint) ?? [];
   }
 
+  /** Tokens with at least one sample. */
   size(): number {
     return this.series.size;
+  }
+
+  /** Samples held in all (memory diagnostics). */
+  count(): number {
+    let n = 0;
+    for (const s of this.series.values()) n += s.length;
+    return n;
   }
 
   /** Oldest sample held per token (diagnostics / coverage reporting). */

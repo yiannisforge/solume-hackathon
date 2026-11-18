@@ -42,6 +42,8 @@ import { LP_UNIVERSE_FAMILIES } from './core';
 import { dexFamily } from '../../shared/eligibility';
 import { createJobContext } from '../jobs/runner';
 import { persistDiscoveredPools } from '../services/free-pools';
+import { DAMM_V2, DLMM } from '../providers/pools/meteora-pools';
+import { probeMeteoraOhlcv, type OhlcvProbeResult, type OhlcvTimeframe } from '../providers/pools/meteora-ohlcv';
 
 export const LIVE_OBJECT_NAME = 'global';
 
@@ -71,6 +73,9 @@ const TOKEN_FLUSH_MS = 60_000;
 const UNDERLYING_INTEREST_MS = 10 * 60_000;
 /** One line of central-job diagnostics per minute (no keys, no URLs). */
 const CENTRAL_STATS_MS = 60_000;
+/** The owner's Meteora OHLCV probe: at most one call per 10 s and 30 per hour (never scheduled). */
+const OHLCV_PROBE_SPACING_MS = 10_000;
+const OHLCV_PROBES_PER_HOUR = 30;
 
 /** Outbound WebSocket from a Worker: fetch with Upgrade, then accept. */
 async function connectWebSocket(url: string): Promise<SocketLike> {
@@ -122,6 +127,8 @@ export class LiveMarket extends DurableObject<Env> {
   private priorityKey = '';
   /** LP Score rankings restored from storage at start (diagnostics). */
   private rankingsRestored = 0;
+  /** Times of the owner's OHLCV probe calls in the last hour (rate limit). */
+  private ohlcvProbes: number[] = [];
   /** Object lifetime and alarm-loop health, for diagnostics. */
   private readonly loop = { startedAt: Date.now(), alarms: 0, lastAlarmAt: 0, lastAlarmMs: 0, maxAlarmMs: 0, coreMs: 0, onchainMs: 0, lastError: null as string | null, minuteMaxAlarmMs: 0, minuteMaxOnchainMs: 0, minuteAlarms: 0, minuteRequests: 0 };
 
@@ -331,9 +338,28 @@ export class LiveMarket extends DurableObject<Env> {
       // Every upstream request this object has sent since it started, by provider (requests never add to these).
       upstreamRequests: this.http.requests?.() ?? {},
       live: this.core.stats(),
-      underlying: { configured: this.underlying.configured, session: this.underlying.session(now)?.session ?? null, symbols: this.underlying.states.size },
+      // Timeframe highs / lows: the in-memory stores behind them (sizes only; nothing is written anywhere).
+      samples: { tokens: this.core.samples.size(), samples: this.core.samples.count(), nominalIntervalSec: Math.round(this.core.samples.nominalIntervalMs / 1000) },
+      underlying: { configured: this.underlying.configured, session: this.underlying.session(now)?.session ?? null, symbols: this.underlying.states.size, bars: this.underlying.barsSummary() },
       loop: { ...this.loop, uptimeSec: Math.round((now - this.loop.startedAt) / 1000) },
     };
+  }
+
+  /**
+   * Owner diagnostic: one read-only call to Meteora's per-pool OHLCV endpoint, summarised (shape, range handling, price
+   * units against the pool's listed prices). Rate-limited here so a script cannot turn it into polling; never scheduled.
+   */
+  async probeOhlcv(address: string, flavor: 'dlmm' | 'damm-v2', timeframe: OhlcvTimeframe, hours: number): Promise<OhlcvProbeResult | { refused: string }> {
+    const now = Date.now();
+    this.ohlcvProbes = this.ohlcvProbes.filter((t) => now - t < 3_600_000);
+    const last = this.ohlcvProbes[this.ohlcvProbes.length - 1];
+    if (last !== undefined && now - last < OHLCV_PROBE_SPACING_MS) return { refused: `one probe per ${OHLCV_PROBE_SPACING_MS / 1000} s` };
+    if (this.ohlcvProbes.length >= OHLCV_PROBES_PER_HOUR) return { refused: `${OHLCV_PROBES_PER_HOUR} probes per hour` };
+    this.ohlcvProbes.push(now);
+    const base = flavor === 'damm-v2' ? DAMM_V2.base : DLMM.base;
+    const p = this.core.pools.get(address);
+    const listed = p && !p.missing ? { baseMint: p.baseMint, quoteMint: p.quoteMint, basePriceUsd: p.basePriceUsd, quotePriceUsd: p.quotePriceUsd, listedAt: p.at } : null;
+    return probeMeteoraOhlcv(this.http, base, address, timeframe, now - hours * 3_600_000, now, listed);
   }
 
   /** Cron ping (every minute): keeps the central jobs running across deploys and evictions. */

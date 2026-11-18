@@ -2465,8 +2465,10 @@ main {
   margin-right: 3px;
   color: var(--muted);
 }
-/* The session(s) the market figure covers, and the coverage / reason tag: small, upper-case, never coloured by value. */
+/* The session(s) the market figure covers, the SAMPLED mark of the on-chain figure, and the coverage / reason tag:
+   small, upper-case, never coloured by value. */
 .card-range .range-session,
+.card-range .range-mark,
 .card-range .range-tag {
   display: inline-block;
   padding: 0 4px;

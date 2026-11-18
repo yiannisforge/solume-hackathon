@@ -20,6 +20,7 @@ const REASON_SHORT: Record<RangeReason, string> = {
   closed: 'Closed',
   no_bars: 'No trades',
   not_covered: 'Loading bars',
+  not_tracked: 'Not tracked',
   not_configured: 'No market data source',
   no_calendar: 'Calendar pending',
   not_listed: 'Not an active US listing',
@@ -34,6 +35,7 @@ const REASON_TEXT: Record<RangeReason, (tf: string) => string> = {
   closed: (tf) => `No US trading session falls inside the last ${tf}: the market was closed throughout, so there is no market high or low to show.`,
   no_bars: (tf) => `The last ${tf} holds trading time, but no 1-minute bar was recorded on the covered feeds (no trade printed), so no high / low is shown.`,
   not_covered: () => 'The 1-minute bars for this window are not fully loaded yet (a cold start, or the bar refresh is failing).',
+  not_tracked: () => 'This symbol is not registered with Solume’s market-data service (the asset has no live Meteora pool), so no 1-minute bars are kept for it.',
   not_configured: () => UNAVAILABLE_TEXT.not_configured,
   no_calendar: () => 'The US trading calendar is not known yet, so the window’s sessions cannot be identified.',
   not_listed: () => UNAVAILABLE_TEXT.not_listed,
@@ -100,7 +102,9 @@ export function PriceRangeBlock({ ranges, timeframe, underlying, providerLabel, 
   return (
     <dl className="card-range" aria-label={`${tf} highs and lows`}>
       <div>
-        <dt title={on ? onchainRangeText(on, tf, providerLabel, now) : `On-chain high / low over the last ${tf}: not available in this response`}>{tf} on-chain H / L</dt>
+        <dt title={on ? onchainRangeText(on, tf, providerLabel, now) : `On-chain high / low over the last ${tf}: not available in this response`}>
+          {tf} on-chain H / L<span className="range-mark" title={`Sampled: the highest and lowest ${providerLabel} token prices Solume sampled, about every ${on?.intervalSec ?? 60} s — not trade-by-trade candles, so an extreme between two samples is not captured.`}>SAMPLED</span>
+        </dt>
         {on ? (
           <Figure r={on} title={onchainRangeText(on, tf, providerLabel, now)} />
         ) : (
