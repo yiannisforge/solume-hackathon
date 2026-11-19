@@ -14,7 +14,8 @@ import { TokenMarketProvider, tokenMarketView } from '../src/frontend/lib/dexes'
 
 /** These suites describe Jupiter as the token-market provider (5M / 1H / 6H / 24H only). */
 const JUP = tokenMarketView('jupiter');
-import { MarketStats, effectiveSort } from '../src/frontend/pages/MarketsPage';
+import { effectiveSort } from '../src/frontend/pages/MarketsPage';
+import { SummaryCards } from '../src/frontend/components/SummaryCards';
 import { BUCKET_WINDOWS, TIMEFRAMES, TOKEN_MARKET_TIMEFRAMES, hasTokenMarket } from '../src/shared/domain';
 import { sparklinesFor } from '../src/worker/api/read-model';
 import { allSparklines } from '../src/worker/services/price-series';
@@ -117,16 +118,16 @@ describe('token-market volume and price change at 15M / 30M: unavailable, never 
     }
   });
 
-  it('the scanner summary shows — for 15M / 30M token volume, with the reason; 1H unchanged', () => {
+  it('the summary tile shows — for 15M / 30M token volume, with the reason; 1H unchanged', () => {
     const stats = (timeframe: '15m' | '30m' | '1h', totalVolume: number | null) =>
-      renderToStaticMarkup(createElement(TokenMarketProvider, { value: JUP }, createElement(DexesProvider, { value: ['meteora'] }, createElement(MarketStats, { refreshing: false, stats: { total: 3, totalVolume, liveCount: 3 }, timeframe, narrowed: null, includeAll: false, minFees: 0 }))));
+      renderToStaticMarkup(createElement(TokenMarketProvider, { value: JUP }, createElement(DexesProvider, { value: ['meteora'] }, createElement(SummaryCards, { stats: { total: 3, totalVolume, liveCount: 3 }, timeframe, narrowed: null, includeAll: false, minFees: 0, markets: null, now: 0 }))));
     for (const tf of ['15m', '30m'] as const) {
       const html = stats(tf, null);
-      expect(html).toContain('<b>—</b>');
+      expect(html).toContain('<span class="summary-value">—</span><span class="summary-sub">not available at this window</span>');
       expect(html).toContain(tokenWindowUnavailable(tf, JUP).replace(/'/g, '&#x27;'));
       expect(html).toContain(`${tf.toUpperCase()} token volume`);
     }
-    expect(stats('1h', 1_234_567)).toContain('<b>$1.23m</b>');
+    expect(stats('1h', 1_234_567)).toContain('<span class="summary-value">$1.23m</span>');
   });
 });
 

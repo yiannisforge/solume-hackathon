@@ -59,6 +59,7 @@ export function useLiveParts(): LivePart[] {
       return () => listeners.delete(l);
     },
     () => version,
+    () => version,
   );
   return [...parts.values()];
 }

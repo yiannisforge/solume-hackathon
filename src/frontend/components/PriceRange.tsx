@@ -1,4 +1,4 @@
-import type { PriceRangesView, OnchainRangeView, UnderlyingRangeView, RangeReason } from '../../shared/ranges';
+import type { OnchainRangeView, UnderlyingRangeView, RangeReason } from '../../shared/ranges';
 import { sessionRangeDetail } from '../../shared/ranges';
 import type { UnderlyingView } from '../../shared/underlying';
 import { UNAVAILABLE_TEXT } from '../../shared/underlying';
@@ -69,62 +69,74 @@ export function underlyingRangeText(r: UnderlyingRangeView, tf: string, market: 
   return lines.filter(Boolean).join('\n');
 }
 
-function Figure({ r, title }: { r: OnchainRangeView | UnderlyingRangeView; title: string }) {
+/** "H $208.90 L $207.10" (≈ and the coverage when partial; the stale mark), or "—" with the short reason. */
+function Pair({ r, title }: { r: OnchainRangeView | UnderlyingRangeView; title: string }) {
   if (r.status === 'unavailable' || r.high === null || r.low === null) {
     return (
-      <dd className="num na" title={title}>
+      <dd className="num hl-pair na" title={title}>
         —{r.reason ? <span className="range-tag">{REASON_SHORT[r.reason]}</span> : null}
       </dd>
     );
   }
   return (
-    <dd className={`num${r.stale ? ' is-stale' : ''}`} title={title}>
+    <dd className={`num hl-pair${r.stale ? ' is-stale' : ''}`} title={title}>
       {r.status === 'partial' ? <span className="range-approx">≈</span> : null}
-      {formatPrice(r.high)}
-      <span className="range-sep">/</span>
-      {formatPrice(r.low)}
+      <span className="hl-k hl-high">H</span>
+      <span className="hl-v">{formatPrice(r.high)}</span>
+      <span className="hl-k hl-low">L</span>
+      <span className="hl-v">{formatPrice(r.low)}</span>
       {r.status === 'partial' ? <span className="range-tag">partial {pct(r.coverage)}</span> : null}
     </dd>
   );
 }
 
 /**
- * Compact timeframe high / low block of an asset card: the on-chain extremes (sampled token price) and the
- * underlying market's extremes (1-minute bars over the window's US sessions), each with its coverage and freshness.
- * Reads "—" with a short reason when nothing defensible can be shown; the tooltips carry the full explanation.
+ * The on-chain timeframe high / low as one compact line under the token figures (sampled token price; the SAMPLED
+ * mark says so). "—" with a short reason when nothing defensible can be shown; the tooltips carry the explanation.
  */
-export function PriceRangeBlock({ ranges, timeframe, underlying, providerLabel, now }: { ranges: PriceRangesView | null | undefined; timeframe: Timeframe; underlying: UnderlyingView; providerLabel: string; now: number }) {
+export function OnchainRangeLine({ range, timeframe, providerLabel, now }: { range: OnchainRangeView | null | undefined; timeframe: Timeframe; providerLabel: string; now: number }) {
+  const tf = TIMEFRAME_LABEL_SHORT[timeframe];
+  const on = range ?? null;
+  const title = on ? onchainRangeText(on, tf, providerLabel, now) : `On-chain high / low over the last ${tf}: not available in this response`;
+  return (
+    <div className="hl hl-onchain">
+      <dt title={title}>
+        {tf} on-chain
+        <span className="range-mark" title={`Sampled: the highest and lowest ${providerLabel} token prices Solume sampled, about every ${on?.intervalSec ?? 60} s — not trade-by-trade candles, so an extreme between two samples is not captured.`}>
+          SAMPLED
+        </span>
+      </dt>
+      {on ? (
+        <Pair r={on} title={title} />
+      ) : (
+        <dd className="num hl-pair na" title="Not available in this response">
+          —
+        </dd>
+      )}
+    </div>
+  );
+}
+
+/** The underlying market's timeframe high / low (1-minute bars over the window's US sessions) under the reference figures. */
+export function MarketRangeLine({ range, timeframe, underlying, now }: { range: UnderlyingRangeView | null | undefined; timeframe: Timeframe; underlying: UnderlyingView; now: number }) {
   const tf = TIMEFRAME_LABEL_SHORT[timeframe];
   const market = underlying.marketLabel ?? (underlying.symbol ? 'Market' : 'Underlying');
-  const on = ranges?.onchain ?? null;
-  const under = ranges?.underlying ?? null;
+  const under = range ?? null;
   const noUnderlying = underlying.unavailable && !under ? UNAVAILABLE_TEXT[underlying.unavailable] : null;
+  const title = under ? underlyingRangeText(under, tf, market, now) : (noUnderlying ?? `${market} high / low over the last ${tf}`);
   return (
-    <dl className="card-range" aria-label={`${tf} highs and lows`}>
-      <div>
-        <dt title={on ? onchainRangeText(on, tf, providerLabel, now) : `On-chain high / low over the last ${tf}: not available in this response`}>
-          {tf} on-chain H / L<span className="range-mark" title={`Sampled: the highest and lowest ${providerLabel} token prices Solume sampled, about every ${on?.intervalSec ?? 60} s — not trade-by-trade candles, so an extreme between two samples is not captured.`}>SAMPLED</span>
-        </dt>
-        {on ? (
-          <Figure r={on} title={onchainRangeText(on, tf, providerLabel, now)} />
-        ) : (
-          <dd className="num na" title="Not available in this response">
-            —
-          </dd>
-        )}
-      </div>
-      <div>
-        <dt title={under ? underlyingRangeText(under, tf, market, now) : (noUnderlying ?? `${market} high / low over the last ${tf}`)}>
-          {tf} {market} H / L{under?.sessionLabel ? <span className="range-session">{under.sessionLabel}</span> : null}
-        </dt>
-        {under ? (
-          <Figure r={under} title={underlyingRangeText(under, tf, market, now)} />
-        ) : (
-          <dd className="num na" title={noUnderlying ?? 'No listed underlying is priced for this asset'}>
-            —
-          </dd>
-        )}
-      </div>
-    </dl>
+    <div className="hl hl-market">
+      <dt title={title}>
+        {tf} {market}
+        {under?.sessionLabel ? <span className="range-session">{under.sessionLabel}</span> : null}
+      </dt>
+      {under ? (
+        <Pair r={under} title={title} />
+      ) : (
+        <dd className="num hl-pair na" title={noUnderlying ?? 'No listed underlying is priced for this asset'}>
+          —
+        </dd>
+      )}
+    </div>
   );
 }

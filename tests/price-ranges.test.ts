@@ -2,7 +2,7 @@
  * Timeframe highs and lows: the on-chain sample store (window boundaries, gaps, coarse seeds, staleness), the
  * underlying 1-minute bar store (OHLC aggregation, sessions from the calendar, closures, holidays, early closes,
  * coverage, staleness, reused tickers), the service's bar fetching (IEX real time, SIP 15 min delayed, nothing while
- * closed), the API field and the card block.
+ * closed), the API field and the card's two high / low lines.
  */
 import { env } from 'cloudflare:workers';
 import { createElement } from 'react';
@@ -11,7 +11,7 @@ import { beforeEach, describe, expect, it } from 'vitest';
 import type { AssetListResponse, OnchainRangeView, UnderlyingRangeView } from '../src/shared/api-types';
 import { sessionRangeLabel } from '../src/shared/ranges';
 import type { UnderlyingView } from '../src/shared/underlying';
-import { PriceRangeBlock } from '../src/frontend/components/PriceRange';
+import { MarketRangeLine, OnchainRangeLine } from '../src/frontend/components/PriceRange';
 import { createApp } from '../src/worker/api/app';
 import type { LiveService } from '../src/worker/api/live-view';
 import { createHttpClient } from '../src/worker/lib/http';
@@ -475,37 +475,43 @@ describe('API: the ranges field', () => {
   });
 });
 
-describe('card block', () => {
+describe('card lines: the on-chain pair under the token figures, the market pair under the underlying reference', () => {
   const now = et('2026-10-27', '10:13');
   const u: UnderlyingView = { symbol: 'TTWO', name: 'Take-Two', type: 'equity', market: 'XNAS', marketLabel: 'NASDAQ', currency: 'USD', session: 'core', sessionLabel: 'NASDAQ · CORE', sessionDate: '2026-10-27', reference: null, divergence: null, unavailable: null, provenance: 'backpack:exchange=US' };
   const on = (over: Partial<OnchainRangeView> = {}): OnchainRangeView => ({ source: 'samples', intervalSec: 55, window: { start: now - H, end: now }, high: 208.9, low: 207.1, highAt: now - 30 * MIN, lowAt: now - 10 * MIN, status: 'complete', coverage: 1, observations: 65, asOf: now - 20_000, stale: false, reason: null, ...over });
   const under = (over: Partial<UnderlyingRangeView> = {}): UnderlyingRangeView => ({ source: 'bars', feeds: ['sip', 'iex'], sessions: [{ date: '2026-10-27', session: 'core', from: now - H, to: now }], sessionLabel: 'CORE', tradingMinutes: 60, window: { start: now - H, end: now }, high: 208.7, low: 207.3, highAt: now - 25 * MIN, lowAt: now - 5 * MIN, status: 'complete', coverage: 1, observations: 58, asOf: now - MIN, stale: false, reason: null, ...over });
-  const render = (ranges: { onchain: OnchainRangeView; underlying: UnderlyingRangeView | null } | null, tf: '5m' | '1h' | '24h' = '1h', uu = u) => renderToStaticMarkup(createElement(PriceRangeBlock, { ranges, timeframe: tf, underlying: uu, providerLabel: 'Jupiter', now }));
+  const render = (ranges: { onchain: OnchainRangeView; underlying: UnderlyingRangeView | null } | null, tf: '5m' | '1h' | '24h' = '1h', uu = u) =>
+    renderToStaticMarkup(createElement('dl', null, createElement(OnchainRangeLine, { range: ranges?.onchain, timeframe: tf, providerLabel: 'Jupiter', now }), createElement(MarketRangeLine, { range: ranges?.underlying, timeframe: tf, underlying: uu, now })));
+  const pair = (high: string, low: string) => `<span class="hl-k hl-high">H</span><span class="hl-v">${high}</span><span class="hl-k hl-low">L</span><span class="hl-v">${low}</span>`;
 
-  it('shows both pairs with the timeframe, the market and its session, and explains source and coverage in the tooltips', () => {
+  it('shows both pairs as H / L with the timeframe, the market and its session, and explains source and coverage in the tooltips', () => {
     const html = render({ onchain: on(), underlying: under() });
-    expect(html).toContain('>1H on-chain H / L<');
+    expect(html).toContain('<div class="hl hl-onchain"><dt title="On-chain high / low over the last 1H');
+    expect(html).toContain('>1H on-chain<span class="range-mark"');
     expect(html).toContain('<span class="range-mark" title="Sampled: the highest and lowest Jupiter token prices Solume sampled, about every 55 s');
     expect(html).toMatch(/class="range-mark"[^>]*>SAMPLED</);
-    expect(html).toContain('1H NASDAQ H / L<span class="range-session">CORE</span>');
-    expect(html).toContain('$208.90<span class="range-sep">/</span>$207.10');
-    expect(html).toContain('$208.70<span class="range-sep">/</span>$207.30');
+    expect(html).toContain('<div class="hl hl-market"><dt title="NASDAQ high / low over the last 1H');
+    expect(html).toContain('>1H NASDAQ<span class="range-session">CORE</span>');
+    expect(html).toContain(`<dd class="num hl-pair" title="On-chain high / low over the last 1H`);
+    expect(html).toContain(pair('$208.90', '$207.10'));
+    expect(html).toContain(pair('$208.70', '$207.30'));
+    expect(html.match(/class="hl-k hl-high"/g)).toHaveLength(2);
     expect(html).toContain('about every 55 s (65 samples)');
     expect(html).toContain('Sampled, not trade-by-trade candles');
     expect(html).toContain('consolidated tape (SIP, 15 min delayed) and IEX (one exchange, real time)');
     expect(html).toContain('Sessions in the window: Tue CORE (60 min of trading)');
     expect(html).not.toContain('is-stale');
     expect(html).not.toContain('range-tag');
-    expect(render({ onchain: on(), underlying: under() }, '24h')).toContain('>24H on-chain H / L<');
+    expect(render({ onchain: on(), underlying: under() }, '24h')).toContain('>24H on-chain<span');
   });
 
   it('partial windows carry ≈ and their coverage; stale figures are marked; withheld ones read — with the reason', () => {
     const partial = render({ onchain: on({ status: 'partial', coverage: 0.62, reason: 'coarse_samples' }), underlying: under({ status: 'partial', coverage: 0.5, reason: 'not_covered', stale: true }) });
-    expect(partial).toContain('<span class="range-approx">≈</span>$208.90');
+    expect(partial).toContain('<span class="range-approx">≈</span><span class="hl-k hl-high">H</span><span class="hl-v">$208.90</span>');
     expect(partial).toContain('<span class="range-tag">partial 62%</span>');
     expect(partial).toContain('<span class="range-tag">partial 50%</span>');
     expect(partial).toContain('coarse stored series');
-    expect(partial).toContain('class="num is-stale"');
+    expect(partial).toContain('class="num hl-pair is-stale"');
     expect(partial).toContain('stale: the bar refresh is late or failing');
     const closed = render({ onchain: on({ status: 'unavailable', reason: 'too_few_samples', high: null, low: null, observations: 1 }), underlying: under({ status: 'unavailable', reason: 'closed', high: null, low: null, tradingMinutes: 0, sessions: [], sessionLabel: null, feeds: [] }) });
     expect(closed).toContain('—<span class="range-tag">Too few samples</span>');
@@ -518,7 +524,7 @@ describe('card block', () => {
   it('an asset without a priced underlying shows — for the market pair with the mapping’s reason; an older response without ranges shows — for both', () => {
     const priv: UnderlyingView = { ...u, symbol: null, marketLabel: null, type: 'private', unavailable: 'private' };
     const html = render({ onchain: on(), underlying: null }, '1h', priv);
-    expect(html).toContain('>1H Underlying H / L<');
+    expect(html).toContain('>1H Underlying</dt>');
     expect(html).toContain('Private / pre-IPO: no listed underlying');
     expect(html).toContain('$208.90');
     const none = render(null);

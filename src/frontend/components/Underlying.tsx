@@ -1,10 +1,13 @@
 import { useEffect, useId, useRef, useState, type ReactNode } from 'react';
 import type { UnderlyingView } from '../../shared/underlying';
+import type { UnderlyingRangeView } from '../../shared/ranges';
+import type { Timeframe } from '../../shared/domain';
 import { DIVERGENCE_TOOLTIP, RISK_TOOLTIP, UNAVAILABLE_TEXT, US_SESSION_LABEL, divergenceRisk } from '../../shared/underlying';
 import { useSecond } from '../hooks/useNow';
 import { formatPct, formatPrice } from '../lib/format';
 import { compactAge, etStamp, localClock } from '../lib/time';
 import { Icon } from './Icon';
+import { MarketRangeLine } from './PriceRange';
 
 /** Short wording for a withheld reference (the full explanation is in the tooltip). */
 const SHORT_REASON: Record<NonNullable<UnderlyingView['unavailable']>, string> = {
@@ -63,9 +66,10 @@ export function Tip({ text, label, ariaLabel, className = '' }: { text: string; 
  * Compact underlying-market section of an asset card: the labelled reference price, the token /
  * underlying divergence (direction shown neutrally: premium is not good and discount is not bad), a
  * session-aware divergence-risk badge based on the ABSOLUTE gap, the market session and the source +
- * timestamp. Reads as "—" with a reason when nothing defensible can be shown. Observational only.
+ * timestamp, then (given a timeframe) the market's timeframe high / low as one compact line. Reads as "—" with a
+ * reason when nothing defensible can be shown. Observational only.
  */
-export function UnderlyingBlock({ u, tokenLive }: { u: UnderlyingView; tokenLive: boolean }) {
+export function UnderlyingBlock({ u, tokenLive, range, timeframe }: { u: UnderlyingView; tokenLive: boolean; range?: UnderlyingRangeView | null; timeframe?: Timeframe }) {
   const now = useSecond();
   const ref = u.reference;
   const div = tokenLive ? u.divergence : null;
@@ -116,6 +120,7 @@ export function UnderlyingBlock({ u, tokenLive }: { u: UnderlyingView; tokenLive
         <dt>{u.session === 'overnight' ? 'US overnight' : (u.marketLabel ?? 'Market')}</dt>
         <dd className="under-session">{sessionText}</dd>
       </div>
+      {timeframe ? <MarketRangeLine range={range} timeframe={timeframe} underlying={u} now={now} /> : null}
       <div className="under-src" title={refTitle}>
         {srcText}
       </div>

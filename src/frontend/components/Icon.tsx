@@ -22,7 +22,9 @@ export type IconName =
   | 'chart'
   | 'layers'
   | 'pulse'
-  | 'globe';
+  | 'globe'
+  | 'clock'
+  | 'refresh';
 
 const PATHS: Record<IconName, string> = {
   info: 'M12 16v-4m0-4h.01M22 12a10 10 0 1 1-20 0 10 10 0 0 1 20 0z',
@@ -44,6 +46,8 @@ const PATHS: Record<IconName, string> = {
   layers: 'M12 3l9 5-9 5-9-5zM3 13l9 5 9-5M3 17l9 5 9-5',
   pulse: 'M2 12h4l3-8 4 16 3-8h6',
   globe: 'M12 2a10 10 0 1 0 0 20 10 10 0 0 0 0-20zM2 12h20M12 2c3 3.5 3 16.5 0 20M12 2c-3 3.5-3 16.5 0 20',
+  clock: 'M12 2a10 10 0 1 0 0 20 10 10 0 0 0 0-20zM12 7v5.5l3.5 2',
+  refresh: 'M20 12a8 8 0 1 1-2.6-5.9M20 3.5V9h-5.5',
 };
 
 export function Icon({ name, size = 14, className }: { name: IconName; size?: number; className?: string }) {

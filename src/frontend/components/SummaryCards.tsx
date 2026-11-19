@@ -88,7 +88,7 @@ export function SummaryCards({
         tone="violet"
       />
       <Card
-        icon="globe"
+        icon="clock"
         label="New York"
         value={ny ? ny.phaseLabel : '—'}
         valueClass={ny ? (ny.phase === 'open' ? 'is-up' : ny.phase === 'closed' ? 'is-muted' : undefined) : 'is-muted'}

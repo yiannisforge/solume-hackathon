@@ -1,10 +1,11 @@
-import type { MouseEvent, ReactNode } from 'react';
+import { useEffect, useState, type MouseEvent, type ReactNode } from 'react';
 import { familiesText } from '../shared/venues';
 import { Icon, type IconName } from './components/Icon';
 import { navigate, usePathname } from './hooks/useRouter';
 import { useNow } from './hooks/useNow';
 import { DexesProvider, TokenMarketProvider, useAppConfig } from './lib/dexes';
 import { liveLabel, useLiveParts, windowLabel } from './lib/live';
+import { requestRefresh, useRefresh } from './lib/refresh';
 import { AboutPage } from './pages/AboutPage';
 import { MarketsPage } from './pages/MarketsPage';
 import { NotFoundPage } from './pages/NotFoundPage';
@@ -29,32 +30,54 @@ function NavLink({ to, children, active, className, title }: { to: string; child
 }
 
 /**
- * Header indicator (Markets only). It reflects the oldest pool value used by the visible view: "Live · 23s" while every
- * one is ≤ 60 s old, "Updating…" while some value has not been fetched yet, "Stale" while a refresh is late or failing
- * (the last valid values stay on screen, each with its fetch time).
+ * Header indicator and manual refresh (Markets only). It reflects the oldest pool value used by the visible view:
+ * "Live · 23s" while every one is ≤ 60 s old, "Updating…" while some value has not been fetched yet, "Stale" while a
+ * refresh is late or failing (the last valid values stay on screen, each with its fetch time). Pressing it asks every
+ * request on the page to fetch again at once — the same requests, for the same timeframe, filters and sort — and reads
+ * "Refreshing…" until they answer; a second press meanwhile is ignored.
  */
-function StatusPill() {
+export function StatusPill() {
   const parts = useLiveParts();
   const now = useNow(1_000);
+  const { busy } = useRefresh();
   if (parts.length === 0) return null;
   const state = liveLabel(parts, now);
   const win = windowLabel(parts);
+  const label = busy ? 'Refreshing…' : state.label;
   return (
-    <span
-      className={`status-pill ${state.live ? 'is-live' : 'is-refreshing'}`}
-      title={`Live · Xs = data freshness: every pool value on screen was fetched by Solume's background jobs within the last 60 seconds (X = the oldest); token prices, volume and change follow the token-market schedule (each card says when a figure is stale). Updating = not fetched yet. Stale = a refresh is late or failing: the last valid values stay visible with their fetch time.${win ? ` ${win}: the Meteora pool figures at 5M / 15M / 30M measure the last 1 / 3 / 6 complete 5-minute intervals, which ended before the fetch — not a rolling window ending now.` : ''}`}
+    <button
+      type="button"
+      className={`status-pill ${busy ? 'is-busy' : state.live ? 'is-live' : 'is-refreshing'}`}
+      aria-busy={busy || undefined}
+      aria-label={`${label}. Refresh the market data now`}
+      title={`Press to fetch the current figures now (the selected timeframe, filters and sort stay as they are). Live · Xs = data freshness: every pool value on screen was fetched by Solume's background jobs within the last 60 seconds (X = the oldest); token prices, volume and change follow the token-market schedule (each card says when a figure is stale). Updating = not fetched yet. Stale = a refresh is late or failing: the last valid values stay visible with their fetch time.${win ? ` ${win}: the Meteora pool figures at 5M / 15M / 30M measure the last 1 / 3 / 6 complete 5-minute intervals, which ended before the fetch — not a rolling window ending now.` : ''}`}
+      onClick={() => requestRefresh()}
     >
       <span className="dot" />
-      <span className="pill-label">{state.label}</span>
-      {win ? <span className="pill-window"> · {win}</span> : null}
-    </span>
+      <span className="pill-label">{label}</span>
+      {win && !busy ? <span className="pill-window"> · {win}</span> : null}
+      <Icon name="refresh" size={13} className="pill-refresh" />
+    </button>
   );
+}
+
+/** Whether the page is scrolled past the top (the sticky header band then carries a tint, so nothing shows through the air around the pill). */
+function useScrolled(): boolean {
+  const [scrolled, setScrolled] = useState(false);
+  useEffect(() => {
+    const onScroll = () => setScrolled(window.scrollY > 4);
+    onScroll();
+    window.addEventListener('scroll', onScroll, { passive: true });
+    return () => window.removeEventListener('scroll', onScroll);
+  }, []);
+  return scrolled;
 }
 
 /** The floating glass bar: the supplied brand lockup, the pill navigation (docked at the bottom on phones) and the live pill. */
 export function SiteHeader({ path, tagline, status }: { path: string; tagline: ReactNode; status: ReactNode }) {
+  const scrolled = useScrolled();
   return (
-  <header className="header">
+  <header className={scrolled ? 'header is-scrolled' : 'header'}>
       <div className="header-bar">
         <div className="brand">
           <a

@@ -14,7 +14,8 @@ import { FiltersPanel, activeFilterCount, parseMinFees } from '../src/frontend/c
 import { LpMatrix } from '../src/frontend/components/LpMatrix';
 import { PoolRow, VenueStateRow, poolLabel, retainedText, venueState } from '../src/frontend/components/PoolRows';
 import { SortMenu, resolveSort, scopeText, sortLabel, sortOptions } from '../src/frontend/components/SortMenu';
-import { MarketStats, effectiveSort } from '../src/frontend/pages/MarketsPage';
+import { effectiveSort } from '../src/frontend/pages/MarketsPage';
+import { SummaryCards } from '../src/frontend/components/SummaryCards';
 import { tokenMarketView } from '../src/frontend/lib/dexes';
 
 const GMGN = tokenMarketView('gmgn');
@@ -276,14 +277,14 @@ describe('scanner bar layout contract (measured in a real browser at 1100–1920
     expect(rule(css, '.sort-menu')).toContain('flex: 0 0 auto');
     const current = rule(css, '.sort-current');
     for (const d of ['min-width: 0', 'overflow: hidden', 'text-overflow: ellipsis']) expect(current).toContain(d);
-    // ASSETS / TOKEN VOLUME never shrink or move to make room.
-    expect(css).toMatch(/\n\.market-stats \{\s*flex-shrink: 0;/);
+    // The bar carries no statistics (the summary tiles above it are their one home), so nothing competes for the row.
+    expect(css).not.toContain('.market-stats');
     // Every trigger label at every timeframe fits the measured budget (≤ 20 characters = "24H USDC Pool volume").
     const labels = (['5m', '1h', '6h', '24h'] as const).flatMap((tf) => sortOptions(tf, ['meteora', 'raydium', 'orca'], ['SOL', 'USDC'], GMGN).map((o) => sortLabel(o.key, tf)));
     expect(Math.max(...labels.map((l) => l.length))).toBeLessThanOrEqual(20);
   });
 
-  it('ASSETS / TOKEN VOLUME stay two compact figures for every DEX selection (three, two, one) and fee floor: the scope is in the tooltip, never inline', () => {
+  it('the summary tiles keep two compact figures for every DEX selection (three, two, one) and fee floor: the scope and the floor are in the tooltip', () => {
     const text = (html: string) => html.replace(/<[^>]+>/g, '|').replace(/\|+/g, '|');
     const stats = { total: 199, totalVolume: 348_000, liveCount: 180 };
     const cases = [
@@ -293,10 +294,11 @@ describe('scanner bar layout contract (measured in a real browser at 1100–1920
     ];
     for (const c of cases) {
       for (const minFees of [0, 25]) {
-        const html = renderToStaticMarkup(createElement(MarketStats, { refreshing: false, stats, timeframe: '5m', narrowed: selectionLabel(c.dexes, ['SOL', 'USDC']), includeAll: false, minFees }));
-        // Visible: exactly "199 assets" and "$348k 5M token volume" — no DEX names, no fee floor, whatever the selection.
-        expect(text(html)).toBe('|199|assets|$348k|5M token volume|');
-        expect(html).not.toContain('stat-sel');
+        const html = renderToStaticMarkup(createElement(SummaryCards, { stats, timeframe: '5m', narrowed: selectionLabel(c.dexes, ['SOL', 'USDC']), includeAll: false, minFees, markets: null, now: 0 }));
+        // Visible: "199" and "$348k 5M token volume", the same figures whatever the selection or floor.
+        expect(text(html)).toContain('|Assets|199|');
+        expect(text(html)).toContain('|5M token volume|$348k|');
+        expect(text(html)).not.toContain('$25');
         // The tooltip carries the scope (and the fee floor when set).
         expect(html).toContain(c.scope);
         if (minFees > 0) expect(html).toContain('with at least $25 of 5M LP fees');

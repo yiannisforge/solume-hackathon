@@ -8,7 +8,8 @@ import { createElement } from 'react';
 import { renderToStaticMarkup } from 'react-dom/server';
 import { describe, expect, it } from 'vitest';
 import type { MarketStatusResponse } from '../src/shared/underlying';
-import { SiteHeader } from '../src/frontend/App';
+import { SiteHeader, StatusPill } from '../src/frontend/App';
+import { reportLive } from '../src/frontend/lib/live';
 import { SummaryCards } from '../src/frontend/components/SummaryCards';
 import { DexesProvider, TokenMarketProvider, tokenMarketView } from '../src/frontend/lib/dexes';
 
@@ -64,6 +65,10 @@ describe('summary tiles: four glass cards from the list response and the market 
     expect(html).toContain('title="Assets with at least one eligible pool on Meteora quoted in SOL or USDC."');
     expect(html).toContain('title="Sum of the current Jupiter token-level volume for the selected timeframe over 150 assets');
     expect(html).toContain('Alpaca trading calendar');
+    // The session tile's icon is a clock, not a globe.
+    expect(html).toContain('<span class="summary-label">New York</span>');
+    expect(html).toMatch(/<path d="M12 2a10 10 0 1 0 0 20 10 10 0 0 0 0-20zM12 7v5\.5l3\.5 2"/);
+    expect(html).not.toMatch(/M12 2c3 3\.5 3 16\.5 0 20/);
   });
 
   it('a window the token-market source has no figure for, and a page not yet loaded, show a dash — never a placeholder number', () => {
@@ -122,5 +127,54 @@ describe('stylesheet: the glass foundation', () => {
 
   it('honours reduced motion', () => {
     expect(styles).toMatch(/@media \(prefers-reduced-motion: reduce\) \{\n {2}\*,\n {2}\*::before,\n {2}\*::after \{\n {4}transition: none !important;/);
+  });
+});
+
+describe('refinements: opaque sticky bars, the refresh pill, high / low lines, the logo ring, no toolbar statistics', () => {
+  it('the two sticky bars carry the near-opaque navy tint (still blurred) on every width; the phone bar and nav too', () => {
+    expect(rule(':root')).toContain('--glass-bar: rgba(9, 13, 36, 0.97)');
+    expect(styles).toMatch(/\n\.header-bar,\n\.toolbar \{\n {2}background:\n {4}linear-gradient\(180deg, rgba\(255, 255, 255, 0\.05\)[^\n]*\n {4}var\(--glass-bar\);/);
+    const phone = styles.slice(styles.indexOf('Phones: two-row header'));
+    // Scrolled, the sticky header band is tinted too (nothing shows through the air around the pill); not on phones, where it scrolls away.
+    expect(rule('.header.is-scrolled')).toContain('background: rgba(7, 11, 30, 0.96)');
+    expect(phone).toMatch(/\n {2}\.header\.is-scrolled \{\n {4}background: none;/);
+    expect(phone).toMatch(/\n {2}\.toolbar \{\n {4}position: static;\n {4}backdrop-filter: none;\n {4}-webkit-backdrop-filter: none;\n {4}background: var\(--glass-bar\);/);
+    expect(phone).toMatch(/\n {2}\.nav \{\n(?:.*\n)*? {4}background: var\(--glass-strong\);/);
+  });
+
+  it('the Live pill is a button that refreshes the page\'s requests: live state, accessible name, the refresh glyph', () => {
+    const now = Date.now();
+    reportLive('glass-test', { oldestAt: now - 5_400, refreshing: false });
+    try {
+      const html = renderToStaticMarkup(createElement(StatusPill));
+      expect(html).toMatch(/^<button type="button" class="status-pill is-live" aria-label="Live · 5s\. Refresh the market data now" title="Press to fetch the current figures now/);
+      expect(html).toContain('<span class="pill-label">Live · 5s</span>');
+      expect(html).toMatch(/<svg class="icon pill-refresh"/);
+    } finally {
+      reportLive('glass-test', null);
+    }
+    expect(renderToStaticMarkup(createElement(StatusPill))).toBe('');
+    expect(rule('.status-pill')).toContain('cursor: pointer');
+    expect(rule('.status-pill.is-busy .pill-refresh')).toContain('animation: spin');
+    expect(styles).toMatch(/prefers-reduced-motion: reduce\) \{[^]*?\.status-pill\.is-busy \.pill-refresh \{\n {4}animation: none;/);
+  });
+
+  it('high / low: one line per figure group spanning its columns, H cyan and L violet; the old block is gone', () => {
+    const hl = rule('.hl');
+    for (const d of ['grid-column: 1 / -1', 'display: flex', 'border-top: 1px solid var(--line)']) expect(hl).toContain(d);
+    expect(rule('.hl .hl-high')).toContain('color: var(--cyan)');
+    expect(rule('.hl .hl-low')).toContain('color: var(--violet)');
+    // Both lines share one baseline: the token cells reserve the badge line the underlying cells do (desktop only).
+    expect(rule('.card-market > div:not(.hl)')).toContain('min-height: 59px');
+    const dense = styles.slice(styles.indexOf('Phones: denser cards'));
+    expect(dense).toMatch(/\n {2}\.card-market > div:not\(\.hl\) \{\n {4}min-height: 0;/);
+    expect(styles).not.toContain('.card-range');
+    expect(styles).not.toContain('.market-stats');
+  });
+
+  it('the card logo sits in a Solana-gradient ring with a dark gap, the artwork untouched', () => {
+    const ring = rule('.token-ring');
+    for (const d of ['width: 44px', 'padding: 2px', 'border: 2px solid transparent', 'linear-gradient(var(--ring-gap), var(--ring-gap)) padding-box', '#9945ff', '#14f195', 'border-box']) expect(ring).toContain(d);
+    expect(rule('.token-icon-lg')).toContain('width: 36px');
   });
 });

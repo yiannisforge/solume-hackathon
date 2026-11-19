@@ -60,6 +60,27 @@ for (const file of HEADER) {
 }
 const ico = readFileSync('public/favicon.ico');
 check(ico.readUInt16LE(2) === 1 && ico.readUInt16LE(4) === 3, `favicon.ico: ${ico.readUInt16LE(4)} entries`);
+// Each entry is a PNG of the declared size holding the symbol across (nearly) the full width: recognisable in a tab.
+for (let i = 0; i < ico.readUInt16LE(4); i++) {
+  const d = 6 + i * 16;
+  const size = ico.readUInt8(d) || 256;
+  const png = ico.subarray(ico.readUInt32LE(d + 12), ico.readUInt32LE(d + 12) + ico.readUInt32LE(d + 8));
+  const isPng = png.readUInt32BE(0) === 0x89504e47;
+  const { data, info } = await sharp(png).ensureAlpha().raw().toBuffer({ resolveWithObject: true });
+  let minX = Infinity, maxX = -1;
+  for (let y = 0; y < info.height; y++) {
+    for (let x = 0; x < info.width; x++) {
+      const o = (y * info.width + x) * 4;
+      const [r, g, b, a] = [data[o], data[o + 1], data[o + 2], data[o + 3]];
+      if (a > 64 && Math.max(r, g, b) > 150 && Math.max(r, g, b) - Math.min(r, g, b) > 60) {
+        if (x < minX) minX = x;
+        if (x > maxX) maxX = x;
+      }
+    }
+  }
+  const share = (maxX - minX + 1) / info.width;
+  check(isPng && info.width === size && info.height === size && share >= 0.85, `favicon.ico entry ${size}: ${isPng ? 'png' : 'not png'} ${info.width}×${info.height}, symbol ${Math.round(share * 100)}% wide`);
+}
 
 const manifest = JSON.parse(readFileSync('public/site.webmanifest', 'utf8'));
 check(manifest.name === 'Solume' && manifest.short_name === 'Solume' && manifest.display === 'standalone' && manifest.start_url === '/', 'manifest: name / short_name / display / start_url');
@@ -72,7 +93,7 @@ const html = readFileSync('index.html', 'utf8');
 check(/<link rel="apple-touch-icon" sizes="180x180" href="\/apple-touch-icon\.png[^"]*" \/>/.test(html), 'index.html: apple-touch-icon link');
 check(/<link rel="manifest" href="\/site\.webmanifest[^"]*" \/>/.test(html), 'index.html: manifest link');
 check(/apple-mobile-web-app-capable" content="yes"/.test(html) && /apple-mobile-web-app-title" content="Solume"/.test(html) && /apple-mobile-web-app-status-bar-style"/.test(html), 'index.html: standalone metadata');
-check(/<link rel="icon" href="\/favicon\.ico"/.test(html), 'index.html: favicon link');
+check(/<link rel="icon" href="\/favicon\.ico(\?v=\d+)?" sizes="16x16 32x32 48x48" \/>/.test(html), 'index.html: favicon link (versioned)');
 check(new RegExp(`<meta name="theme-color" content="${NAVY}" />`).test(html), `index.html: theme-color ${NAVY}`);
 
 if (failures > 0) {

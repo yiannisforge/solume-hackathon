@@ -1,9 +1,8 @@
 import { useCallback, useEffect, useMemo, useState } from 'react';
 import type { FiltersResponse } from '../../shared/api-types';
-import { DEFAULT_TIMEFRAME, TIMEFRAMES, hasTokenMarket, isValidSort, poolSortKey, poolSortOf, type SortDirection, type Timeframe } from '../../shared/domain';
+import { DEFAULT_TIMEFRAME, TIMEFRAMES, isValidSort, poolSortKey, poolSortOf, type SortDirection, type Timeframe } from '../../shared/domain';
 import { dexFamilyName } from '../../shared/eligibility';
 import { TRACKED_FAMILIES, dexParam, familiesText, parseDexParam, parseQuoteParam, quoteParam, selectionLabel, type QuoteKind, type TrackedFamily } from '../../shared/venues';
-import { tokenVolumeText } from '../components/DexVolume';
 import { AssetBatch } from '../components/AssetBatch';
 import { EmptyState, ErrorBanner } from '../components/common';
 import { MultiSeg, type SegOption } from '../components/FilterSeg';
@@ -14,14 +13,12 @@ import { MarketStripView } from '../components/MarketStrip';
 import { SummaryCards } from '../components/SummaryCards';
 import { Popover } from '../components/Popover';
 import { SortMenu, resolveSort, sortOptions, substituteSort } from '../components/SortMenu';
-import { TIMEFRAME_SHORT, TimeframeSelect } from '../components/TimeframeSelect';
+import { TimeframeSelect } from '../components/TimeframeSelect';
 import type { MarketStatusResponse } from '../../shared/underlying';
 import { useApi } from '../hooks/useApi';
 import { useNow } from '../hooks/useNow';
 import { useQueryState } from '../hooks/useRouter';
 import { useDexes, useTokenMarket, type TokenMarketView } from '../lib/dexes';
-import { tokenWindowUnavailable } from '../lib/timeframes';
-import { formatUsdCompact } from '../lib/format';
 import { BATCH, excludedBefore, hasMore, lastBatch, loadedCount, type BatchSummary, type Summaries } from '../lib/paging';
 
 export { MIN_FEES_STEPS, parseMinFees } from '../components/FiltersPanel';
@@ -61,56 +58,6 @@ export function effectiveSort(sort: string, timeframe: Timeframe, dexes: readonl
   const ps = poolSortOf(sort);
   const key = ps ? poolSortKey(ps) : sort;
   return usable(key) ? key : fallback;
-}
-
-/**
- * The bar's summary: the asset count and its live token volume, always two compact figures. The selection (DEXes,
- * quotes, fee floor) is named in the tooltip only — the DEX / quote buttons and the Filters badge already show it, and
- * an inline suffix would widen the block and wrap the bar.
- */
-export function MarketStats({
-  refreshing,
-  stats,
-  timeframe,
-  narrowed,
-  includeAll,
-  minFees,
-}: {
-  refreshing: boolean;
-  stats: { total: number; totalVolume: number | null; liveCount: number } | null;
-  timeframe: Timeframe;
-  /** selectionLabel(dexes, quotes): null when every DEX and quote is selected. */
-  narrowed: string | null;
-  includeAll: boolean;
-  minFees: number;
-}) {
-  const families = useDexes();
-  const tm = useTokenMarket();
-  const tokenWindow = hasTokenMarket(timeframe, tm.provider);
-  const venues = families.length > 1 ? `a tracked DEX (${familiesText(families, 'or')})` : familiesText(families);
-  const scope = narrowed
-    ? `Assets with at least one eligible pool matching the selection (${narrowed})${includeAll ? ', plus assets without a matching pool' : ''}`
-    : `Assets with at least one eligible pool on ${venues} quoted in SOL or USDC${includeAll ? ', plus assets without one' : ''}`;
-  return (
-    <div className="market-stats">
-      {refreshing ? <span className="spinner" aria-label="Updating" title="Updating in the background; current values stay visible" /> : null}
-      {stats ? (
-        <>
-          <span className="stat" title={`${scope}${minFees > 0 ? `, with at least $${minFees} of ${TIMEFRAME_SHORT[timeframe]} LP fees` : ''}`}>
-            <b>{stats.total}</b>
-            <span className="stat-label">{stats.total === 1 ? 'asset' : 'assets'}</span>
-          </span>
-          <span
-            className="stat stat-vol"
-            title={tokenWindow ? `Sum of the current ${tm.label} token-level volume for the selected timeframe over ${stats.liveCount} assets whose figures are within their scheduled refresh. ${tokenVolumeText(families, tm.label)}` : tokenWindowUnavailable(timeframe, tm)}
-          >
-            <b>{tokenWindow ? formatUsdCompact(stats.totalVolume) : '—'}</b>
-            <span className="stat-label">{TIMEFRAME_SHORT[timeframe]} token volume</span>
-          </span>
-        </>
-      ) : null}
-    </div>
-  );
 }
 
 export function MarketsPage() {
@@ -202,7 +149,6 @@ export function MarketsPage() {
   const loaded = loadedCount(summaries);
   const total = first?.status === 'ok' ? first.total : null;
   const shownTf: Timeframe = first?.stats?.timeframe ?? timeframe;
-  const refreshing = Object.values(summaries).some((s) => s?.refreshing);
 
   const onSort = useCallback((field: string, dir: SortDirection) => setFilter({ sort: field === 'volume' ? null : field, dir: dir === 'desc' ? null : 'asc' }), [setFilter]);
   const openMint = qs.get('open');
@@ -237,8 +183,8 @@ export function MarketsPage() {
   return (
     <div className="page markets">
       <div className="hero">
-        <h1>Tokenised stocks on Solana</h1>
-        <p className="hero-lede">Real stocks. On-chain liquidity on {familiesText(families)}. Live market data.</p>
+        <h1>On-chain markets. Real-world assets.</h1>
+        <p className="hero-lede">Explore tokenised stocks, live liquidity and market data on Solana.</p>
       </div>
       <SummaryCards stats={stats} timeframe={shownTf} narrowed={narrowed} includeAll={includeAll} minFees={minFees} markets={markets.data ?? null} now={clock} />
       <div className="toolbar scanner-bar">
@@ -297,7 +243,6 @@ export function MarketsPage() {
           </label>
           <SortMenu timeframe={timeframe} dexes={dexes} quotes={quotes} sort={sort} requested={savedSort} direction={direction} onChange={onSort} />
           <FiltersPanel timeframe={timeframe} values={filterValues} options={filters.data ?? undefined} resultCount={total} onChange={onFilterChange} onClear={clearSecondary} />
-          <MarketStats refreshing={refreshing} stats={stats} timeframe={shownTf} narrowed={narrowed} includeAll={includeAll} minFees={minFees} />
         </div>
       </div>
 

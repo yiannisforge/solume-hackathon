@@ -32,6 +32,9 @@
   --glass-strong: rgba(14, 19, 52, 0.86);
   /* Panels that open over busy content (popovers, tooltips): near-opaque, so text beneath never shows through */
   --glass-panel: rgba(12, 17, 48, 0.985);
+  /* The two sticky bars: dark enough that nothing scrolling beneath stays legible, light enough to keep the glass. */
+  --glass-bar: rgba(9, 13, 36, 0.97);
+  --ring-gap: #0e1437;
   --glass-line: rgba(255, 255, 255, 0.13);
   --glass-edge: inset 0 1px 0 rgba(255, 255, 255, 0.14), inset 0 -1px 0 rgba(255, 255, 255, 0.03);
   --glass-shadow: 0 12px 40px rgba(2, 5, 24, 0.45);
@@ -221,6 +224,14 @@ main {
   backdrop-filter: blur(var(--blur)) saturate(160%);
   -webkit-backdrop-filter: blur(var(--blur)) saturate(160%);
 }
+/* The page scrolls under the two sticky bars blurred and dimmed, never legible through them: a near-opaque navy tint
+   with a faint top highlight keeps the glass edge without the transparency. */
+.header-bar,
+.toolbar {
+  background:
+    linear-gradient(180deg, rgba(255, 255, 255, 0.05), rgba(255, 255, 255, 0) 40%),
+    var(--glass-bar);
+}
 @supports not ((backdrop-filter: blur(1px)) or (-webkit-backdrop-filter: blur(1px))) {
   .header-bar,
   .toolbar {
@@ -249,7 +260,6 @@ main {
 .num-text,
 .fee,
 .lp-score,
-.stat b,
 .pill-label,
 .lp-head-win,
 .summary-value {
@@ -290,14 +300,12 @@ main {
 .label,
 .card-market dt,
 .card-under dt,
-.card-range dt,
 .card-details dt,
 .lp-head-label,
 .trend-label,
 .pool-head,
 .seg-label,
 .ctl-label,
-.stat-label,
 .summary-label,
 .section-head h3,
 .support-amount > span {
@@ -316,6 +324,11 @@ main {
   z-index: var(--z-header);
   height: var(--h-header);
   padding: 10px var(--gutter) 0;
+  transition: background-color var(--dur) var(--ease);
+}
+/* Scrolled, the whole band is tinted: nothing shows through the air above and below the floating pill. */
+.header.is-scrolled {
+  background: rgba(7, 11, 30, 0.96);
 }
 .header-bar {
   height: var(--h-bar);
@@ -441,10 +454,46 @@ main {
   border-radius: var(--r-full);
   background: rgba(255, 255, 255, 0.05);
   color: var(--text-2);
+  font-family: var(--sans);
   font-size: var(--fs-xs);
   font-weight: 500;
+  line-height: 1;
   white-space: nowrap;
-  cursor: help;
+  cursor: pointer;
+  -webkit-tap-highlight-color: transparent;
+  transition:
+    border-color var(--dur-fast) var(--ease),
+    background-color var(--dur-fast) var(--ease),
+    color var(--dur-fast) var(--ease);
+}
+.status-pill:hover {
+  border-color: var(--line-3);
+  background: rgba(255, 255, 255, 0.09);
+  color: var(--text);
+}
+.status-pill:focus-visible {
+  outline: none;
+  box-shadow: var(--focus-ring);
+}
+.status-pill .pill-refresh {
+  margin-left: 2px;
+  color: var(--muted);
+  transition: color var(--dur-fast) var(--ease);
+}
+.status-pill:hover .pill-refresh {
+  color: var(--text);
+}
+.status-pill.is-busy {
+  color: var(--accent-text);
+  border-color: var(--accent-line);
+}
+.status-pill.is-busy .pill-refresh {
+  color: var(--accent-text);
+  animation: spin 0.9s linear infinite;
+}
+.status-pill.is-busy .dot {
+  background: var(--accent);
+  box-shadow: 0 0 0 3px var(--accent-wash);
 }
 .status-pill .dot {
   width: 7px;
@@ -626,7 +675,7 @@ main {
   display: flex;
   flex-wrap: wrap;
   align-items: center;
-  gap: var(--sp-3) var(--sp-4);
+  gap: var(--sp-3) var(--sp-5);
   padding: var(--sp-4) 0;
 }
 .toolbar-filters {
@@ -705,7 +754,7 @@ main {
   pointer-events: none;
 }
 .search input {
-  width: 240px;
+  width: 280px;
   padding: 0 12px 0 31px;
   color: var(--text);
   outline: none;
@@ -864,26 +913,6 @@ main {
 }
 
 /* Summary readout: the filtered universe and its live token volume. */
-.market-stats {
-  margin-left: auto;
-  display: flex;
-  align-items: center;
-  gap: var(--sp-7);
-  white-space: nowrap;
-}
-.stat {
-  display: flex;
-  flex-direction: column;
-  align-items: flex-end;
-  line-height: 1.1;
-  gap: 1px;
-  cursor: default;
-}
-.stat b {
-  font-size: var(--fs-lg);
-  font-weight: 600;
-  color: var(--text);
-}
 
 /* Segmented control (pool sort, support tabs): one pill, the selected segment lit. */
 .seg {
@@ -1138,6 +1167,27 @@ main {
 .token-icon-lg {
   width: 36px;
   height: 36px;
+}
+/* The card logo sits in a thin Solana-gradient ring (purple → blue → mint) with a dark gap, the artwork untouched;
+   the initials badge takes the same ring. */
+.token-ring {
+  flex: none;
+  display: inline-grid;
+  place-items: center;
+  width: 44px;
+  height: 44px;
+  padding: 2px;
+  border: 2px solid transparent;
+  border-radius: 50%;
+  background:
+    linear-gradient(var(--ring-gap), var(--ring-gap)) padding-box,
+    linear-gradient(135deg, #9945ff 0%, #4f9df5 50%, #14f195 100%) border-box;
+}
+.token-ring .token-icon {
+  display: block;
+}
+.token-ring .token-icon.fallback {
+  display: inline-grid;
 }
 /* Fallback badge: the symbol's initials on one of six muted tones (stable per symbol). */
 .token-icon.fallback {
@@ -1558,7 +1608,7 @@ main {
   align-items: center;
   gap: 10px;
   min-width: 0;
-  min-height: 36px;
+  min-height: 44px;
 }
 .card-id-text {
   min-width: 0;
@@ -1591,8 +1641,13 @@ main {
   min-width: 0;
   margin: 0;
 }
+/* The token cells reserve the same line the underlying cells do for the risk badge, so the two high / low lines share
+   one baseline across the row. */
 .card-market > div {
   min-width: 0;
+}
+.card-market > div:not(.hl) {
+  min-height: 59px;
 }
 .card-market dt {
   white-space: nowrap;
@@ -2617,51 +2672,69 @@ main {
 }
 
 /* Timeframe highs / lows: on-chain (sampled token price) and the underlying market (1-minute bars over its sessions). */
-.card-range {
-  flex: 2 1 250px;
-  display: grid;
-  grid-template-columns: 1fr;
-  gap: var(--sp-2) 0;
-  margin: 0;
-  min-width: 0;
-}
-.card-range > div {
-  min-width: 0;
-}
-.card-range dt {
+/* Timeframe high / low: one compact line under each figure group — the sampled on-chain pair under the token figures,
+   the market's 1-minute-bar pair under the underlying reference — label and pair on one line, spanning the group. */
+.hl {
+  grid-column: 1 / -1;
   display: flex;
   align-items: center;
+  flex-wrap: wrap;
+  gap: 2px var(--sp-4);
+  min-width: 0;
+  margin-top: 3px;
+  padding-top: 4px;
+  border-top: 1px solid var(--line);
+  cursor: help;
+}
+.hl dt {
+  display: inline-flex;
+  align-items: center;
   gap: 6px;
+  flex: none;
+  white-space: nowrap;
+  overflow: visible;
+}
+.card-market .hl dd,
+.card-under .hl dd {
+  display: inline-flex;
+  align-items: baseline;
+  gap: 0 5px;
+  margin: 0;
+  min-width: 0;
+  font-size: var(--fs-sm);
+  font-weight: 500;
+  color: var(--text-2);
   white-space: nowrap;
   overflow: hidden;
   text-overflow: ellipsis;
-  cursor: help;
 }
-.card-range dd {
-  margin: 2px 0 0;
-  font-size: var(--fs-md);
-  color: var(--text);
-  white-space: nowrap;
-  overflow: hidden;
-  text-overflow: ellipsis;
-  cursor: help;
-}
-.card-range dd.na {
+.card-market .hl dd.na,
+.card-under .hl dd.na {
   color: var(--faint);
 }
-.card-range .range-sep {
-  margin: 0 5px;
+.hl .hl-k {
+  font-family: var(--sans);
+  font-size: 9.5px;
+  font-weight: 700;
+  letter-spacing: 0.08em;
+}
+.hl .hl-high {
+  color: var(--cyan);
+}
+.hl .hl-low {
+  margin-left: 3px;
+  color: var(--violet);
+}
+.hl .hl-v {
+  font-variant-numeric: tabular-nums;
+}
+.hl .range-approx {
+  margin-right: 1px;
   color: var(--muted);
 }
-.card-range .range-approx {
-  margin-right: 3px;
-  color: var(--muted);
-}
-/* The session(s) the market figure covers, the SAMPLED mark of the on-chain figure, and the coverage / reason tag:
-   small, upper-case, never coloured by value. */
-.card-range .range-session,
-.card-range .range-mark,
-.card-range .range-tag {
+.hl .range-session,
+.hl .range-mark,
+.hl .range-tag {
   display: inline-block;
   padding: 0 6px;
   border: 1px solid var(--line-3);
@@ -2676,18 +2749,18 @@ main {
   color: var(--muted);
   vertical-align: 1px;
 }
-.card-range .range-mark {
+.hl .range-mark {
   color: var(--cyan);
   border-color: rgba(34, 211, 238, 0.4);
   background: rgba(34, 211, 238, 0.1);
 }
-.card-range .range-session {
+.hl .range-session {
   color: var(--accent-text);
   border-color: var(--accent-line);
   background: var(--accent-wash);
 }
-.card-range .range-tag {
-  margin-left: 6px;
+.hl .range-tag {
+  margin-left: 2px;
 }
 
 /* Global market-status strip: one terminal line, wraps on narrow screens, scrolls on phones. */
@@ -2754,7 +2827,8 @@ main {
   }
   .skeleton,
   .spinner,
-  .status-pill.is-refreshing .dot {
+  .status-pill.is-refreshing .dot,
+  .status-pill.is-busy .pill-refresh {
     animation: none;
   }
   .card:hover {
@@ -2854,9 +2928,6 @@ main {
   text-align: left;
   font-weight: 600;
   letter-spacing: 0.01em;
-}
-.market-stats {
-  flex-shrink: 0;
 }
 /* The fixed trigger's extra width comes out of the search field, so the bar fits one row at the same widths as before. */
 .scanner-bar .search input {
@@ -3593,6 +3664,9 @@ main {
     padding-top: calc(8px + env(safe-area-inset-top));
     height: calc(var(--h-header) + env(safe-area-inset-top));
   }
+  .header.is-scrolled {
+    background: none;
+  }
   .hero {
     padding: var(--sp-5) 0 var(--sp-5);
   }
@@ -3645,7 +3719,7 @@ main {
     margin: 0;
     padding: 4px;
     gap: 2px;
-    background: var(--glass);
+    background: var(--glass-strong);
     border: 1px solid var(--glass-line);
     box-shadow: var(--glass-edge), var(--glass-shadow);
     backdrop-filter: blur(var(--blur)) saturate(160%);
@@ -3667,7 +3741,7 @@ main {
     position: static;
     backdrop-filter: none;
     -webkit-backdrop-filter: none;
-    background: var(--glass-strong);
+    background: var(--glass-bar);
   }
   .toolbar-primary {
     gap: var(--sp-3);
@@ -3677,11 +3751,6 @@ main {
   }
   .tf-select button {
     min-width: 46px;
-  }
-  .market-stats {
-    order: 1;
-    margin-left: auto;
-    gap: var(--sp-5);
   }
   .search {
     order: 2;
@@ -3855,16 +3924,6 @@ main {
   .filters-trigger {
     height: 36px;
   }
-  .market-stats {
-    order: 9;
-    flex: 1 1 100%;
-    margin-left: 0;
-    justify-content: space-between;
-    padding-top: 2px;
-  }
-  .market-stats .stat {
-    align-items: flex-start;
-  }
   /* Popovers become bottom sheets. */
   .popover-scrim {
     display: block;
@@ -3981,13 +4040,6 @@ main {
   .card-under .under-src {
     grid-column: 1 / -1;
   }
-  .card-range {
-    grid-template-columns: repeat(2, minmax(0, 1fr));
-    column-gap: var(--sp-5);
-  }
-  .card-range dd {
-    font-size: var(--fs-sm);
-  }
   .card-market {
     grid-auto-flow: row;
     grid-template-columns: repeat(3, minmax(0, 1fr));
@@ -4094,8 +4146,15 @@ main {
   .card-under {
     row-gap: var(--sp-2);
   }
+  .hl {
+    margin-top: 2px;
+    padding-top: 3px;
+  }
   /* The risk badge's line is reserved only where cards sit side by side (desktop alignment). */
   .card-under .under-div {
+    min-height: 0;
+  }
+  .card-market > div:not(.hl) {
     min-height: 0;
   }
   /* Market on one line ("US  CLOSED"), its source under it. */
@@ -4178,14 +4237,6 @@ main {
   }
 }
 @media (max-width: 480px) {
-  .market-stats {
-    flex: 1 1 100%;
-    margin-left: 0;
-    justify-content: flex-start;
-  }
-  .stat {
-    align-items: flex-start;
-  }
   .card-title .symbol {
     font-size: 15px;
   }

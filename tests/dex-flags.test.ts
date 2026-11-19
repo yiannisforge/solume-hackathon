@@ -9,7 +9,7 @@ import { describe, expect, it } from 'vitest';
 import { PoolHead } from '../src/frontend/components/PoolRows';
 import { DexesProvider } from '../src/frontend/lib/dexes';
 import { AboutPage } from '../src/frontend/pages/AboutPage';
-import { MarketStats } from '../src/frontend/pages/MarketsPage';
+import { SummaryCards } from '../src/frontend/components/SummaryCards';
 import { dexParam, familiesText, parseDexParam, selectionLabel } from '../src/shared/venues';
 import { enabledDexes, loadConfig } from '../src/worker/config';
 import type { Env } from '../src/worker/env';
@@ -84,7 +84,7 @@ describe('DEX feature flags: the UI shows only the DEXes switched on', () => {
   });
 
   it('the scanner summary and pool headers name Meteora alone', () => {
-    const stats = inMeteoraOnly(createElement(MarketStats, { refreshing: false, stats: { total: 3, totalVolume: 1_000, liveCount: 3 }, timeframe: '1h', narrowed: null, includeAll: false, minFees: 0 }));
+    const stats = inMeteoraOnly(createElement(SummaryCards, { stats: { total: 3, totalVolume: 1_000, liveCount: 3 }, timeframe: '1h', narrowed: null, includeAll: false, minFees: 0, markets: null, now: 0 }));
     expect(stats).toContain('eligible pool on Meteora quoted in SOL or USDC');
     expect(stats).not.toMatch(/raydium|orca|tracked DEX/i);
     for (const tf of ['5m', '1h', '24h'] as const) {

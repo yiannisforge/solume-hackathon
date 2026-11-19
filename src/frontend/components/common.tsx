@@ -137,8 +137,14 @@ function badgeTone(symbol: string): number {
 /**
  * Token logo with a guaranteed visual: the image when it loads with real content, otherwise
  * (no URL, an error, or a blank / tracking-pixel image) a badge with the symbol's initials.
+ * The card size sits in a thin Solana-gradient ring (purple → blue → mint); the artwork inside is untouched.
  */
 export function TokenIcon({ url, symbol, size = 'md' }: { url: string | null; symbol: string; size?: 'sm' | 'md' | 'lg' }) {
+  const icon = <TokenImage url={url} symbol={symbol} size={size} />;
+  return size === 'lg' ? <span className="token-ring">{icon}</span> : icon;
+}
+
+function TokenImage({ url, symbol, size }: { url: string | null; symbol: string; size: 'sm' | 'md' | 'lg' }) {
   const href = safeHref(url);
   const [failedFor, setFailedFor] = useState<string | null>(null);
   if (!href || failedFor === href) {
