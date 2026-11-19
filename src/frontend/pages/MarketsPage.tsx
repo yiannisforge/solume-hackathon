@@ -184,7 +184,7 @@ export function MarketsPage() {
     <div className="page markets">
       <div className="hero">
         <h1>On-chain markets. Real-world assets.</h1>
-        <p className="hero-lede">Explore tokenised stocks, live liquidity and market data on Solana.</p>
+        <p className="hero-lede">Explore tokenised stocks, live liquidity and market data on {familiesText(families)}, powered by Solana.</p>
       </div>
       <SummaryCards stats={stats} timeframe={shownTf} narrowed={narrowed} includeAll={includeAll} minFees={minFees} markets={markets.data ?? null} now={clock} />
       <div className="toolbar scanner-bar">

@@ -1,5 +1,4 @@
 import { useEffect, useState, type MouseEvent, type ReactNode } from 'react';
-import { familiesText } from '../shared/venues';
 import { Icon, type IconName } from './components/Icon';
 import { navigate, usePathname } from './hooks/useRouter';
 import { useNow } from './hooks/useNow';
@@ -74,7 +73,7 @@ function useScrolled(): boolean {
 }
 
 /** The floating glass bar: the supplied brand lockup, the pill navigation (docked at the bottom on phones) and the live pill. */
-export function SiteHeader({ path, tagline, status }: { path: string; tagline: ReactNode; status: ReactNode }) {
+export function SiteHeader({ path, status }: { path: string; status: ReactNode }) {
   const scrolled = useScrolled();
   return (
   <header className={scrolled ? 'header is-scrolled' : 'header'}>
@@ -94,7 +93,6 @@ export function SiteHeader({ path, tagline, status }: { path: string; tagline: R
             <img className="brand-mark" src="/brand/solume-symbol-128.png" alt="" width={28} height={28} decoding="async" />
             <img className="brand-word" src="/brand/solume-wordmark-white-80.png" alt="Solume" width={64} height={15} decoding="async" />
           </a>
-          <span className="tagline">{tagline}</span>
         </div>
         {status}
       </div>
@@ -135,7 +133,7 @@ export function App() {
   }
   return (
     <div className="app">
-      <SiteHeader path={path} tagline={config ? `Tokenised markets on ${familiesText(config.dexes)}` : null} status={<StatusPill />} />
+      <SiteHeader path={path} status={<StatusPill />} />
       <main>
         {config ? (
           <DexesProvider value={config.dexes}>

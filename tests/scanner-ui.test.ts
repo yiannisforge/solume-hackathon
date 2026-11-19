@@ -330,7 +330,7 @@ describe('scanner bar layout contract (measured in a real browser at 1100–1920
   });
 });
 
-describe('card header layout contract (measured in a real browser at 790–1920 px; pinned here)', () => {
+describe('card layout contract: three sections on one column plan (measured in a real browser at 790–1920 px; pinned here)', () => {
   /** Every top-level rule with exactly this selector (the stylesheet may style one selector in several sections). */
   const rules = (css: string, selector: string) => {
     const out: string[] = [];
@@ -338,62 +338,51 @@ describe('card header layout contract (measured in a real browser at 790–1920 
     expect(out.length, selector).toBeGreaterThan(0);
     return out.join('\n');
   };
-  /** The `.card-head` rule inside the first @media block with this query that styles it. */
-  const headIn = (css: string, query: string) => {
-    const m = new RegExp(`@media ${query.replace(/[()]/g, '\\$&')} \\{[\\s\\S]*?\\n {2}\\.card-head \\{([\\s\\S]*?)\\n {2}\\}`).exec(css);
-    expect(m, query).not.toBeNull();
+  /** The rule for this selector inside the first @media block with this query that styles it. */
+  const ruleIn = (css: string, query: string, selector: string) => {
+    const m = new RegExp(`@media ${query.replace(/[()]/g, '\\$&')} \\{[\\s\\S]*?\\n {2}${selector.replace(/[.()]/g, '\\$&')} \\{([\\s\\S]*?)\\n {2}\\}`).exec(css);
+    expect(m, `${query} ${selector}`).not.toBeNull();
     return m![1]!;
   };
 
-  it('desktop: two compact rows beside the LP Score panel — identity + figures, then details + trend; the panel spans both', () => {
+  it('section A (overview) and section B (ranges + details) share three fixed tracks: identity, figures, the LP Score column', () => {
     const css = env.TEST_STYLES;
-    const head = rules(css, '.card-head');
-    expect(head).toContain('--card-lp-w: 344px');
-    expect(head).toContain('--card-id-w: 200px');
-    expect(head).toContain('grid-template-columns: var(--card-id-w) minmax(0, 1fr) var(--card-trend-w) var(--card-lp-w)');
-    expect(head).toContain("'id figs figs lp'\n    'meta meta spark lp'");
-    // No third row and no full-width details row under the panel: the details sit directly under the figures.
-    expect(head).not.toMatch(/'meta meta meta/);
-    // Only the second row is flexible: a taller panel never pushes the details away from the figures (no blank band), and
-    // a shorter panel leaves the head as tall as its own content (no minimum height to match it).
-    expect(head).toContain('grid-template-rows: auto minmax(0, 1fr)');
-    expect(head).not.toMatch(/max-content|min-content|min-height/);
-    expect(rules(css, '.card-lp')).toContain('width: var(--card-lp-w)');
-    expect(rules(css, '.card-meta')).toContain('align-self: start');
+    const card = rules(css, '.card');
+    for (const v of ['--card-lp-w: 344px', '--card-id-w: 200px', '--card-trend-h: 76px']) expect(card).toContain(v);
+    const shared = rules(css, '.card-top,\n.card-mid');
+    expect(shared).toContain('grid-template-columns: var(--card-id-w) minmax(0, 1fr) var(--card-lp-w)');
+    expect(rules(css, '.card-top')).toContain("grid-template-areas: 'id figs lp'");
+    const mid = rules(css, '.card-mid');
+    expect(mid).toContain("'cap ranges spark'\n    'meta meta spark'");
+    expect(mid).toContain('border-top: 1px solid var(--line)');
+    // The trend sits under the LP Score column, the ranges under the figures; no track is sized by a card's own values.
+    expect(rules(css, '.card-spark')).toContain('grid-area: spark');
+    for (const sel of ['.card-top', '.card-mid', '.card-top,\n.card-mid']) expect(rules(css, sel)).not.toMatch(/min-height|max-content|min-content/);
   });
 
-  it('alignment: figures, details and the first row\'s height are fixed tracks, not sized by a card\'s values', () => {
+  it('the two figure groups and the two high / low groups share one split, so each pair sits under its figures', () => {
     const css = env.TEST_STYLES;
-    expect(rules(css, '.card-figs')).toContain('flex-wrap: wrap');
-    const market = rules(css, '.card-market');
-    expect(market).toContain('flex: 3 1 300px');
-    expect(market).toContain('grid-template-columns: 1fr 1fr 1.4fr');
-    const under = rules(css, '.card-under');
-    expect(under).toContain('flex: 4 1 410px');
-    expect(under).toContain('grid-template-columns: 0.85fr 1.15fr 1.1fr');
-    // The risk badge's line is reserved on every card, so row 1 (and so row 2's start) has one height.
+    expect(rules(css, '.card-figs,\n.card-ranges')).toContain('grid-template-columns: minmax(0, 3fr) minmax(0, 4fr)');
+    expect(rules(css, '.card-market')).toContain('grid-template-columns: 1fr 1fr 1.4fr');
+    expect(rules(css, '.card-under')).toContain('grid-template-columns: 0.8fr 1.3fr 1fr');
+    // The underlying group and the market pair carry the same hairline: one vertical rule through both sections.
+    expect(rules(css, '.card-under,\n.hl-market')).toContain('border-left: 1px solid var(--line)');
+    // The risk badge's line is reserved on every card, so section A has one height.
     expect(rules(css, '.card-under .under-div')).toContain('min-height: 59px');
     expect(rules(css, '.card-market dd')).toContain('text-overflow: ellipsis');
-    // Details: three fixed-share columns of two (issuer · type | mint · verified | transfer fee · links).
-    const details = rules(css, '.card-details');
-    for (const d of ['display: grid', 'grid-template-columns: 1.3fr 1fr 1.2fr', 'grid-template-rows: auto auto', 'grid-auto-flow: column']) expect(details).toContain(d);
-    expect(rules(css, '.card-details > div > dd')).toContain('overflow: hidden');
     const areas = [...css.matchAll(/grid-template-areas:((?:\s*'[^']*')+);/g)].map((m) => m[1]!);
     expect(areas.length).toBeGreaterThan(5);
     for (const x of areas) expect(x).not.toMatch(/(market|under)/);
   });
 
-  it('the trend stays a compact panel (220–270 × 58–76 px) that never sets the head height or stretches across the card', () => {
+  it('details: one wrapping strip of LABEL value pairs with the evidence toggle at its end; the trend a compact 60–76 px panel', () => {
     const css = env.TEST_STYLES;
-    const head = rules(css, '.card-head');
-    const w = /--card-trend-w: clamp\((\d+)px, (\d+)vw, (\d+)px\)/.exec(head)!;
-    expect([Number(w[1]), Number(w[3])]).toEqual([220, 270]);
-    expect(head).toContain('--card-trend-h: 76px');
+    const details = rules(css, '.card-details');
+    for (const d of ['display: flex', 'flex-wrap: wrap']) expect(details).toContain(d);
+    expect(rules(css, '.card-details > div > dd')).toContain('text-overflow: ellipsis');
+    expect(rules(css, '.ver-toggle')).toContain('margin-left: auto');
     const spark = rules(css, '.card-spark');
-    for (const d of ['width: var(--card-trend-w)', 'min-height: 58px', 'max-height: var(--card-trend-h)', 'align-self: stretch']) expect(spark).toContain(d);
-    // Compact head (Meteora-only cards): 8 px between the two rows, 10 / 6 px top / bottom padding.
-    expect(head).toContain('gap: var(--sp-4) var(--sp-8)');
-    expect(head).toContain('padding: 10px var(--sp-6) var(--sp-3)');
+    for (const d of ['min-height: 60px', 'max-height: var(--card-trend-h)', 'align-self: stretch']) expect(spark).toContain(d);
     const box = rules(css, '.trend-box');
     expect(box).toContain('height: 100%');
     expect(box).not.toMatch(/min-height/);
@@ -401,16 +390,17 @@ describe('card header layout contract (measured in a real browser at 790–1920 
     for (const d of ['width: 100%', 'height: 100%', 'contain: size']) expect(svg).toContain(d);
   });
 
-  it('narrower widths rearrange without blank bands: ≤ 1240 px details under the figures, trend under the panel; ≤ 960 px; phones one column', () => {
+  it('narrower widths: ≤ 1240 px figures under the identity beside the panel, ≤ 960 px figures full width, phones one column; the caption on wide screens only', () => {
     const css = env.TEST_STYLES;
-    const narrow = headIn(css, '(max-width: 1240px)');
-    expect(narrow).toContain('grid-template-columns: minmax(0, 1fr) var(--card-lp-w)');
-    expect(narrow).toContain("'id lp'\n      'figs lp'\n      'meta lp'\n      'meta spark'");
-    expect(narrow).toContain('grid-template-rows: auto auto minmax(0, 1fr) auto');
-    const tablet = headIn(css, '(max-width: 960px)');
-    expect(tablet).toContain("'id id'\n      'figs figs'\n      'spark lp'\n      'meta lp'");
-    const phone = headIn(css, '(max-width: 760px)');
-    expect(phone).toContain("'id'\n      'lp'\n      'figs'\n      'spark'\n      'meta'");
+    expect(ruleIn(css, '(max-width: 1240px)', '.card-top')).toContain("'id lp'\n      'figs lp'");
+    expect(ruleIn(css, '(max-width: 1240px)', '.card-mid')).toContain("'ranges spark'\n      'meta spark'");
+    expect(ruleIn(css, '(max-width: 1240px)', '.card-cap')).toContain('display: none');
+    expect(ruleIn(css, '(max-width: 1240px)', '.card-figs,\n  .card-ranges')).toContain('grid-template-columns: minmax(0, 1fr)');
+    expect(ruleIn(css, '(max-width: 960px)', '.card-top')).toContain("'id lp'\n      'figs figs'");
+    expect(ruleIn(css, '(max-width: 960px)', '.card-mid')).toContain("'ranges ranges'\n      'meta spark'");
+    expect(ruleIn(css, '(max-width: 760px)', '.card-top')).toContain("'id'\n      'lp'\n      'figs'");
+    expect(ruleIn(css, '(max-width: 760px)', '.card-mid')).toContain("'ranges'\n      'spark'\n      'meta'");
+    expect(ruleIn(css, '(max-width: 760px)', '.card-figs,\n  .card-ranges')).toContain('grid-template-columns: minmax(0, 1fr)');
   });
 });
 

@@ -1365,8 +1365,8 @@ describe('BEST through the API: a real visible pool, the same score as its DEX c
     expect(html.match(/class="best-tag"/g)?.length).toBe([nv.lpBest!.sol.best, nv.lpBest!.usdc.best].filter(Boolean).length);
     // The venue rows stay.
     expect(html).toContain('lpm-row dex-meteora');
-    // Header layout: the figures strip (market figures, then the underlying block) sits between identity and trend.
-    expect(html).toMatch(/<div class="card-figs"><dl class="card-market">[\s\S]*?<\/dl><dl class="card-under[^"]*">[\s\S]*?<\/dl><\/div><div class="card-spark">/);
+    // Section A: the figures (market figures, then the underlying block) sit between the identity and the LP Score panel.
+    expect(html).toMatch(/<div class="card-figs"><dl class="card-market">[\s\S]*?<\/dl><dl class="card-under[^"]*">[\s\S]*?<\/dl><\/div><div class="card-lp">/);
     const one = (await api<AssetListResponse>('/api/assets?timeframe=1h&dex=orca')).items.find((a) => a.mint === NVDAX)!;
     const single = card(one, ['orca']);
     expect(single).not.toContain('is-best');

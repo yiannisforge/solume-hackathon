@@ -33,12 +33,12 @@
   /* Panels that open over busy content (popovers, tooltips): near-opaque, so text beneath never shows through */
   --glass-panel: rgba(12, 17, 48, 0.985);
   /* The two sticky bars: dark enough that nothing scrolling beneath stays legible, light enough to keep the glass. */
-  --glass-bar: rgba(9, 13, 36, 0.97);
+  --glass-bar: rgba(9, 13, 36, 0.86);
   --ring-gap: #0e1437;
   --glass-line: rgba(255, 255, 255, 0.13);
   --glass-edge: inset 0 1px 0 rgba(255, 255, 255, 0.14), inset 0 -1px 0 rgba(255, 255, 255, 0.03);
   --glass-shadow: 0 12px 40px rgba(2, 5, 24, 0.45);
-  --blur: 20px;
+  --blur: 24px;
 
   /* Text */
   --text: #f4f6ff;
@@ -217,25 +217,39 @@ main {
   border: 1px solid var(--glass-line);
   box-shadow: var(--glass-edge), var(--glass-shadow);
 }
-/* Only the floating bars blur. Popovers and tooltips open inside blurred or contained ancestors (their backdrop root),
-   where a nested blur sees nothing useful and Chrome may skip the panel's own paint: they carry the strong tint instead. */
+/* The two sticky bars are layered glass: the tint and the blur live on a pseudo-element behind the content, so the bar
+   itself never filters — a filtered element would contain its fixed descendants (the phone sheets) — and the layer
+   blurs the page itself. A dark tint over a strong blur: depth and translucency, no readable text through it. Popovers
+   and tooltips keep the strong tint instead (they open inside contained ancestors). */
 .header-bar,
 .toolbar {
-  backdrop-filter: blur(var(--blur)) saturate(160%);
-  -webkit-backdrop-filter: blur(var(--blur)) saturate(160%);
+  isolation: isolate;
+  background: transparent;
+  box-shadow:
+    var(--glass-edge),
+    0 14px 34px -16px rgba(0, 0, 0, 0.7),
+    var(--glass-shadow);
 }
-/* The page scrolls under the two sticky bars blurred and dimmed, never legible through them: a near-opaque navy tint
-   with a faint top highlight keeps the glass edge without the transparency. */
-.header-bar,
-.toolbar {
+.header-bar {
+  position: relative;
+}
+.header-bar::before,
+.toolbar::before {
+  content: '';
+  position: absolute;
+  inset: 0;
+  z-index: -1;
+  border-radius: inherit;
   background:
-    linear-gradient(180deg, rgba(255, 255, 255, 0.05), rgba(255, 255, 255, 0) 40%),
+    linear-gradient(180deg, rgba(255, 255, 255, 0.075), rgba(255, 255, 255, 0) 42%),
     var(--glass-bar);
+  backdrop-filter: blur(var(--blur)) saturate(150%);
+  -webkit-backdrop-filter: blur(var(--blur)) saturate(150%);
 }
 @supports not ((backdrop-filter: blur(1px)) or (-webkit-backdrop-filter: blur(1px))) {
-  .header-bar,
-  .toolbar {
-    background: var(--glass-strong);
+  .header-bar::before,
+  .toolbar::before {
+    background: var(--glass-panel);
   }
 }
 
@@ -300,6 +314,7 @@ main {
 .label,
 .card-market dt,
 .card-under dt,
+.card-cap,
 .card-details dt,
 .lp-head-label,
 .trend-label,
@@ -326,9 +341,16 @@ main {
   padding: 10px var(--gutter) 0;
   transition: background-color var(--dur) var(--ease);
 }
-/* Scrolled, the whole band is tinted: nothing shows through the air above and below the floating pill. */
-.header.is-scrolled {
-  background: rgba(7, 11, 30, 0.96);
+/* Scrolled, the whole band becomes glass too (its own layer, so the pill keeps its blur): nothing readable shows
+   through the air above and below the floating pill. */
+.header.is-scrolled::before {
+  content: '';
+  position: absolute;
+  inset: 0;
+  z-index: -1;
+  background: rgba(7, 11, 30, 0.74);
+  backdrop-filter: blur(20px) saturate(140%);
+  -webkit-backdrop-filter: blur(20px) saturate(140%);
 }
 .header-bar {
   height: var(--h-bar);
@@ -367,14 +389,6 @@ main {
 .brand-word {
   width: auto;
   height: 15px;
-}
-.tagline {
-  color: var(--muted);
-  font-size: var(--fs-sm);
-  white-space: nowrap;
-  padding-left: var(--sp-5);
-  border-left: 1px solid var(--line-2);
-  line-height: 1;
 }
 /* Centred over the bar (absolute, so it is never a descendant of the blurred bar: on phones it docks as a fixed bottom bar). */
 .nav {
@@ -1570,37 +1584,63 @@ main {
 }
 
 /*
- * Head, two rows beside the LP Score matrix (fixed on the right, spanning both):
- *   1. identity · price · change · token volume | underlying · token/underlying · market
- *   2. details (issuer, type, mint, verified, transfer fee, links) · the compact price trend
- * Every track is a fixed size or a share of the same card width, never sized by a card's own values, so labels and
- * values start at the same x and y on every card. Row 2 is the only flexible row: a taller matrix lets the trend panel
- * grow (up to --card-trend-h) beside the details instead of leaving a blank band between the figures and the details,
- * and a short matrix leaves the head as tall as its own content.
+ * Three sections on one column plan. A (overview): identity · token figures | underlying reference · the LP Score
+ * panel. B (ranges and details): the timeframe highs / lows under the figures they describe, the trend under the
+ * panel, then the details strip. C (pools) follows. Every track is a fixed size or a share of the card width, never
+ * sized by a card's own values, so the same thing sits at the same x on every card.
  */
-.card-head {
+.card {
   --card-lp-w: 344px;
   --card-id-w: 200px;
-  --card-trend-w: clamp(220px, 17vw, 270px);
   --card-trend-h: 76px;
-  display: grid;
-  grid-template-columns: var(--card-id-w) minmax(0, 1fr) var(--card-trend-w) var(--card-lp-w);
-  grid-template-rows: auto minmax(0, 1fr);
-  grid-template-areas:
-    'id figs figs lp'
-    'meta meta spark lp';
-  gap: var(--sp-4) var(--sp-8);
-  align-items: start;
-  padding: 10px var(--sp-6) var(--sp-3);
 }
-/* Market figures and the underlying block side by side when both fit, else stacked: decided by the card width alone. */
+.card-top,
+.card-mid {
+  display: grid;
+  grid-template-columns: var(--card-id-w) minmax(0, 1fr) var(--card-lp-w);
+  gap: var(--sp-3) var(--sp-7);
+  align-items: start;
+}
+.card-top {
+  grid-template-areas: 'id figs lp';
+  padding: var(--sp-5) var(--sp-6) var(--sp-4);
+}
+.card-mid {
+  grid-template-areas:
+    'cap ranges spark'
+    'meta meta spark';
+  padding: var(--sp-3) var(--sp-6) var(--sp-4);
+  border-top: 1px solid var(--line);
+  background: rgba(3, 6, 24, 0.22);
+}
+/* Two groups on the same split in A (token | underlying) and B (on-chain pair | market pair), so each pair sits under
+   the figures it describes; the underlying side carries one hairline through both sections. */
+.card-figs,
+.card-ranges {
+  display: grid;
+  grid-template-columns: minmax(0, 3fr) minmax(0, 4fr);
+  gap: 0 var(--sp-6);
+  min-width: 0;
+  margin: 0;
+}
 .card-figs {
   grid-area: figs;
-  display: flex;
-  flex-wrap: wrap;
-  align-items: flex-start;
-  gap: var(--sp-5) var(--sp-7);
-  min-width: 0;
+}
+.card-ranges {
+  grid-area: ranges;
+  align-items: center;
+}
+.card-under,
+.hl-market {
+  border-left: 1px solid var(--line);
+  padding-left: var(--sp-6);
+}
+.card-cap {
+  grid-area: cap;
+  align-self: center;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
 }
 .card-id {
   grid-area: id;
@@ -1633,21 +1673,15 @@ main {
   margin-top: 1px;
 }
 .card-market {
-  flex: 3 1 300px;
   display: grid;
   /* The third label is the longest ("15M token volume"): its column fits it at 1440 px. */
   grid-template-columns: 1fr 1fr 1.4fr;
-  gap: 0 var(--sp-6);
+  gap: 0 var(--sp-5);
   min-width: 0;
   margin: 0;
 }
-/* The token cells reserve the same line the underlying cells do for the risk badge, so the two high / low lines share
-   one baseline across the row. */
 .card-market > div {
   min-width: 0;
-}
-.card-market > div:not(.hl) {
-  min-height: 59px;
 }
 .card-market dt {
   white-space: nowrap;
@@ -1685,17 +1719,13 @@ main {
   font-size: var(--fs-xs);
   color: var(--faint);
 }
-/*
- * A compact panel (about 220–270 × 58–76 px), never stretched across the card: no taller than the details beside it,
- * so the trend does not set the head's height.
- */
+/* The trend: a compact panel under the LP Score panel, as tall as the ranges and details beside it (60–76 px). */
 .card-spark {
   grid-area: spark;
   align-self: stretch;
-  justify-self: start;
   display: flex;
-  width: var(--card-trend-w);
-  min-height: 58px;
+  min-width: 0;
+  min-height: 60px;
   max-height: var(--card-trend-h);
 }
 .card-lp {
@@ -1831,32 +1861,33 @@ main {
   font-family: var(--mono);
 }
 
-/* Details: one wrapping line of LABEL value pairs under the identity, plus the evidence disclosure. */
-/* Details: three fixed-share columns of two (issuer · type | mint · verified | transfer fee · links), the same on every card. */
+/* Details: one wrapping strip of LABEL value pairs (issuer · type · mint · verified · transfer fee · links) with the
+   evidence disclosure at its end, under the ranges. */
 .card-meta {
   grid-area: meta;
-  display: grid;
-  grid-template-columns: minmax(0, 1fr) auto;
-  align-items: start;
-  align-self: start;
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
   gap: var(--sp-2) var(--sp-6);
-  padding-top: var(--sp-2);
+  min-width: 0;
+  padding-top: var(--sp-3);
   border-top: 1px solid var(--line);
 }
 .card-details {
-  display: grid;
-  grid-template-columns: 1.3fr 1fr 1.2fr;
-  grid-template-rows: auto auto;
-  grid-auto-flow: column;
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
   gap: var(--sp-2) var(--sp-6);
   margin: 0;
+  min-width: 0;
   font-size: var(--fs-sm);
 }
 .card-details > div {
-  display: flex;
+  display: inline-flex;
   align-items: center;
   gap: 6px;
   min-width: 0;
+  max-width: 100%;
   min-height: 20px;
 }
 .card-details dt {
@@ -1866,6 +1897,7 @@ main {
   min-width: 0;
   overflow: hidden;
   white-space: nowrap;
+  text-overflow: ellipsis;
 }
 .card-details dd {
   display: inline-flex;
@@ -1888,7 +1920,7 @@ main {
   color: var(--blue-text);
 }
 .ver-toggle {
-  margin-left: 0;
+  margin-left: auto;
   white-space: nowrap;
 }
 .row-toggle {
@@ -1966,8 +1998,9 @@ main {
   text-align: right;
 }
 .pool-head {
-  min-height: 24px;
+  min-height: 26px;
   border-bottom-color: var(--line-2);
+  background: rgba(255, 255, 255, 0.025);
 }
 .pool-head [title] {
   cursor: help;
@@ -2509,9 +2542,8 @@ main {
 /* ---------- Motion preferences ---------- */
 /* Underlying market intelligence: reference price, token / underlying divergence, session, source. */
 .card-under {
-  flex: 4 1 410px;
   display: grid;
-  grid-template-columns: 0.85fr 1.15fr 1.1fr;
+  grid-template-columns: 0.8fr 1.3fr 1fr;
   gap: 0 var(--sp-6);
   margin: 0;
   min-width: 0;
@@ -2537,6 +2569,7 @@ main {
   display: flex;
   align-items: center;
   gap: 4px;
+  white-space: nowrap;
 }
 /* The risk badge's line is reserved on every card, so the head's first row (and the details row under it) has one height. */
 .card-under .under-div {
@@ -2658,9 +2691,9 @@ main {
   color: var(--text-2);
   line-height: 20px;
 }
+/* The source and age sit under the reference price, inside the badge line the row reserves anyway. */
 .card-under .under-src {
-  grid-column: 1 / -1;
-  margin-top: 1px;
+  margin-top: 3px;
   font-size: var(--fs-xs);
   color: var(--muted);
   white-space: nowrap;
@@ -2669,21 +2702,19 @@ main {
 }
 .card-under.is-empty .under-src {
   color: var(--faint);
+  white-space: normal;
+  line-height: 1.3;
 }
 
-/* Timeframe highs / lows: on-chain (sampled token price) and the underlying market (1-minute bars over its sessions). */
-/* Timeframe high / low: one compact line under each figure group — the sampled on-chain pair under the token figures,
-   the market's 1-minute-bar pair under the underlying reference — label and pair on one line, spanning the group. */
+/* Timeframe highs / lows (section B): the sampled on-chain pair under the token figures, the market's 1-minute-bar
+   pair under the underlying reference; label and pair on one line. */
 .hl {
-  grid-column: 1 / -1;
   display: flex;
   align-items: center;
   flex-wrap: wrap;
   gap: 2px var(--sp-4);
   min-width: 0;
-  margin-top: 3px;
-  padding-top: 4px;
-  border-top: 1px solid var(--line);
+  min-height: 20px;
   cursor: help;
 }
 .hl dt {
@@ -2694,8 +2725,7 @@ main {
   white-space: nowrap;
   overflow: visible;
 }
-.card-market .hl dd,
-.card-under .hl dd {
+.hl dd {
   display: inline-flex;
   align-items: baseline;
   gap: 0 5px;
@@ -2708,8 +2738,7 @@ main {
   overflow: hidden;
   text-overflow: ellipsis;
 }
-.card-market .hl dd.na,
-.card-under .hl dd.na {
+.hl dd.na {
   color: var(--faint);
 }
 .hl .hl-k {
@@ -3456,9 +3485,6 @@ main {
 
 /* ---------- Responsive ---------- */
 @media (max-width: 1280px) {
-  .tagline {
-    display: none;
-  }
   .pool-row {
     grid-template-columns: minmax(200px, 1.6fr) 76px 64px 76px 100px 60px 60px 112px;
   }
@@ -3480,40 +3506,48 @@ main {
 /* Narrow desktops: identity, figures and details on the left; the matrix with the trend panel under it on the right.
    Only the third row is flexible, so a taller matrix never opens a gap between the figures and the details. */
 @media (max-width: 1240px) {
-  .card-head {
+  .card-top {
     grid-template-columns: minmax(0, 1fr) var(--card-lp-w);
-    grid-template-rows: auto auto minmax(0, 1fr) auto;
     grid-template-areas:
       'id lp'
-      'figs lp'
-      'meta lp'
+      'figs lp';
+    gap: var(--sp-4) var(--sp-7);
+  }
+  .card-mid {
+    grid-template-columns: minmax(0, 1fr) var(--card-lp-w);
+    grid-template-areas:
+      'ranges spark'
       'meta spark';
   }
-  .card-spark {
-    width: auto;
-    justify-self: stretch;
+  .card-cap {
+    display: none;
+  }
+  /* The two groups stack, each on the full width; the pairs under them stack the same way. */
+  .card-figs,
+  .card-ranges {
+    grid-template-columns: minmax(0, 1fr);
+    gap: var(--sp-3) 0;
+  }
+  .card-under,
+  .hl-market {
+    border-left: 0;
+    padding-left: 0;
   }
 }
 /* Small tablets: the figures across the card, then the trend and the details (wrapping) beside the matrix. */
 @media (max-width: 960px) {
-  .card-head {
-    grid-template-rows: auto auto auto minmax(0, 1fr);
+  .card-top {
     grid-template-areas:
-      'id id'
-      'figs figs'
-      'spark lp'
-      'meta lp';
+      'id lp'
+      'figs figs';
+  }
+  .card-mid {
+    grid-template-areas:
+      'ranges ranges'
+      'meta spark';
   }
   .card-spark {
-    align-self: start;
-    height: 88px;
-  }
-  .card-meta {
-    grid-template-columns: minmax(0, 1fr);
-  }
-  .card-details {
-    display: flex;
-    flex-wrap: wrap;
+    min-height: 56px;
   }
 }
 /* Tablet and below: each pool becomes a compact labelled block (no squeezed table, no horizontal scroll). */
@@ -3664,8 +3698,8 @@ main {
     padding-top: calc(8px + env(safe-area-inset-top));
     height: calc(var(--h-header) + env(safe-area-inset-top));
   }
-  .header.is-scrolled {
-    background: none;
+  .header.is-scrolled::before {
+    display: none;
   }
   .hero {
     padding: var(--sp-5) 0 var(--sp-5);
@@ -3735,13 +3769,10 @@ main {
   main {
     padding-bottom: calc(76px + env(safe-area-inset-bottom));
   }
-  /* The toolbar is not sticky on phones and must not blur: a backdrop-filter would make it the containing block of the
-     fixed bottom sheets and their scrim. */
+  /* The toolbar is not sticky on phones (the scanner bar is); its glass layer is a pseudo-element, so the fixed bottom
+     sheets and their scrim are never contained by a filter. */
   .toolbar {
     position: static;
-    backdrop-filter: none;
-    -webkit-backdrop-filter: none;
-    background: var(--glass-bar);
   }
   .toolbar-primary {
     gap: var(--sp-3);
@@ -4006,17 +4037,36 @@ main {
   .card {
     contain-intrinsic-size: auto 520px;
   }
-  .card-head {
+  .card-top {
     grid-template-columns: minmax(0, 1fr);
-    grid-template-rows: none;
     grid-template-areas:
       'id'
       'lp'
-      'figs'
+      'figs';
+    gap: var(--sp-4);
+    padding: var(--sp-5) var(--sp-5) var(--sp-4);
+  }
+  .card-mid {
+    grid-template-columns: minmax(0, 1fr);
+    grid-template-areas:
+      'ranges'
       'spark'
       'meta';
     gap: var(--sp-4);
-    padding: var(--sp-5) var(--sp-5) var(--sp-4);
+    padding: var(--sp-4) var(--sp-5);
+  }
+  .card-figs,
+  .card-ranges {
+    grid-template-columns: minmax(0, 1fr);
+    gap: var(--sp-3) 0;
+  }
+  .card-under,
+  .hl-market {
+    border-left: 0;
+    padding-left: 0;
+  }
+  .hl {
+    gap: 2px 10px;
   }
   .card-lp {
     flex-wrap: wrap;
@@ -4036,9 +4086,6 @@ main {
     grid-template-columns: repeat(2, minmax(0, 1fr));
     column-gap: var(--sp-5);
     padding-top: 0;
-  }
-  .card-under .under-src {
-    grid-column: 1 / -1;
   }
   .card-market {
     grid-auto-flow: row;
@@ -4104,9 +4151,12 @@ main {
  * tap. Tap targets stay ≥ 28 px; text sizes are unchanged.
  */
 @media (max-width: 760px) {
-  .card-head {
-    gap: var(--sp-4);
+  .card-top {
     padding: 10px var(--sp-5) var(--sp-3);
+  }
+  .card-mid {
+    gap: var(--sp-3);
+    padding: var(--sp-3) var(--sp-5);
   }
   .lp-matrix {
     padding: 5px 10px 6px;
@@ -4146,15 +4196,8 @@ main {
   .card-under {
     row-gap: var(--sp-2);
   }
-  .hl {
-    margin-top: 2px;
-    padding-top: 3px;
-  }
   /* The risk badge's line is reserved only where cards sit side by side (desktop alignment). */
   .card-under .under-div {
-    min-height: 0;
-  }
-  .card-market > div:not(.hl) {
     min-height: 0;
   }
   /* Market on one line ("US  CLOSED"), its source under it. */

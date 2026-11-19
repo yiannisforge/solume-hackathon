@@ -20,7 +20,7 @@ const rule = (selector: string) => {
 };
 
 describe('header: floating glass bar, supplied brand assets, pill navigation', () => {
-  const html = renderToStaticMarkup(createElement(SiteHeader, { path: '/', tagline: 'Tokenised markets on Meteora', status: null }));
+  const html = renderToStaticMarkup(createElement(SiteHeader, { path: '/', status: null }));
 
   it('shows the supplied symbol and the white wordmark as images (never a redrawn mark), inside the glass bar', () => {
     expect(html).toContain('<header class="header"><div class="header-bar">');
@@ -28,6 +28,9 @@ describe('header: floating glass bar, supplied brand assets, pill navigation', (
     expect(html).toMatch(/<img class="brand-word" src="\/brand\/solume-wordmark-white-80\.png" alt="Solume"/);
     expect(html).not.toContain('solume-mark.png');
     expect(html).not.toContain('solume-wordmark.svg');
+    // No tagline beside the logo.
+    expect(html).not.toContain('tagline');
+    expect(html).toMatch(/<\/a><\/div>/);
   });
 
   it('navigates with icon pills: Markets, About, Support — the nav sits beside the bar, not inside the blurred one', () => {
@@ -88,13 +91,17 @@ describe('summary tiles: four glass cards from the list response and the market 
 describe('stylesheet: the glass foundation', () => {
   it('declares the midnight-navy canvas, the glass tokens and Inter as the interface face', () => {
     const root = rule(':root');
-    for (const token of ['--bg: #070b1e', '--glass:', '--glass-strong:', '--glass-line:', '--glass-edge:', '--blur: 20px', '--r-lg: 20px', '--r-full: 999px', "--sans: 'Inter'"]) expect(root).toContain(token);
+    for (const token of ['--bg: #070b1e', '--glass:', '--glass-strong:', '--glass-line:', '--glass-edge:', '--blur: 24px', '--r-lg: 20px', '--r-full: 999px', "--sans: 'Inter'"]) expect(root).toContain(token);
   });
 
-  it('blurs only the floating sheets, with an opaque fallback where backdrop-filter is unsupported; cards never blur', () => {
-    const blurred = styles.slice(styles.indexOf('.header-bar,\n.toolbar {'), styles.indexOf('@supports not'));
-    expect(blurred).toContain('backdrop-filter: blur(var(--blur)) saturate(160%)');
-    expect(styles).toMatch(/@supports not \(\(backdrop-filter: blur\(1px\)\) or \(-webkit-backdrop-filter: blur\(1px\)\)\) \{[^}]*background: var\(--glass-strong\)/);
+  it('blurs only the floating sheets — on a layer behind them — with an opaque fallback where backdrop-filter is unsupported; cards never blur', () => {
+    const layer = rule('.header-bar::before,\n.toolbar::before');
+    for (const d of ['position: absolute', 'inset: 0', 'z-index: -1', 'border-radius: inherit', 'var(--glass-bar)', 'backdrop-filter: blur(var(--blur)) saturate(150%)']) expect(layer).toContain(d);
+    // The bars themselves never filter: a filtered bar would contain the phone's fixed sheets.
+    const bars = rule('.header-bar,\n.toolbar');
+    expect(bars).toContain('background: transparent');
+    expect(bars).not.toContain('backdrop-filter');
+    expect(styles).toMatch(/@supports not \(\(backdrop-filter: blur\(1px\)\) or \(-webkit-backdrop-filter: blur\(1px\)\)\) \{[^}]*background: var\(--glass-panel\)/);
     expect(rule('.card')).not.toContain('backdrop-filter');
     expect(rule('.popover')).not.toContain('backdrop-filter');
     expect(rule('.popover')).toContain('background: var(--glass-panel)');
@@ -119,7 +126,7 @@ describe('stylesheet: the glass foundation', () => {
     expect(phone).toMatch(/\n {2}\.summary \{\n {4}grid-template-columns: repeat\(2, minmax\(0, 1fr\)\);/);
     // The sheets are fixed to the viewport: the phone toolbar must not blur (a backdrop-filter ancestor would contain them),
     // the header scrolls away, and the sticky scanner bar (the sheets' stacking context) sits above the bottom bar.
-    expect(phone).toMatch(/\n {2}\.toolbar \{\n {4}position: static;\n {4}backdrop-filter: none;/);
+    expect(phone).toMatch(/\n {2}\.toolbar \{\n {4}position: static;\n {2}\}/);
     expect(phone).toMatch(/\n {2}\.sort-menu \.popover,\n {2}\.filters-menu \.popover,\n {2}\.selection-menu \.popover \{\n {4}left: 0;\n {4}right: 0;/);
     expect(phone).toMatch(/\n {2}\.header \{\n {4}position: static;/);
     expect(phone).toMatch(/\n {2}\.scanner-bar \{\n {4}position: sticky;\n {4}top: 0;\n {4}z-index: calc\(var\(--z-nav\) \+ 1\);/);
@@ -131,14 +138,15 @@ describe('stylesheet: the glass foundation', () => {
 });
 
 describe('refinements: opaque sticky bars, the refresh pill, high / low lines, the logo ring, no toolbar statistics', () => {
-  it('the two sticky bars carry the near-opaque navy tint (still blurred) on every width; the phone bar and nav too', () => {
-    expect(rule(':root')).toContain('--glass-bar: rgba(9, 13, 36, 0.97)');
-    expect(styles).toMatch(/\n\.header-bar,\n\.toolbar \{\n {2}background:\n {4}linear-gradient\(180deg, rgba\(255, 255, 255, 0\.05\)[^\n]*\n {4}var\(--glass-bar\);/);
+  it('the two sticky bars are layered glass (dark tint, strong blur, highlight) on every width; the scrolled header band and the phone nav too', () => {
+    expect(rule(':root')).toContain('--glass-bar: rgba(9, 13, 36, 0.86)');
+    expect(rule('.header-bar::before,\n.toolbar::before')).toMatch(/background:\n {4}linear-gradient\(180deg, rgba\(255, 255, 255, 0\.075\)[^\n]*\n {4}var\(--glass-bar\);/);
+    // Scrolled, the sticky header band gets a glass layer of its own (so the pill keeps its blur); not on phones, where it scrolls away.
+    const band = rule('.header.is-scrolled::before');
+    for (const d of ['position: absolute', 'z-index: -1', 'background: rgba(7, 11, 30, 0.74)', 'backdrop-filter: blur(20px)']) expect(band).toContain(d);
     const phone = styles.slice(styles.indexOf('Phones: two-row header'));
-    // Scrolled, the sticky header band is tinted too (nothing shows through the air around the pill); not on phones, where it scrolls away.
-    expect(rule('.header.is-scrolled')).toContain('background: rgba(7, 11, 30, 0.96)');
-    expect(phone).toMatch(/\n {2}\.header\.is-scrolled \{\n {4}background: none;/);
-    expect(phone).toMatch(/\n {2}\.toolbar \{\n {4}position: static;\n {4}backdrop-filter: none;\n {4}-webkit-backdrop-filter: none;\n {4}background: var\(--glass-bar\);/);
+    expect(phone).toMatch(/\n {2}\.header\.is-scrolled::before \{\n {4}display: none;/);
+    expect(phone).toMatch(/\n {2}\.toolbar \{\n {4}position: static;\n {2}\}/);
     expect(phone).toMatch(/\n {2}\.nav \{\n(?:.*\n)*? {4}background: var\(--glass-strong\);/);
   });
 
@@ -159,16 +167,14 @@ describe('refinements: opaque sticky bars, the refresh pill, high / low lines, t
     expect(styles).toMatch(/prefers-reduced-motion: reduce\) \{[^]*?\.status-pill\.is-busy \.pill-refresh \{\n {4}animation: none;/);
   });
 
-  it('high / low: one line per figure group spanning its columns, H cyan and L violet; the old block is gone', () => {
+  it('high / low: two compact lines on the ranges row of section B, H cyan and L violet; the old block is gone', () => {
     const hl = rule('.hl');
-    for (const d of ['grid-column: 1 / -1', 'display: flex', 'border-top: 1px solid var(--line)']) expect(hl).toContain(d);
+    for (const d of ['display: flex', 'min-width: 0', 'cursor: help']) expect(hl).toContain(d);
+    expect(hl).not.toContain('grid-column');
     expect(rule('.hl .hl-high')).toContain('color: var(--cyan)');
     expect(rule('.hl .hl-low')).toContain('color: var(--violet)');
-    // Both lines share one baseline: the token cells reserve the badge line the underlying cells do (desktop only).
-    expect(rule('.card-market > div:not(.hl)')).toContain('min-height: 59px');
-    const dense = styles.slice(styles.indexOf('Phones: denser cards'));
-    expect(dense).toMatch(/\n {2}\.card-market > div:not\(\.hl\) \{\n {4}min-height: 0;/);
-    expect(styles).not.toContain('.card-range');
+    expect(rule('.card-figs,\n.card-ranges')).toContain('grid-template-columns: minmax(0, 3fr) minmax(0, 4fr)');
+    expect(styles).not.toContain('.card-range ');
     expect(styles).not.toContain('.market-stats');
   });
 

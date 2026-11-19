@@ -357,8 +357,16 @@ describe('Markets UI (cards)', () => {
     expect(card('1h', live(5, 'premium'))).toMatch(/class="lp-score lp-t1 ">97</);
   });
 
-  it('token details and a collapsed verification toggle', () => {
+  it('token details and a collapsed verification toggle; the card is three sections (overview, ranges + details, pools)', () => {
     const html = card('1h', asset());
+    // (React hoists image preloads ahead of the article.)
+    expect(html).toMatch(/<article class="card" aria-label="[^"]*"><div class="card-top"><div class="card-id">/);
+    expect(html).toMatch(/<div class="card-figs"><dl class="card-market">[^]*<\/dl><dl class="card-under[^]*<\/dl><\/div><div class="card-lp">/);
+    expect(html).toContain('</div><div class="card-mid"><span class="card-cap" aria-hidden="true">1H high / low</span><dl class="card-ranges" aria-label="1H highs and lows"><div class="hl hl-onchain">');
+    expect(html).toMatch(/<div class="hl hl-market">[^]*<\/dl><div class="card-spark">/);
+    expect(html).toMatch(/<div class="card-meta"><dl class="card-details"><div><dt>Issuer<\/dt>/);
+    expect(html).toMatch(/<\/dl><button type="button" class="row-toggle ver-toggle"/);
+    expect(html.match(/class="hl /g)).toHaveLength(2);
     for (const k of ['Issuer', 'Type', 'Mint', 'Verified', 'Transfer fee', 'Links']) expect(html).toContain(`<dt>${k}</dt>`);
     expect(html).toContain('Backpack Securities');
     expect(html).toMatch(/aria-expanded="false"[^>]*>Verification details/);

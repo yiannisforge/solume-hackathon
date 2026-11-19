@@ -22,7 +22,7 @@ const VOLUME_ISSUE_TEXT: Record<NonNullable<AssetListItem['volumeIssue']>, (tf: 
   source_stale: (tf) => `${tf} token volume withheld: Jupiter last updated this token longer ago than ${tf}, so its ${tf} figure no longer describes the last ${tf}.`,
 };
 import { UnderlyingBlock } from './Underlying';
-import { OnchainRangeLine } from './PriceRange';
+import { MarketRangeLine, OnchainRangeLine } from './PriceRange';
 
 const STRENGTH_LABEL: Record<string, string> = {
   first_party: 'Issuer source',
@@ -185,8 +185,11 @@ interface CardProps {
 }
 
 /**
- * One token: identity and market figures, the venue × quote LP Score matrix (every score ranked within its own DEX,
- * with the pool's fees and TVL under it), the token's details, then its top pools on the selected DEXes and quotes.
+ * One token in three sections. A — overview: identity, token figures (price, change, token volume), the underlying
+ * reference (price, token / underlying, session, source) and the venue × quote LP Score matrix (every score ranked
+ * within its own DEX, with the pool's fees and TVL under it). B — ranges and details: the timeframe highs / lows
+ * under the figures they describe (sampled on-chain | the market's bars), the price trend under the matrix, then the
+ * token's details on one wrapping strip. C — its top pools on the selected DEXes and quotes, and the rest on demand.
  * A venue whose pools have nothing to show for the timeframe gets one state line, never a grid of dashes.
  * Memoised: re-renders only when its data changes or one of its values reaches the 60 s live limit.
  */
@@ -243,7 +246,8 @@ export const AssetCard = memo(function AssetCard({ a, timeframe, lpReady, others
 
   return (
     <article className="card" aria-label={`${a.symbol} — ${a.underlyingName ?? a.name}`}>
-      <div className="card-head">
+      {/* Section A — overview. */}
+      <div className="card-top">
         <div className="card-id">
           <TokenIcon url={a.logoUrl} symbol={a.symbol} size="lg" />
           <div className="card-id-text">
@@ -267,50 +271,59 @@ export const AssetCard = memo(function AssetCard({ a, timeframe, lpReady, others
             </div>
           </div>
         </div>
-        {/* Fixed column tracks (identical on every card): price, change, token volume, then the underlying reference. */}
+        {/* Two groups on fixed shares of the same width: the token's figures, then the underlying reference. */}
         <div className="card-figs">
-        <dl className="card-market">
-          <div>
-            <dt title={`Token price (${tm.label})`}>Price</dt>
-            <dd className={`num${staleCls}`} title={staleText ?? undefined}>
-              {live ? formatPrice(a.priceUsd) : '—'}
-            </dd>
-          </div>
-          <div>
-            <dt title={unavailable ?? `Price change over ${windowText}`}>{tf} change</dt>
-            {unavailable ? (
-              <dd className="num na" title={unavailable}>
-                —
+          <dl className="card-market">
+            <div>
+              <dt title={`Token price (${tm.label})`}>Price</dt>
+              <dd className={`num${staleCls}`} title={staleText ?? undefined}>
+                {live ? formatPrice(a.priceUsd) : '—'}
               </dd>
-            ) : (
-              <dd className={`num ${change}${staleCls}`} title={staleText ?? undefined}>
-                {live ? formatPct(a.priceChange) : '—'}
-              </dd>
-            )}
-          </div>
-          <div>
-            <dt title={unavailable ?? `${tf} token volume${a.headlineWindow ? ` over ${windowText}` : ''}: ${tokenVolumeText(families, tm.label)}`}>
-              {tf} token volume
-            </dt>
-            {unavailable ? (
-              <dd className="num strong na" title={unavailable}>
-                —
-              </dd>
-            ) : (
-              <dd className={`num strong${staleCls}`} title={live && a.volumeIssue ? VOLUME_ISSUE_TEXT[a.volumeIssue](tf) : (staleText ?? undefined)}>
-                {live ? formatUsdCompact(a.volume) : '—'}
-              </dd>
-            )}
-          </div>
-          <OnchainRangeLine range={a.ranges?.onchain} timeframe={timeframe} providerLabel={tm.label} now={now} />
-        </dl>
-        <UnderlyingBlock u={a.underlying} tokenLive={live} range={a.ranges?.underlying} timeframe={timeframe} />
-        </div>
-        <div className="card-spark">
-          <TrendBox points={a.sparkline} timeframeLabel={tf} {...(live && tokenWindow ? { trend: change } : {})} />
+            </div>
+            <div>
+              <dt title={unavailable ?? `Price change over ${windowText}`}>{tf} change</dt>
+              {unavailable ? (
+                <dd className="num na" title={unavailable}>
+                  —
+                </dd>
+              ) : (
+                <dd className={`num ${change}${staleCls}`} title={staleText ?? undefined}>
+                  {live ? formatPct(a.priceChange) : '—'}
+                </dd>
+              )}
+            </div>
+            <div>
+              <dt title={unavailable ?? `${tf} token volume${a.headlineWindow ? ` over ${windowText}` : ''}: ${tokenVolumeText(families, tm.label)}`}>
+                {tf} token volume
+              </dt>
+              {unavailable ? (
+                <dd className="num strong na" title={unavailable}>
+                  —
+                </dd>
+              ) : (
+                <dd className={`num strong${staleCls}`} title={live && a.volumeIssue ? VOLUME_ISSUE_TEXT[a.volumeIssue](tf) : (staleText ?? undefined)}>
+                  {live ? formatUsdCompact(a.volume) : '—'}
+                </dd>
+              )}
+            </div>
+          </dl>
+          <UnderlyingBlock u={a.underlying} tokenLive={live} />
         </div>
         <div className="card-lp">
           <LpMatrix venues={scores} best={best} quotes={quotes} timeframe={timeframe} transferFee={a.transferFee} states={states} now={now} minFees={minFees} />
+        </div>
+      </div>
+      {/* Section B — the timeframe highs / lows under the figures they describe, the trend under the matrix, the details. */}
+      <div className="card-mid">
+        <span className="card-cap" aria-hidden="true">
+          {tf} high / low
+        </span>
+        <dl className="card-ranges" aria-label={`${tf} highs and lows`}>
+          <OnchainRangeLine range={a.ranges?.onchain} timeframe={timeframe} providerLabel={tm.label} now={now} />
+          <MarketRangeLine range={a.ranges?.underlying} timeframe={timeframe} underlying={a.underlying} now={now} />
+        </dl>
+        <div className="card-spark">
+          <TrendBox points={a.sparkline} timeframeLabel={tf} {...(live && tokenWindow ? { trend: change } : {})} />
         </div>
         <div className="card-meta">
           <dl className="card-details">
