@@ -351,7 +351,12 @@ describe('card layout contract: three sections on one column plan (measured in a
     for (const v of ['--card-lp-w: 344px', '--card-id-w: 200px', '--card-trend-h: 76px']) expect(card).toContain(v);
     const shared = rules(css, '.card-top,\n.card-mid');
     expect(shared).toContain('grid-template-columns: var(--card-id-w) minmax(0, 1fr) var(--card-lp-w)');
-    expect(rules(css, '.card-top')).toContain("grid-template-areas: 'id figs lp'");
+    const top = rules(css, '.card-top');
+    expect(top).toContain("grid-template-areas: 'id figs lp'");
+    // The identity and both figure groups sit centred against the LP Score panel (the values stay left-aligned).
+    expect(top).toContain('align-items: center');
+    expect(rules(css, '.card-figs')).toContain('align-items: center');
+    expect(rules(css, '.card-mid')).not.toContain('align-items: center');
     const mid = rules(css, '.card-mid');
     expect(mid).toContain("'cap ranges spark'\n    'meta meta spark'");
     expect(mid).toContain('border-top: 1px solid var(--line)');

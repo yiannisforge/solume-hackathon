@@ -1,4 +1,4 @@
-import { useEffect, useState, type MouseEvent, type ReactNode } from 'react';
+import type { MouseEvent, ReactNode } from 'react';
 import { Icon, type IconName } from './components/Icon';
 import { navigate, usePathname } from './hooks/useRouter';
 import { useNow } from './hooks/useNow';
@@ -60,23 +60,10 @@ export function StatusPill() {
   );
 }
 
-/** Whether the page is scrolled past the top (the sticky header band then carries a tint, so nothing shows through the air around the pill). */
-function useScrolled(): boolean {
-  const [scrolled, setScrolled] = useState(false);
-  useEffect(() => {
-    const onScroll = () => setScrolled(window.scrollY > 4);
-    onScroll();
-    window.addEventListener('scroll', onScroll, { passive: true });
-    return () => window.removeEventListener('scroll', onScroll);
-  }, []);
-  return scrolled;
-}
-
 /** The floating glass bar: the supplied brand lockup, the pill navigation (docked at the bottom on phones) and the live pill. */
 export function SiteHeader({ path, status }: { path: string; status: ReactNode }) {
-  const scrolled = useScrolled();
   return (
-  <header className={scrolled ? 'header is-scrolled' : 'header'}>
+  <header className="header">
       <div className="header-bar">
         <div className="brand">
           <a

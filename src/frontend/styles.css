@@ -33,7 +33,7 @@
   /* Panels that open over busy content (popovers, tooltips): near-opaque, so text beneath never shows through */
   --glass-panel: rgba(12, 17, 48, 0.985);
   /* The two sticky bars: dark enough that nothing scrolling beneath stays legible, light enough to keep the glass. */
-  --glass-bar: rgba(9, 13, 36, 0.86);
+  --glass-bar: rgba(9, 13, 36, 0.82);
   --ring-gap: #0e1437;
   --glass-line: rgba(255, 255, 255, 0.13);
   --glass-edge: inset 0 1px 0 rgba(255, 255, 255, 0.14), inset 0 -1px 0 rgba(255, 255, 255, 0.03);
@@ -333,24 +333,13 @@ main {
 }
 
 /* ---------- Header: a floating glass bar ---------- */
+/* The band is transparent: the glass is the rounded pill alone, scrolled or not. */
 .header {
   position: sticky;
   top: 0;
   z-index: var(--z-header);
   height: var(--h-header);
   padding: 10px var(--gutter) 0;
-  transition: background-color var(--dur) var(--ease);
-}
-/* Scrolled, the whole band becomes glass too (its own layer, so the pill keeps its blur): nothing readable shows
-   through the air above and below the floating pill. */
-.header.is-scrolled::before {
-  content: '';
-  position: absolute;
-  inset: 0;
-  z-index: -1;
-  background: rgba(7, 11, 30, 0.74);
-  backdrop-filter: blur(20px) saturate(140%);
-  -webkit-backdrop-filter: blur(20px) saturate(140%);
 }
 .header-bar {
   height: var(--h-bar);
@@ -677,9 +666,10 @@ main {
 }
 
 /* ---------- Toolbar & controls: a floating glass sheet under the header ---------- */
+/* Sticks 2 px under the floating pill (the band above it is transparent), so no card slivers show between the bars. */
 .toolbar {
   position: sticky;
-  top: calc(var(--h-header) - 2px);
+  top: calc(var(--h-header) - 8px);
   z-index: var(--z-toolbar);
   margin: 0;
   padding: 0 var(--sp-5);
@@ -1603,6 +1593,7 @@ main {
 }
 .card-top {
   grid-template-areas: 'id figs lp';
+  align-items: center;
   padding: var(--sp-5) var(--sp-6) var(--sp-4);
 }
 .card-mid {
@@ -1625,6 +1616,7 @@ main {
 }
 .card-figs {
   grid-area: figs;
+  align-items: center;
 }
 .card-ranges {
   grid-area: ranges;
@@ -3697,9 +3689,6 @@ main {
     position: static;
     padding-top: calc(8px + env(safe-area-inset-top));
     height: calc(var(--h-header) + env(safe-area-inset-top));
-  }
-  .header.is-scrolled::before {
-    display: none;
   }
   .hero {
     padding: var(--sp-5) 0 var(--sp-5);

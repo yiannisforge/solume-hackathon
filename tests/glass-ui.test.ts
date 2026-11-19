@@ -138,14 +138,13 @@ describe('stylesheet: the glass foundation', () => {
 });
 
 describe('refinements: opaque sticky bars, the refresh pill, high / low lines, the logo ring, no toolbar statistics', () => {
-  it('the two sticky bars are layered glass (dark tint, strong blur, highlight) on every width; the scrolled header band and the phone nav too', () => {
-    expect(rule(':root')).toContain('--glass-bar: rgba(9, 13, 36, 0.86)');
+  it('the two sticky bars are one layered glass (the same tint, blur and highlight) on every width; the header band itself stays transparent', () => {
+    expect(rule(':root')).toContain('--glass-bar: rgba(9, 13, 36, 0.82)');
     expect(rule('.header-bar::before,\n.toolbar::before')).toMatch(/background:\n {4}linear-gradient\(180deg, rgba\(255, 255, 255, 0\.075\)[^\n]*\n {4}var\(--glass-bar\);/);
-    // Scrolled, the sticky header band gets a glass layer of its own (so the pill keeps its blur); not on phones, where it scrolls away.
-    const band = rule('.header.is-scrolled::before');
-    for (const d of ['position: absolute', 'z-index: -1', 'background: rgba(7, 11, 30, 0.74)', 'backdrop-filter: blur(20px)']) expect(band).toContain(d);
+    // No full-width band behind the pill, scrolled or not: the glass is the rounded pill alone.
+    expect(styles).not.toContain('is-scrolled');
+    expect(rule('.header')).not.toMatch(/background|backdrop-filter/);
     const phone = styles.slice(styles.indexOf('Phones: two-row header'));
-    expect(phone).toMatch(/\n {2}\.header\.is-scrolled::before \{\n {4}display: none;/);
     expect(phone).toMatch(/\n {2}\.toolbar \{\n {4}position: static;\n {2}\}/);
     expect(phone).toMatch(/\n {2}\.nav \{\n(?:.*\n)*? {4}background: var\(--glass-strong\);/);
   });
