@@ -1,6 +1,6 @@
 import type { MouseEvent, ReactNode } from 'react';
 import { familiesText } from '../shared/venues';
-import { Icon } from './components/Icon';
+import { Icon, type IconName } from './components/Icon';
 import { navigate, usePathname } from './hooks/useRouter';
 import { useNow } from './hooks/useNow';
 import { DexesProvider, TokenMarketProvider, useAppConfig } from './lib/dexes';
@@ -10,9 +10,9 @@ import { MarketsPage } from './pages/MarketsPage';
 import { NotFoundPage } from './pages/NotFoundPage';
 import { SupportPage } from './pages/SupportPage';
 
-const NAV = [
-  { path: '/', label: 'Markets' },
-  { path: '/about', label: 'About' },
+const NAV: { path: string; label: string; icon: IconName }[] = [
+  { path: '/', label: 'Markets', icon: 'chart' },
+  { path: '/about', label: 'About', icon: 'info' },
 ];
 
 function NavLink({ to, children, active, className, title }: { to: string; children: ReactNode; active: boolean; className?: string; title?: string }) {
@@ -51,6 +51,47 @@ function StatusPill() {
   );
 }
 
+/** The floating glass bar: the supplied brand lockup, the pill navigation (docked at the bottom on phones) and the live pill. */
+export function SiteHeader({ path, tagline, status }: { path: string; tagline: ReactNode; status: ReactNode }) {
+  return (
+  <header className="header">
+      <div className="header-bar">
+        <div className="brand">
+          <a
+            href="/"
+            className="wordmark"
+            aria-label="Solume — Markets"
+            onClick={(e) => {
+              e.preventDefault();
+              navigate('/');
+            }}
+          >
+            {/* The supplied brand assets, never redrawn: the symbol (transparent PNG, 128 px for high-density screens) and the
+                wordmark's own glyphs in white for the dark interface (the symbol is the favicon and app icon too). */}
+            <img className="brand-mark" src="/brand/solume-symbol-128.png" alt="" width={28} height={28} decoding="async" />
+            <img className="brand-word" src="/brand/solume-wordmark-white-80.png" alt="Solume" width={64} height={15} decoding="async" />
+          </a>
+          <span className="tagline">{tagline}</span>
+        </div>
+        {status}
+      </div>
+      {/* The pill navigation floats in the bar on wide screens and docks as a bottom bar on phones (CSS only). */}
+      <nav className="nav" aria-label="Main">
+        {NAV.map((n) => (
+          <NavLink key={n.path} to={n.path} active={n.path === path}>
+            <Icon name={n.icon} size={15} />
+            <span className="nav-label">{n.label}</span>
+          </NavLink>
+        ))}
+        <NavLink to="/support" active={path === '/support'} className="nav-support" title="Like Solume? Buy me a coffee">
+          <Icon name="heart" size={15} className="heart" />
+          <span className="nav-label">Support</span>
+        </NavLink>
+      </nav>
+    </header>
+  );
+}
+
 export function App() {
   const path = usePathname();
   // The DEXes switched on (server feature flags): known before any page renders, so a DEX switched off never flashes.
@@ -71,36 +112,7 @@ export function App() {
   }
   return (
     <div className="app">
-      <header className="header">
-        <div className="brand">
-          <a
-            href="/"
-            className="wordmark"
-            aria-label="Solume — Markets"
-            onClick={(e) => {
-              e.preventDefault();
-              navigate('/');
-            }}
-          >
-            {/* Brand lockup: the approved mark (the artwork itself, trimmed to a transparent 4× PNG; same artwork as the favicon) and the SOLUME wordmark. */}
-            <img className="brand-mark" src="/brand/solume-mark.png" alt="" width={18} height={26} />
-            <img className="brand-word" src="/brand/solume-wordmark.svg" alt="Solume" width={115} height={13} />
-          </a>
-          <span className="tagline">{config ? `Tokenized markets on ${familiesText(config.dexes)}` : null}</span>
-        </div>
-        <nav className="nav" aria-label="Main">
-          {NAV.map((n) => (
-            <NavLink key={n.path} to={n.path} active={n.path === path}>
-              {n.label}
-            </NavLink>
-          ))}
-          <NavLink to="/support" active={path === '/support'} className="nav-support" title="Like Solume? Buy me a coffee">
-            <Icon name="heart" size={13} className="heart" />
-            Support
-          </NavLink>
-        </nav>
-        <StatusPill />
-      </header>
+      <SiteHeader path={path} tagline={config ? `Tokenised markets on ${familiesText(config.dexes)}` : null} status={<StatusPill />} />
       <main>
         {config ? (
           <DexesProvider value={config.dexes}>

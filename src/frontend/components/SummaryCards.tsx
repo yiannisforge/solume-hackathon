@@ -1,0 +1,110 @@
+import type { MarketStatusResponse, MarketStatusView } from '../../shared/underlying';
+import { hasTokenMarket, type Timeframe } from '../../shared/domain';
+import { TIMEFRAME_SHORT } from './TimeframeSelect';
+import { familiesText } from '../../shared/venues';
+import { tokenVolumeText } from './DexVolume';
+import { Icon, type IconName } from './Icon';
+import { useDexes, useTokenMarket } from '../lib/dexes';
+import { formatUsdCompact } from '../lib/format';
+import { localClock } from '../lib/time';
+import { tokenWindowUnavailable } from '../lib/timeframes';
+
+export interface SummaryStats {
+  total: number;
+  totalVolume: number | null;
+  liveCount: number;
+}
+
+function Card({ icon, label, value, sub, title, tone, valueClass }: { icon: IconName; label: string; value: string; sub?: React.ReactNode; title: string; tone?: 'violet' | 'cyan'; valueClass?: string }) {
+  return (
+    <div className={`summary-card${tone ? ` tone-${tone}` : ''}`} title={title}>
+      <span className="summary-icon" aria-hidden="true">
+        <Icon name={icon} size={20} />
+      </span>
+      <span className="summary-text">
+        <span className="summary-label">{label}</span>
+        <span className={`summary-value${valueClass ? ` ${valueClass}` : ''}`}>{value}</span>
+        {sub ? <span className="summary-sub">{sub}</span> : null}
+      </span>
+    </div>
+  );
+}
+
+function nyse(markets: MarketStatusResponse | null): MarketStatusView | null {
+  return markets?.markets.find((m) => m.id === 'XNYS') ?? null;
+}
+
+/**
+ * The four tiles above the scanner. Every figure is one the list response already carries for the current selection:
+ * the asset count, the live token volume, the assets with a live snapshot — and the New York session from the market
+ * status the strip below already polls. Nothing here is estimated or invented.
+ */
+export function SummaryCards({
+  stats,
+  timeframe,
+  narrowed,
+  includeAll,
+  minFees,
+  markets,
+  now,
+}: {
+  stats: SummaryStats | null;
+  timeframe: Timeframe;
+  /** selectionLabel(dexes, quotes): null when every DEX and quote is selected. */
+  narrowed: string | null;
+  includeAll: boolean;
+  minFees: number;
+  markets: MarketStatusResponse | null;
+  now: number;
+}) {
+  const families = useDexes();
+  const tm = useTokenMarket();
+  const tf = TIMEFRAME_SHORT[timeframe];
+  const tokenWindow = hasTokenMarket(timeframe, tm.provider);
+  const venues = families.length > 1 ? `a tracked DEX (${familiesText(families, 'or')})` : familiesText(families);
+  const scope = narrowed
+    ? `Assets with at least one eligible pool matching the selection (${narrowed})${includeAll ? ', plus assets without a matching pool' : ''}`
+    : `Assets with at least one eligible pool on ${venues} quoted in SOL or USDC${includeAll ? ', plus assets without one' : ''}`;
+  const fees = minFees > 0 ? `, with at least $${minFees} of ${tf} LP fees` : '';
+  const ny = nyse(markets);
+  const nyClass = ny ? (ny.phase === 'open' ? 'is-open' : ny.phase === 'closed' || ny.phase === 'unknown' ? 'is-closed' : 'is-extended') : 'is-closed';
+  const nySource = ny ? (ny.source === 'alpaca' ? 'Alpaca trading calendar' : ny.source === 'calendar' ? 'Solume exchange calendar' : 'calendar unavailable') : null;
+  return (
+    <div className="summary" aria-label="Market summary">
+      <Card icon="layers" label="Assets" value={stats ? String(stats.total) : '—'} sub={stats ? (narrowed ?? 'all tracked pools') : 'loading'} title={`${scope}${fees}.`} tone="cyan" />
+      <Card
+        icon="chart"
+        label={`${tf} token volume`}
+        value={stats && tokenWindow ? formatUsdCompact(stats.totalVolume) : '—'}
+        sub={stats && tokenWindow ? `${tm.label} · ${stats.liveCount} live` : tokenWindow ? 'loading' : 'not available at this window'}
+        title={tokenWindow ? `Sum of the current ${tm.label} token-level volume for the selected timeframe over ${stats?.liveCount ?? 0} assets whose figures are within their scheduled refresh. ${tokenVolumeText(families, tm.label)}` : tokenWindowUnavailable(timeframe, tm)}
+      />
+      <Card
+        icon="pulse"
+        label="Live now"
+        value={stats ? String(stats.liveCount) : '—'}
+        sub={stats ? `of ${stats.total} assets refreshed` : 'loading'}
+        title="Assets whose token-market snapshot is within its scheduled refresh (about every 55 seconds for listed assets); the rest are served stale with their fetch time."
+        tone="violet"
+      />
+      <Card
+        icon="globe"
+        label="New York"
+        value={ny ? ny.phaseLabel : '—'}
+        valueClass={ny ? (ny.phase === 'open' ? 'is-up' : ny.phase === 'closed' ? 'is-muted' : undefined) : 'is-muted'}
+        sub={
+          ny ? (
+            <>
+              <span className={`mkt-dot ${nyClass}`} aria-hidden="true" />
+              {localClock(now, ny.timeZone)} {ny.exchange}
+              {ny.note ? ` · ${ny.note}` : ''}
+            </>
+          ) : (
+            'market status loading'
+          )
+        }
+        title={ny ? `${ny.exchange} (${ny.timeZone}): ${ny.phaseLabel}${ny.note ? ` · ${ny.note}` : ''} · ${nySource}. The underlying stocks' market session; the market strip below lists every tracked exchange.` : 'Market status not loaded yet.'}
+      />
+    </div>
+  );
+}

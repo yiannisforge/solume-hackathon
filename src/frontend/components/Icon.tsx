@@ -18,7 +18,11 @@ export type IconName =
   | 'shield'
   | 'diamond'
   | 'external'
-  | 'info';
+  | 'info'
+  | 'chart'
+  | 'layers'
+  | 'pulse'
+  | 'globe';
 
 const PATHS: Record<IconName, string> = {
   info: 'M12 16v-4m0-4h.01M22 12a10 10 0 1 1-20 0 10 10 0 0 1 20 0z',
@@ -36,6 +40,10 @@ const PATHS: Record<IconName, string> = {
   shield: 'M12 3l8 3v6c0 4.8-3.4 8-8 9-4.6-1-8-4.2-8-9V6zM8.8 12l2.2 2.2 4.4-4.4',
   diamond: 'M12 3l9 9-9 9-9-9z',
   external: 'M14 4h6v6M20 4l-9 9M18 14v5a1 1 0 0 1-1 1H5a1 1 0 0 1-1-1V7a1 1 0 0 1 1-1h5',
+  chart: 'M4 20V10M10 20V4M16 20v-8M22 20H2',
+  layers: 'M12 3l9 5-9 5-9-5zM3 13l9 5 9-5M3 17l9 5 9-5',
+  pulse: 'M2 12h4l3-8 4 16 3-8h6',
+  globe: 'M12 2a10 10 0 1 0 0 20 10 10 0 0 0 0-20zM2 12h20M12 2c3 3.5 3 16.5 0 20M12 2c-3 3.5-3 16.5 0 20',
 };
 
 export function Icon({ name, size = 14, className }: { name: IconName; size?: number; className?: string }) {

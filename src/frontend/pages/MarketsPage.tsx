@@ -10,11 +10,14 @@ import { MultiSeg, type SegOption } from '../components/FilterSeg';
 import { FiltersPanel, activeFilterCount, parseMinFees, type FilterValues } from '../components/FiltersPanel';
 import { Icon } from '../components/Icon';
 import { LoadMore } from '../components/LoadMore';
-import { MarketStrip } from '../components/MarketStrip';
+import { MarketStripView } from '../components/MarketStrip';
+import { SummaryCards } from '../components/SummaryCards';
 import { Popover } from '../components/Popover';
 import { SortMenu, resolveSort, sortOptions, substituteSort } from '../components/SortMenu';
 import { TIMEFRAME_SHORT, TimeframeSelect } from '../components/TimeframeSelect';
+import type { MarketStatusResponse } from '../../shared/underlying';
 import { useApi } from '../hooks/useApi';
+import { useNow } from '../hooks/useNow';
 import { useQueryState } from '../hooks/useRouter';
 import { useDexes, useTokenMarket, type TokenMarketView } from '../lib/dexes';
 import { tokenWindowUnavailable } from '../lib/timeframes';
@@ -190,6 +193,9 @@ export function MarketsPage() {
     [timeframe, sort, direction, type, issuer, status, fee, dexQ, quoteQ, minFees, newOnly, debounced, includeAll],
   );
   const filters = useApi<FiltersResponse>('/api/filters', {}, 120_000);
+  // Market status (every 30 s) feeds the New York tile and the strip; the clocks tick locally in between.
+  const markets = useApi<MarketStatusResponse>('/api/markets/status', {}, 30_000);
+  const clock = useNow(15_000);
 
   const first = summaries[0];
   const last = lastBatch(summaries, count);
@@ -226,8 +232,15 @@ export function MarketsPage() {
     : quotes.join(' + ');
   const setDexes = (next: TrackedFamily[]) => setFilter({ dex: dexParam(next, families) });
 
+  const stats = first?.status === 'ok' && first.stats ? { total: first.total, totalVolume: first.stats.totalVolume, liveCount: first.stats.liveCount } : null;
+
   return (
     <div className="page markets">
+      <div className="hero">
+        <h1>Tokenised stocks on Solana</h1>
+        <p className="hero-lede">Real stocks. On-chain liquidity on {familiesText(families)}. Live market data.</p>
+      </div>
+      <SummaryCards stats={stats} timeframe={shownTf} narrowed={narrowed} includeAll={includeAll} minFees={minFees} markets={markets.data ?? null} now={clock} />
       <div className="toolbar scanner-bar">
         <div className="toolbar-row toolbar-primary">
           <div className="filter-group filter-tf" role="group" aria-label="Timeframe">
@@ -284,18 +297,11 @@ export function MarketsPage() {
           </label>
           <SortMenu timeframe={timeframe} dexes={dexes} quotes={quotes} sort={sort} requested={savedSort} direction={direction} onChange={onSort} />
           <FiltersPanel timeframe={timeframe} values={filterValues} options={filters.data ?? undefined} resultCount={total} onChange={onFilterChange} onClear={clearSecondary} />
-          <MarketStats
-            refreshing={refreshing}
-            stats={first?.status === 'ok' && first.stats ? { total: first.total, totalVolume: first.stats.totalVolume, liveCount: first.stats.liveCount } : null}
-            timeframe={shownTf}
-            narrowed={narrowed}
-            includeAll={includeAll}
-            minFees={minFees}
-          />
+          <MarketStats refreshing={refreshing} stats={stats} timeframe={shownTf} narrowed={narrowed} includeAll={includeAll} minFees={minFees} />
         </div>
       </div>
 
-      <MarketStrip />
+      {markets.data ? <MarketStripView markets={markets.data.markets} now={clock} /> : null}
 
       {first?.status === 'error' ? <ErrorBanner message={first.error ?? 'Request failed'} onRetry={first.reload} /> : null}
 

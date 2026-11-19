@@ -1,62 +1,78 @@
 /*
- * Solume — visual system (dark market terminal).
+ * Solume — visual system ("liquid glass" on midnight navy).
  *
  *   Tokens     primitives → semantic roles below; components use the roles only.
- *   Surfaces   one canvas, panels one step lighter, raised tiles one more, 1 px hairlines;
- *              no drop shadows (a 1 px inner highlight gives tiles their edge).
- *   Colour     violet = interaction, selection and sort; teal → blue = the LP Score signal
- *              (number tier and meter); green / red = price change; amber = warnings.
- *              Labels are neutral: colour only ever means something.
- *   Type       IBM Plex Sans for UI and labels; JetBrains Mono for every figure, address and
- *              pool configuration (fixed-width digits, columns align, nothing shifts on refresh).
- *   Scale      type 11 · 12 · 13 · 14 · 16 · 20 · 24; spacing 2 · 4 · 6 · 8 · 12 · 16 · 20 · 24 · 32.
- *   Heights    header 48 · controls 30 · pool rows 30 · nested rows 28; radius 3 (controls, chips) · 6 (panels).
+ *   Canvas     one deep-navy canvas with ambient cyan / violet light (.app::before); every panel is a sheet of
+ *              translucent glass above it: a soft white tint, a 1 px translucent edge, a 1 px inner highlight at the
+ *              top, and (where the sheet floats over content: header, toolbar, popovers, tooltips) a backdrop blur.
+ *              Asset cards are tinted sheets without blur: hundreds of them scroll, and blur is paid per layer.
+ *   Colour     violet-blue = interaction, selection and sort; mint → cyan = the LP Score signal (number tier and
+ *              meter); green / red = price change; amber = warnings. Labels are neutral: colour only means something.
+ *   Type       Inter for everything (tabular figures via the tnum feature, so columns align through refreshes);
+ *              JetBrains Mono only for addresses and pool configuration strings.
+ *   Scale      type 11 · 12 · 13 · 14 · 16 · 20 · 24 · 32; spacing 2 · 4 · 6 · 8 · 12 · 16 · 20 · 24 · 32.
+ *   Shape      radius 8 (controls, chips) · 14 (tiles) · 20 (cards, sheets) · 26 (floating bars) · pill.
  */
 :root {
   color-scheme: dark;
 
-  /* Surfaces (violet-biased neutrals) */
-  --bg: #0b0b12;
-  --surface: #10111a;
-  --raised: #161827;
-  --hover: #1b1e2e;
-  --line: #1f2234;
-  --line-2: #2c3047;
-  --line-3: #3b4059;
+  /* Canvas: midnight navy (the app icon's background); the ambient light lives in .app::before */
+  --bg: #070b1e;
+  --bg-2: #0b1130;
+  /* Tinted sheets, one step lighter per level (all translucent: the ambient light shows through) */
+  --surface: rgba(255, 255, 255, 0.05);
+  --raised: rgba(255, 255, 255, 0.08);
+  --hover: rgba(255, 255, 255, 0.11);
+  --line: rgba(255, 255, 255, 0.09);
+  --line-2: rgba(255, 255, 255, 0.15);
+  --line-3: rgba(255, 255, 255, 0.24);
+
+  /* Floating glass (blurred): header, toolbar, popovers, tooltips, sheets */
+  --glass: rgba(18, 25, 64, 0.58);
+  --glass-strong: rgba(14, 19, 52, 0.86);
+  /* Panels that open over busy content (popovers, tooltips): near-opaque, so text beneath never shows through */
+  --glass-panel: rgba(12, 17, 48, 0.985);
+  --glass-line: rgba(255, 255, 255, 0.13);
+  --glass-edge: inset 0 1px 0 rgba(255, 255, 255, 0.14), inset 0 -1px 0 rgba(255, 255, 255, 0.03);
+  --glass-shadow: 0 12px 40px rgba(2, 5, 24, 0.45);
+  --blur: 20px;
 
   /* Text */
-  --text: #eef0f7;
-  --text-2: #b9bed0;
-  --muted: #878da2;
-  --faint: #5e647b;
+  --text: #f4f6ff;
+  --text-2: #c9cfe8;
+  --muted: #8e97bf;
+  --faint: #5d6690;
 
-  /* Interaction: Solume violet */
-  --accent: #9b7bff;
-  --accent-text: #c2adff;
-  --accent-wash: rgba(155, 123, 255, 0.12);
-  --accent-line: rgba(155, 123, 255, 0.45);
+  /* Interaction: the brand's blue → violet */
+  --accent: #7b7cff;
+  --accent-text: #c3c4ff;
+  --accent-wash: rgba(123, 124, 255, 0.16);
+  --accent-line: rgba(123, 124, 255, 0.5);
+  --accent-glow: 0 2px 14px rgba(123, 124, 255, 0.28);
 
-  /* LP Score signal: the teal → blue end of the brand ribbon */
-  --signal: #2fd9c4;
-  --signal-text: #8bf0df;
-  --signal-wash: rgba(47, 217, 196, 0.1);
-  --signal-line: rgba(47, 217, 196, 0.42);
+  /* LP Score signal: the brand's mint → cyan */
+  --signal: #22e3c6;
+  --signal-text: #8ff5e3;
+  --signal-wash: rgba(34, 227, 198, 0.12);
+  --signal-line: rgba(34, 227, 198, 0.45);
   --blue: #4f9df5;
-  --blue-text: #95c6ff;
+  --blue-text: #9dc9ff;
+  --cyan: #22d3ee;
+  --violet: #a78bfa;
 
   /* Semantic */
-  --up: #4ad47c;
-  --down: #ff6682;
-  --warn: #f2b84b;
-  --warn-wash: rgba(242, 184, 75, 0.1);
-  --risk-high: #ff9349;
-  --risk-extreme: #ff5e72;
+  --up: #34d399;
+  --down: #fb7185;
+  --warn: #fbbf24;
+  --warn-wash: rgba(251, 191, 36, 0.12);
+  --risk-high: #fb923c;
+  --risk-extreme: #fb5e72;
   --tier-1: var(--signal);
   --tier-2: var(--blue);
-  --tier-3: #8d92aa;
-  --tier-4: #474c64;
+  --tier-3: #8e97bf;
+  --tier-4: #4a5278;
 
-  --sans: 'IBM Plex Sans', 'Segoe UI Variable Text', 'Segoe UI', system-ui, -apple-system, Roboto, 'Helvetica Neue', Arial, sans-serif;
+  --sans: 'Inter', 'SF Pro Text', -apple-system, 'Segoe UI Variable Text', 'Segoe UI', system-ui, Roboto, 'Helvetica Neue', Arial, sans-serif;
   --mono: 'JetBrains Mono', 'Cascadia Mono', 'SF Mono', ui-monospace, Menlo, Consolas, monospace;
 
   --fs-xs: 11px;
@@ -66,6 +82,7 @@
   --fs-xl: 16px;
   --fs-2xl: 20px;
   --fs-3xl: 24px;
+  --fs-4xl: 32px;
 
   --sp-1: 2px;
   --sp-2: 4px;
@@ -77,23 +94,29 @@
   --sp-8: 24px;
   --sp-9: 32px;
 
-  --r-sm: 3px;
-  --r-md: 6px;
+  --r-sm: 8px;
+  --r-md: 14px;
+  --r-lg: 20px;
+  --r-xl: 26px;
   --r-full: 999px;
 
-  --h-header: 48px;
-  --h-ctl: 30px;
+  /* The sticky header band: 10 px of air, a 48 px floating bar, 10 px of air */
+  --h-header: 68px;
+  --h-bar: 48px;
+  --h-ctl: 32px;
   --h-row: 30px;
   --h-row-sm: 28px;
-  --gutter: 20px;
+  --gutter: 24px;
   --content-max: 1600px;
 
-  --dur-fast: 120ms;
-  --dur: 180ms;
+  --dur-fast: 140ms;
+  --dur: 220ms;
   --ease: cubic-bezier(0.2, 0.7, 0.2, 1);
+  --spring: cubic-bezier(0.34, 1.25, 0.4, 1);
   --focus-ring: 0 0 0 2px var(--bg), 0 0 0 4px var(--accent);
   --z-toolbar: 20;
   --z-header: 30;
+  --z-nav: 40;
 }
 
 * {
@@ -110,6 +133,7 @@ body {
   line-height: 1.45;
   -webkit-font-smoothing: antialiased;
   text-rendering: optimizeLegibility;
+  font-feature-settings: 'cv11' 1, 'ss01' 0;
 }
 
 a {
@@ -147,9 +171,25 @@ h3 {
 }
 
 .app {
+  position: relative;
+  isolation: isolate;
   min-height: 100dvh;
   display: flex;
   flex-direction: column;
+}
+/* Ambient light: a fixed layer under everything (it never repaints with the scroll), cyan at the top left, violet at
+   the top right, a cooler blue low down — the app icon's own lighting. */
+.app::before {
+  content: '';
+  position: fixed;
+  inset: 0;
+  z-index: -1;
+  pointer-events: none;
+  background:
+    radial-gradient(1000px 640px at 6% -4%, rgba(34, 211, 238, 0.2), transparent 62%),
+    radial-gradient(900px 600px at 94% 4%, rgba(139, 92, 246, 0.3), transparent 60%),
+    radial-gradient(820px 560px at 56% 104%, rgba(56, 120, 255, 0.18), transparent 62%),
+    linear-gradient(180deg, #0b1233 0%, #080c22 55%, #060917 100%);
 }
 main {
   flex: 1;
@@ -158,6 +198,34 @@ main {
   display: inline-block;
   vertical-align: -0.15em;
   flex: none;
+}
+
+/* Glass sheets: the tinted, edged surface every floating panel shares. Without backdrop-filter the tint is made nearly
+   opaque instead, so text keeps its contrast over whatever scrolls beneath. */
+.header-bar,
+.toolbar,
+.summary-card,
+.market-strip,
+.popover,
+.tip-panel,
+.banner,
+.page-panel {
+  background: var(--glass);
+  border: 1px solid var(--glass-line);
+  box-shadow: var(--glass-edge), var(--glass-shadow);
+}
+/* Only the floating bars blur. Popovers and tooltips open inside blurred or contained ancestors (their backdrop root),
+   where a nested blur sees nothing useful and Chrome may skip the panel's own paint: they carry the strong tint instead. */
+.header-bar,
+.toolbar {
+  backdrop-filter: blur(var(--blur)) saturate(160%);
+  -webkit-backdrop-filter: blur(var(--blur)) saturate(160%);
+}
+@supports not ((backdrop-filter: blur(1px)) or (-webkit-backdrop-filter: blur(1px))) {
+  .header-bar,
+  .toolbar {
+    background: var(--glass-strong);
+  }
 }
 
 /* ---------- Text utilities ---------- */
@@ -176,7 +244,7 @@ main {
 .tabular {
   font-variant-numeric: tabular-nums;
 }
-/* Every figure in the mono face: fixed-width digits, so columns stay aligned through refreshes. */
+/* Every figure in tabular digits, so columns stay aligned through refreshes. */
 .num,
 .num-text,
 .fee,
@@ -184,19 +252,25 @@ main {
 .stat b,
 .pill-label,
 .lp-head-win,
+.summary-value {
+  font-variant-numeric: tabular-nums;
+  font-feature-settings: 'tnum' 1, 'cv11' 1;
+  letter-spacing: -0.01em;
+}
+/* Addresses and pool configuration strings keep the mono face. */
 .address code,
 .pool-info,
 .support-address code,
 .support-fields code {
   font-family: var(--mono);
   font-variant-numeric: tabular-nums;
-  font-feature-settings: 'tnum' 1, 'zero' 0;
   letter-spacing: -0.01em;
 }
 .num,
 .num-text,
 .fee {
   font-size: 0.96em;
+  font-weight: 500;
 }
 .up {
   color: var(--up);
@@ -224,6 +298,7 @@ main {
 .seg-label,
 .ctl-label,
 .stat-label,
+.summary-label,
 .section-head h3,
 .support-amount > span {
   font-family: var(--sans);
@@ -234,18 +309,23 @@ main {
   color: var(--muted);
 }
 
-/* ---------- Header ---------- */
+/* ---------- Header: a floating glass bar ---------- */
 .header {
   position: sticky;
   top: 0;
   z-index: var(--z-header);
   height: var(--h-header);
+  padding: 10px var(--gutter) 0;
+}
+.header-bar {
+  height: var(--h-bar);
+  max-width: var(--content-max);
+  margin: 0 auto;
   display: flex;
-  align-items: stretch;
-  gap: var(--sp-8);
-  padding: 0 var(--gutter);
-  background: var(--bg);
-  border-bottom: 1px solid var(--line);
+  align-items: center;
+  gap: var(--sp-6);
+  padding: 0 8px 0 14px;
+  border-radius: var(--r-full);
 }
 .brand {
   display: flex;
@@ -258,7 +338,7 @@ main {
   align-items: center;
   gap: 9px;
   flex: none;
-  border-radius: var(--r-sm);
+  border-radius: var(--r-full);
 }
 .wordmark:hover {
   text-decoration: none;
@@ -266,58 +346,71 @@ main {
 .wordmark img {
   display: block;
 }
+/* The supplied symbol and wordmark, as images (the symbol is never redrawn); the wordmark is the supplied glyphs in white. */
 .brand-mark {
-  width: 18px;
-  height: 26px;
+  width: 28px;
+  height: 28px;
 }
 .brand-word {
-  width: 115px;
-  height: 13px;
+  width: auto;
+  height: 15px;
 }
 .tagline {
-  color: var(--faint);
+  color: var(--muted);
   font-size: var(--fs-sm);
   white-space: nowrap;
   padding-left: var(--sp-5);
   border-left: 1px solid var(--line-2);
   line-height: 1;
 }
+/* Centred over the bar (absolute, so it is never a descendant of the blurred bar: on phones it docks as a fixed bottom bar). */
 .nav {
-  display: flex;
-  align-items: stretch;
-  gap: var(--sp-1);
-}
-.nav a {
-  position: relative;
+  position: absolute;
+  left: 50%;
+  top: 14px;
+  transform: translateX(-50%);
+  z-index: 1;
   display: flex;
   align-items: center;
-  gap: 6px;
-  padding: 0 var(--sp-5);
-  color: var(--muted);
+  gap: 2px;
+  padding: 3px;
+  border-radius: var(--r-full);
+  background: rgba(255, 255, 255, 0.045);
+  border: 1px solid rgba(255, 255, 255, 0.07);
+}
+.nav a {
+  display: flex;
+  align-items: center;
+  gap: 7px;
+  height: 34px;
+  padding: 0 14px;
+  color: var(--text-2);
   font-size: var(--fs-md);
   font-weight: 500;
-  border-radius: 0;
+  border-radius: var(--r-full);
+  transition:
+    background var(--dur-fast) var(--ease),
+    color var(--dur-fast) var(--ease);
 }
-.nav a::after {
-  content: '';
-  position: absolute;
-  left: var(--sp-5);
-  right: var(--sp-5);
-  bottom: -1px;
-  height: 2px;
-  background: transparent;
-  border-radius: 1px 1px 0 0;
-  transition: background var(--dur-fast) var(--ease);
+.nav a .icon {
+  color: var(--muted);
+  transition: color var(--dur-fast) var(--ease);
 }
 .nav a:hover {
   color: var(--text);
   text-decoration: none;
+  background: rgba(255, 255, 255, 0.07);
+}
+.nav a:hover .icon {
+  color: var(--text-2);
 }
 .nav a.active {
   color: var(--text);
+  background: linear-gradient(180deg, rgba(123, 124, 255, 0.46), rgba(123, 124, 255, 0.24));
+  box-shadow: inset 0 1px 0 rgba(255, 255, 255, 0.2), var(--accent-glow);
 }
-.nav a.active::after {
-  background: var(--accent);
+.nav a.active .icon {
+  color: var(--text);
 }
 .nav a.nav-support .heart {
   color: var(--accent-text);
@@ -326,26 +419,30 @@ main {
   color: var(--down);
 }
 .nav a:focus-visible {
-  box-shadow: inset var(--focus-ring);
+  box-shadow: var(--focus-ring);
+}
+.nav-label {
+  white-space: nowrap;
 }
 .support-note {
   margin: 0;
 }
 
-/* Live indicator: a quiet mono readout with a status dot; the product's core promise, so it has a pill of its own. */
+/* Live indicator: a quiet tabular readout with a status dot; the product's core promise, so it has a pill of its own. */
 .status-pill {
   margin-left: auto;
   align-self: center;
   display: inline-flex;
   align-items: center;
   gap: 8px;
-  height: 26px;
-  padding: 0 10px 0 9px;
+  height: 32px;
+  padding: 0 12px 0 10px;
   border: 1px solid var(--line-2);
   border-radius: var(--r-full);
-  background: var(--surface);
+  background: rgba(255, 255, 255, 0.05);
   color: var(--text-2);
   font-size: var(--fs-xs);
+  font-weight: 500;
   white-space: nowrap;
   cursor: help;
 }
@@ -357,7 +454,7 @@ main {
 }
 .status-pill.is-live .dot {
   background: var(--up);
-  box-shadow: 0 0 0 3px rgba(74, 212, 124, 0.18);
+  box-shadow: 0 0 0 3px rgba(52, 211, 153, 0.2);
 }
 .status-pill.is-refreshing .dot {
   background: var(--warn);
@@ -365,7 +462,6 @@ main {
 }
 .status-pill .pill-window {
   color: var(--muted);
-  font-family: var(--mono);
   font-variant-numeric: tabular-nums;
 }
 @keyframes pulse {
@@ -422,16 +518,109 @@ main {
 .section-head .muted {
   font-size: var(--fs-xs);
 }
+/* A glass sheet for long-form pages (About, Support, Not found). */
+.page-panel {
+  border-radius: var(--r-lg);
+  padding: var(--sp-8) var(--sp-9);
+}
 
-/* ---------- Toolbar & controls ---------- */
+/* Markets hero: one display line and a one-line promise; compact, the scanner is the point. */
+.hero {
+  padding: var(--sp-7) 0 var(--sp-6);
+}
+.hero h1 {
+  font-size: var(--fs-4xl);
+  font-weight: 700;
+  letter-spacing: -0.025em;
+  line-height: 1.1;
+  color: var(--text);
+}
+.hero-lede {
+  margin: var(--sp-2) 0 0;
+  color: var(--text-2);
+  font-size: var(--fs-xl);
+  font-weight: 400;
+  letter-spacing: -0.005em;
+}
+
+/* Summary cards: four glass tiles with an icon well, a label and one figure; every figure comes from the list
+   response of the current selection (no invented totals), its meaning in the tooltip. */
+.summary {
+  display: grid;
+  grid-template-columns: repeat(4, minmax(0, 1fr));
+  gap: var(--sp-5);
+  margin-bottom: var(--sp-6);
+}
+.summary-card {
+  display: flex;
+  align-items: center;
+  gap: var(--sp-5);
+  min-height: 84px;
+  padding: var(--sp-5) var(--sp-6);
+  border-radius: var(--r-lg);
+  cursor: default;
+}
+.summary-icon {
+  flex: none;
+  display: grid;
+  place-items: center;
+  width: 46px;
+  height: 46px;
+  border-radius: var(--r-md);
+  background: linear-gradient(180deg, rgba(255, 255, 255, 0.1), rgba(255, 255, 255, 0.04));
+  border: 1px solid rgba(255, 255, 255, 0.12);
+  box-shadow: inset 0 1px 0 rgba(255, 255, 255, 0.14);
+  color: var(--signal);
+}
+.summary-card.tone-violet .summary-icon {
+  color: var(--accent-text);
+}
+.summary-card.tone-cyan .summary-icon {
+  color: var(--cyan);
+}
+.summary-text {
+  display: flex;
+  flex-direction: column;
+  gap: 3px;
+  min-width: 0;
+}
+.summary-value {
+  font-size: var(--fs-3xl);
+  font-weight: 600;
+  letter-spacing: -0.02em;
+  line-height: 1.1;
+  color: var(--text);
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+.summary-value.is-up {
+  color: var(--up);
+}
+.summary-value.is-muted {
+  color: var(--muted);
+}
+.summary-sub {
+  color: var(--muted);
+  font-size: var(--fs-xs);
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+.summary-sub .mkt-dot {
+  display: inline-block;
+  margin-right: 5px;
+  vertical-align: 1px;
+}
+
+/* ---------- Toolbar & controls: a floating glass sheet under the header ---------- */
 .toolbar {
   position: sticky;
-  top: var(--h-header);
+  top: calc(var(--h-header) - 2px);
   z-index: var(--z-toolbar);
-  margin: 0 calc(-1 * var(--gutter));
-  padding: 0 var(--gutter);
-  background: var(--bg);
-  border-bottom: 1px solid var(--line);
+  margin: 0;
+  padding: 0 var(--sp-5);
+  border-radius: var(--r-lg);
 }
 .toolbar-row {
   display: flex;
@@ -447,7 +636,7 @@ main {
   display: none;
 }
 
-/* Shared control chrome: selects, search, segmented buttons, direction button. */
+/* Shared control chrome: selects, search, segmented buttons, direction button — glass pills. */
 .toolbar select,
 .toolbar input[type='search'],
 .tf-select button,
@@ -456,15 +645,17 @@ main {
 .link-button,
 .seg button {
   height: var(--h-ctl);
-  background: var(--surface);
+  background: rgba(255, 255, 255, 0.05);
   border: 1px solid var(--line-2);
-  border-radius: var(--r-sm);
+  border-radius: var(--r-full);
   color: var(--text-2);
   font-size: var(--fs-sm);
+  font-weight: 500;
   transition:
     border-color var(--dur-fast) var(--ease),
     background var(--dur-fast) var(--ease),
-    color var(--dur-fast) var(--ease);
+    color var(--dur-fast) var(--ease),
+    box-shadow var(--dur-fast) var(--ease);
 }
 .toolbar select:hover,
 .toolbar input[type='search']:hover,
@@ -472,14 +663,15 @@ main {
 .filters-toggle:hover,
 .link-button:hover {
   border-color: var(--line-3);
+  background: var(--hover);
   color: var(--text);
 }
 .toolbar select {
   appearance: none;
-  padding: 0 26px 0 10px;
-  background-image: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' width='10' height='6' viewBox='0 0 10 6'%3E%3Cpath d='M1 1l4 4 4-4' fill='none' stroke='%23878da2' stroke-width='1.5' stroke-linecap='round' stroke-linejoin='round'/%3E%3C/svg%3E");
+  padding: 0 28px 0 12px;
+  background-image: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' width='10' height='6' viewBox='0 0 10 6'%3E%3Cpath d='M1 1l4 4 4-4' fill='none' stroke='%238e97bf' stroke-width='1.5' stroke-linecap='round' stroke-linejoin='round'/%3E%3C/svg%3E");
   background-repeat: no-repeat;
-  background-position: right 9px center;
+  background-position: right 11px center;
   cursor: pointer;
   max-width: 220px;
   text-overflow: ellipsis;
@@ -488,7 +680,7 @@ main {
 .toolbar input[type='search']:focus-visible,
 .search:focus-within input {
   border-color: var(--accent);
-  box-shadow: none;
+  box-shadow: 0 0 0 3px var(--accent-wash);
   outline: none;
 }
 /* A control holding a non-default value: violet text and edge, so the active state of the screener is readable at a glance. */
@@ -498,7 +690,7 @@ main {
   color: var(--accent-text);
 }
 .toolbar option {
-  background: var(--surface);
+  background: var(--bg-2);
   color: var(--text);
 }
 .search {
@@ -508,13 +700,13 @@ main {
 }
 .search .icon {
   position: absolute;
-  left: 9px;
+  left: 11px;
   color: var(--muted);
   pointer-events: none;
 }
 .search input {
   width: 240px;
-  padding: 0 10px 0 29px;
+  padding: 0 12px 0 31px;
   color: var(--text);
   outline: none;
 }
@@ -525,38 +717,36 @@ main {
   cursor: pointer;
 }
 
-/* Timeframe: a segmented control, the selected window in the accent. */
+/* Timeframe: one glass pill holding the segments; the selected window glows blue-violet. */
 .tf-select {
   display: inline-flex;
+  padding: 3px;
+  gap: 2px;
+  border-radius: var(--r-full);
+  background: rgba(255, 255, 255, 0.05);
+  border: 1px solid var(--line-2);
 }
 .tf-select button {
+  height: calc(var(--h-ctl) - 8px);
   min-width: 42px;
-  padding: 0 8px;
+  padding: 0 10px;
+  border: 0;
+  background: transparent;
   color: var(--muted);
-  font-family: var(--mono);
   font-weight: 600;
   letter-spacing: 0.02em;
   cursor: pointer;
 }
-.tf-select button + button {
-  margin-left: -1px;
-}
-.tf-select button:first-child {
-  border-radius: var(--r-sm) 0 0 var(--r-sm);
-}
-.tf-select button:last-child {
-  border-radius: 0 var(--r-sm) var(--r-sm) 0;
-}
 .tf-select button:hover {
   color: var(--text);
-  background: var(--hover);
+  background: rgba(255, 255, 255, 0.07);
 }
 .tf-select button.active {
   position: relative;
   z-index: 1;
-  color: var(--accent-text);
-  background: var(--accent-wash);
-  border-color: var(--accent-line);
+  color: var(--text);
+  background: linear-gradient(180deg, rgba(123, 124, 255, 0.5), rgba(123, 124, 255, 0.26));
+  box-shadow: inset 0 1px 0 rgba(255, 255, 255, 0.2), var(--accent-glow);
 }
 .tf-select button:focus-visible,
 .seg button:focus-visible {
@@ -584,7 +774,7 @@ main {
   display: none;
   align-items: center;
   gap: 6px;
-  padding: 0 10px;
+  padding: 0 12px;
   cursor: pointer;
 }
 .filters-toggle.is-set {
@@ -599,16 +789,16 @@ main {
   padding: 0 5px;
   border-radius: var(--r-full);
   background: var(--accent);
-  color: #0b0b12;
-  font-family: var(--mono);
+  color: var(--bg);
   font-size: 10.5px;
-  font-weight: 600;
+  font-weight: 700;
+  font-variant-numeric: tabular-nums;
 }
 
 .toggle {
   display: inline-flex;
   align-items: center;
-  gap: 7px;
+  gap: 8px;
   height: var(--h-ctl);
   padding: 0 6px 0 4px;
   font-size: var(--fs-sm);
@@ -627,11 +817,11 @@ main {
 .toggle input {
   appearance: none;
   margin: 0;
-  width: 14px;
-  height: 14px;
+  width: 16px;
+  height: 16px;
   border: 1px solid var(--line-3);
-  border-radius: 3px;
-  background: var(--surface);
+  border-radius: 5px;
+  background: rgba(255, 255, 255, 0.05);
   display: grid;
   place-content: center;
   cursor: pointer;
@@ -643,10 +833,10 @@ main {
   content: '';
   width: 8px;
   height: 5px;
-  border-left: 2px solid #0b0b12;
-  border-bottom: 2px solid #0b0b12;
+  border-left: 2px solid var(--bg);
+  border-bottom: 2px solid var(--bg);
   transform: translateY(-1px) rotate(-45deg) scale(0);
-  transition: transform var(--dur-fast) var(--ease);
+  transition: transform var(--dur-fast) var(--spring);
 }
 .toggle input:checked {
   border-color: var(--accent);
@@ -660,13 +850,13 @@ main {
   align-items: center;
   gap: 4px;
   height: var(--h-ctl);
-  padding: 0 8px;
+  padding: 0 10px;
   background: none;
   border: 0;
   color: var(--muted);
   font-size: var(--fs-sm);
   cursor: pointer;
-  border-radius: var(--r-sm);
+  border-radius: var(--r-full);
 }
 .clear-btn:hover {
   color: var(--text);
@@ -695,42 +885,39 @@ main {
   color: var(--text);
 }
 
-/* Segmented control (pool sort, support tabs). */
+/* Segmented control (pool sort, support tabs): one pill, the selected segment lit. */
 .seg {
   display: inline-flex;
   align-items: center;
+  padding: 3px;
+  gap: 2px;
+  border-radius: var(--r-full);
+  background: rgba(255, 255, 255, 0.05);
+  border: 1px solid var(--line-2);
 }
 .seg-label {
   margin-right: 8px;
 }
 .seg button {
-  height: 26px;
-  padding: 0 10px;
+  height: 22px;
+  padding: 0 11px;
+  border: 0;
   background: transparent;
   color: var(--muted);
   font-size: var(--fs-xs);
   font-weight: 500;
   cursor: pointer;
 }
-.seg button + button {
-  margin-left: -1px;
-}
-.seg button:first-of-type {
-  border-radius: var(--r-sm) 0 0 var(--r-sm);
-}
-.seg button:last-of-type {
-  border-radius: 0 var(--r-sm) var(--r-sm) 0;
-}
 .seg button:hover {
   color: var(--text);
-  background: var(--hover);
+  background: rgba(255, 255, 255, 0.07);
 }
 .seg button.active {
   position: relative;
   z-index: 1;
-  color: var(--accent-text);
-  background: var(--accent-wash);
-  border-color: var(--accent-line);
+  color: var(--text);
+  background: linear-gradient(180deg, rgba(123, 124, 255, 0.5), rgba(123, 124, 255, 0.26));
+  box-shadow: inset 0 1px 0 rgba(255, 255, 255, 0.2);
 }
 
 /* Primary scanner filters: a labelled group per purpose (TIMEFRAME · DEX · POOL QUOTE), same chrome as the timeframe buttons. */
@@ -742,48 +929,43 @@ main {
 .filter-group .ctl-label {
   margin-right: 0;
 }
-/* Multi-select segments: a lit button is selected, its check glyph says "toggle" (the timeframe group has none: single choice). */
+/* Multi-select segments: a lit segment is selected, its check glyph says "toggle" (the timeframe group has none: single choice). */
 .seg-multi {
   display: inline-flex;
+  padding: 3px;
+  gap: 2px;
+  border-radius: var(--r-full);
+  background: rgba(255, 255, 255, 0.05);
+  border: 1px solid var(--line-2);
 }
 .seg-multi button {
   display: inline-flex;
   align-items: center;
   gap: 5px;
-  height: var(--h-ctl);
-  padding: 0 10px 0 8px;
-  background: var(--surface);
-  border: 1px solid var(--line-2);
+  height: calc(var(--h-ctl) - 8px);
+  padding: 0 11px 0 9px;
+  background: transparent;
+  border: 0;
+  border-radius: var(--r-full);
   color: var(--muted);
-  font-family: var(--mono);
   font-size: var(--fs-sm);
   font-weight: 600;
   letter-spacing: 0.02em;
   cursor: pointer;
   transition:
-    border-color var(--dur-fast) var(--ease),
     background var(--dur-fast) var(--ease),
     color var(--dur-fast) var(--ease);
 }
-.seg-multi button + button {
-  margin-left: -1px;
-}
-.seg-multi button:first-child {
-  border-radius: var(--r-sm) 0 0 var(--r-sm);
-}
-.seg-multi button:last-child {
-  border-radius: 0 var(--r-sm) var(--r-sm) 0;
-}
 .seg-multi button:hover {
   color: var(--text);
-  background: var(--hover);
+  background: rgba(255, 255, 255, 0.07);
 }
 .seg-multi button.active {
   position: relative;
   z-index: 1;
-  color: var(--accent-text);
-  background: var(--accent-wash);
-  border-color: var(--accent-line);
+  color: var(--text);
+  background: linear-gradient(180deg, rgba(123, 124, 255, 0.5), rgba(123, 124, 255, 0.26));
+  box-shadow: inset 0 1px 0 rgba(255, 255, 255, 0.2);
 }
 .seg-multi button:focus-visible {
   position: relative;
@@ -1009,10 +1191,11 @@ main {
   display: inline-flex;
   align-items: center;
   gap: 3px;
-  height: 16px;
-  padding: 0 5px;
+  height: 17px;
+  padding: 0 6px;
   border: 1px solid var(--line-2);
-  border-radius: var(--r-sm);
+  border-radius: var(--r-full);
+  background: rgba(255, 255, 255, 0.04);
   color: var(--muted);
   font-family: var(--sans);
   font-size: 9.5px;
@@ -1028,12 +1211,14 @@ main {
   background: var(--accent-wash);
 }
 .badge-muted {
-  color: #9beebd;
-  border-color: rgba(74, 212, 124, 0.35);
+  color: #a7f3d0;
+  border-color: rgba(52, 211, 153, 0.4);
+  background: rgba(52, 211, 153, 0.1);
 }
 .badge-warn {
   color: var(--warn);
-  border-color: rgba(242, 184, 75, 0.45);
+  border-color: rgba(251, 191, 36, 0.45);
+  background: var(--warn-wash);
 }
 .badge-signal,
 .best-tag {
@@ -1164,9 +1349,9 @@ main {
   width: 100%;
   height: 100%;
   padding: 5px 10px;
-  background: var(--bg);
+  background: rgba(3, 6, 24, 0.35);
   border: 1px solid var(--line);
-  border-radius: var(--r-sm);
+  border-radius: var(--r-md);
   cursor: help;
 }
 .trend-label {
@@ -1187,13 +1372,13 @@ main {
   contain: size;
 }
 .trend-up {
-  border-color: rgba(74, 212, 124, 0.22);
+  border-color: rgba(52, 211, 153, 0.28);
 }
 .trend-down {
-  border-color: rgba(255, 102, 130, 0.22);
+  border-color: rgba(251, 113, 133, 0.28);
 }
 .trend-flat {
-  border-color: rgba(242, 184, 75, 0.22);
+  border-color: rgba(251, 191, 36, 0.28);
 }
 
 /* ---------- LP score ---------- */
@@ -1295,28 +1480,30 @@ main {
 .card-list {
   display: flex;
   flex-direction: column;
-  gap: var(--sp-4);
+  gap: var(--sp-5);
   padding-top: var(--sp-5);
 }
 .card-batch {
   display: flex;
   flex-direction: column;
-  gap: var(--sp-4);
+  gap: var(--sp-5);
 }
 .card-batch:empty {
   display: none;
 }
 .card {
-  background: var(--surface);
+  background: linear-gradient(180deg, rgba(255, 255, 255, 0.065), rgba(255, 255, 255, 0.04));
   border: 1px solid var(--line);
-  border-radius: var(--r-md);
+  border-radius: var(--r-lg);
+  box-shadow: inset 0 1px 0 rgba(255, 255, 255, 0.09);
   /* No transitions on anything inside: a card's first style is computed when it nears the viewport (content-visibility),
      and Chrome would then animate from the user-agent defaults (a light button face, black text) to the design. */
   content-visibility: auto;
   contain-intrinsic-size: auto 340px;
 }
 .card:hover {
-  border-color: var(--line-2);
+  border-color: var(--line-3);
+  box-shadow: inset 0 1px 0 rgba(255, 255, 255, 0.12), 0 10px 30px rgba(2, 5, 24, 0.3);
 }
 .card-skeleton {
   display: grid;
@@ -1680,9 +1867,9 @@ main {
   color: var(--text-2);
 }
 .evidence-table {
-  background: var(--bg);
+  background: rgba(3, 6, 24, 0.35);
   border: 1px solid var(--line);
-  border-radius: var(--r-sm);
+  border-radius: var(--r-md);
 }
 .evidence-table th {
   background: transparent;
@@ -1912,11 +2099,10 @@ main {
   align-items: center;
   gap: 12px;
   margin: 12px 0;
-  padding: 8px 12px;
-  border: 1px solid rgba(255, 102, 130, 0.3);
+  padding: 10px 14px;
+  border-color: rgba(251, 113, 133, 0.35);
   border-left-width: 3px;
-  border-radius: var(--r-sm);
-  background: rgba(255, 102, 130, 0.06);
+  border-radius: var(--r-md);
   font-size: var(--fs-sm);
 }
 .empty {
@@ -1939,7 +2125,7 @@ main {
   display: inline-block;
   width: 70%;
   height: 8px;
-  border-radius: 2px;
+  border-radius: var(--r-full);
   background: linear-gradient(90deg, var(--line) 0%, var(--line-2) 50%, var(--line) 100%);
   background-size: 200% 100%;
   animation: shimmer 1.4s linear infinite;
@@ -1973,8 +2159,13 @@ main {
   color: var(--text-2);
 }
 .load-next {
-  color: var(--accent-text);
+  color: var(--text);
   border-color: var(--accent-line);
+  background: linear-gradient(180deg, rgba(123, 124, 255, 0.4), rgba(123, 124, 255, 0.2));
+  box-shadow: inset 0 1px 0 rgba(255, 255, 255, 0.18);
+}
+.load-next:hover {
+  background: linear-gradient(180deg, rgba(123, 124, 255, 0.52), rgba(123, 124, 255, 0.3));
 }
 
 /* ---------- About ---------- */
@@ -2060,6 +2251,7 @@ main {
   background: var(--surface);
   border: 1px solid var(--line);
   border-radius: var(--r-md);
+  box-shadow: inset 0 1px 0 rgba(255, 255, 255, 0.08);
   color: var(--text-2);
   font-size: var(--fs-lg);
   line-height: 1.5;
@@ -2150,7 +2342,8 @@ main {
   padding: var(--sp-6) var(--sp-7);
   background: var(--surface);
   border: 1px solid var(--line);
-  border-radius: var(--r-md);
+  border-radius: var(--r-lg);
+  box-shadow: inset 0 1px 0 rgba(255, 255, 255, 0.08);
 }
 .support-panel > p:first-child {
   margin-top: 0;
@@ -2162,10 +2355,11 @@ main {
   height: 34px;
   padding: 0 16px;
   margin: 4px 0;
-  color: var(--accent-text);
-  background: var(--accent-wash);
+  color: var(--text);
+  background: linear-gradient(180deg, rgba(123, 124, 255, 0.4), rgba(123, 124, 255, 0.2));
   border: 1px solid var(--accent-line);
-  border-radius: var(--r-sm);
+  border-radius: var(--r-full);
+  box-shadow: inset 0 1px 0 rgba(255, 255, 255, 0.18);
   font-size: var(--fs-md);
   font-weight: 600;
   white-space: nowrap;
@@ -2367,10 +2561,9 @@ main {
   z-index: 5;
   width: max-content;
   max-width: min(300px, calc(100vw - 2 * var(--gutter) - 8px));
-  padding: 8px 10px;
-  background: var(--raised);
-  border: 1px solid var(--line-3);
+  padding: 9px 12px;
   border-radius: var(--r-md);
+  background: var(--glass-panel);
   color: var(--text-2);
   font-family: var(--sans);
   font-size: var(--fs-sm);
@@ -2379,7 +2572,6 @@ main {
   line-height: 1.45;
   text-transform: none;
   white-space: normal;
-  box-shadow: 0 8px 24px rgba(0, 0, 0, 0.45);
 }
 .tip.is-open .tip-panel,
 .tip:hover .tip-panel,
@@ -2471,17 +2663,28 @@ main {
 .card-range .range-mark,
 .card-range .range-tag {
   display: inline-block;
-  padding: 0 4px;
+  padding: 0 6px;
   border: 1px solid var(--line-3);
-  border-radius: var(--r-sm);
+  border-radius: var(--r-full);
+  background: rgba(255, 255, 255, 0.05);
   font-family: var(--sans);
   font-size: 9.5px;
   font-weight: 600;
   letter-spacing: 0.06em;
-  line-height: 13px;
+  line-height: 14px;
   text-transform: uppercase;
   color: var(--muted);
   vertical-align: 1px;
+}
+.card-range .range-mark {
+  color: var(--cyan);
+  border-color: rgba(34, 211, 238, 0.4);
+  background: rgba(34, 211, 238, 0.1);
+}
+.card-range .range-session {
+  color: var(--accent-text);
+  border-color: var(--accent-line);
+  background: var(--accent-wash);
 }
 .card-range .range-tag {
   margin-left: 6px;
@@ -2493,16 +2696,15 @@ main {
   flex-wrap: wrap;
   align-items: center;
   gap: var(--sp-2) var(--sp-7);
-  padding: var(--sp-3) 0 var(--sp-2);
-  margin-bottom: var(--sp-2);
-  border-bottom: 1px solid var(--line);
+  padding: var(--sp-3) var(--sp-6);
+  margin: var(--sp-5) 0 0;
+  border-radius: var(--r-full);
   font-size: var(--fs-xs);
   letter-spacing: 0.04em;
   color: var(--muted);
 }
 .market-strip:focus-visible {
   box-shadow: var(--focus-ring);
-  border-radius: var(--r-sm);
 }
 .mkt {
   display: inline-flex;
@@ -2528,7 +2730,7 @@ main {
 }
 .mkt.is-open .mkt-dot {
   background: var(--up);
-  box-shadow: 0 0 0 2px rgba(74, 212, 124, 0.18);
+  box-shadow: 0 0 0 2px rgba(52, 211, 153, 0.2);
 }
 .mkt.is-extended .mkt-dot {
   background: var(--warn);
@@ -2555,6 +2757,9 @@ main {
   .status-pill.is-refreshing .dot {
     animation: none;
   }
+  .card:hover {
+    box-shadow: inset 0 1px 0 rgba(255, 255, 255, 0.12);
+  }
 }
 
 /* ---------- Scanner bar: popovers, sort menu, filters panel, selection chip ---------- */
@@ -2571,6 +2776,8 @@ main {
 .popover-scrim {
   display: none;
 }
+/* Popovers open inside the blurred toolbar, which is their backdrop root: their own blur cannot reach the page beneath,
+   so they carry the near-opaque tint (the sheet on phones does the same). */
 .popover {
   position: absolute;
   top: calc(100% + 6px);
@@ -2578,10 +2785,8 @@ main {
   z-index: var(--z-toolbar);
   min-width: 260px;
   max-width: min(92vw, 560px);
-  background: var(--raised);
-  border: 1px solid var(--line-2);
-  border-radius: var(--r-md);
-  box-shadow: 0 8px 24px rgba(0, 0, 0, 0.45);
+  border-radius: var(--r-lg);
+  background: var(--glass-panel);
   outline: none;
 }
 .popover-right {
@@ -2596,12 +2801,13 @@ main {
   align-items: center;
   gap: 6px;
   height: var(--h-ctl);
-  padding: 0 9px 0 10px;
-  background: var(--surface);
+  padding: 0 11px 0 12px;
+  background: rgba(255, 255, 255, 0.05);
   border: 1px solid var(--line-2);
-  border-radius: var(--r-sm);
+  border-radius: var(--r-full);
   color: var(--text-2);
   font-size: var(--fs-sm);
+  font-weight: 500;
   cursor: pointer;
   white-space: nowrap;
   transition:
@@ -2612,6 +2818,7 @@ main {
 .filters-trigger:hover,
 .selection-chip:hover {
   border-color: var(--line-3);
+  background: var(--hover);
   color: var(--text);
 }
 .sort-trigger.is-set,
@@ -2645,7 +2852,6 @@ main {
   overflow: hidden;
   text-overflow: ellipsis;
   text-align: left;
-  font-family: var(--mono);
   font-weight: 600;
   letter-spacing: 0.01em;
 }
@@ -2671,10 +2877,10 @@ main {
   padding: 0 5px;
   border-radius: var(--r-full);
   background: var(--accent);
-  color: #0b0b12;
-  font-family: var(--mono);
+  color: var(--bg);
   font-size: 10.5px;
-  font-weight: 600;
+  font-weight: 700;
+  font-variant-numeric: tabular-nums;
 }
 /* Sort listbox: an overlay (never in the bar's flow), opening leftwards from the trigger so it stays inside the page; scrolls inside. */
 .sort-menu .popover {
@@ -3149,6 +3355,34 @@ main {
   cursor: help;
 }
 
+/* ---------- Long-form pages on glass: About (content sheet, sticky contents), Support, Not found ---------- */
+.about-content,
+.page.narrow > .prose,
+.page.support > .prose {
+  background: var(--glass);
+  border: 1px solid var(--glass-line);
+  box-shadow: var(--glass-edge), var(--glass-shadow);
+  border-radius: var(--r-lg);
+  padding: var(--sp-6) var(--sp-9) var(--sp-8);
+}
+.about-toc {
+  padding: var(--sp-5) var(--sp-4);
+  border-radius: var(--r-md);
+  background: rgba(255, 255, 255, 0.04);
+  border: 1px solid var(--line);
+}
+.about-toc ul {
+  border-left: 0;
+}
+.about-toc a {
+  border-left: 0;
+  border-radius: var(--r-sm);
+  padding: 5px 10px;
+}
+.about-toc a:hover {
+  background: rgba(255, 255, 255, 0.07);
+}
+
 /* ---------- Responsive ---------- */
 @media (max-width: 1280px) {
   .tagline {
@@ -3303,9 +3537,9 @@ main {
     gap: 6px 10px;
     padding: 8px 10px;
     margin: 0 0 6px;
-    background: var(--bg);
+    background: rgba(3, 6, 24, 0.3);
     border: 1px solid var(--line);
-    border-radius: var(--r-sm);
+    border-radius: var(--r-md);
   }
   .pool-row.is-primary {
     box-shadow: none;
@@ -3349,40 +3583,91 @@ main {
     --gutter: 12px;
     --h-ctl: 36px;
   }
+  :root {
+    --h-header: 64px;
+  }
+  /* The header scrolls away on phones (the docked bottom bar is the persistent chrome) so the sticky scanner bar can
+     take the top of the screen. */
   .header {
-    height: auto;
-    min-height: var(--h-header);
-    flex-wrap: wrap;
-    gap: 0 10px;
+    position: static;
+    padding-top: calc(8px + env(safe-area-inset-top));
+    height: calc(var(--h-header) + env(safe-area-inset-top));
+  }
+  .hero {
+    padding: var(--sp-5) 0 var(--sp-5);
+  }
+  .hero h1 {
+    font-size: 26px;
+  }
+  .hero-lede {
+    font-size: var(--fs-lg);
+  }
+  .summary {
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+    gap: var(--sp-4);
+    margin-bottom: var(--sp-5);
+  }
+  .summary-card {
+    min-height: 0;
+    gap: var(--sp-4);
+    padding: var(--sp-4) var(--sp-5);
+    border-radius: var(--r-md);
+  }
+  .summary-icon {
+    width: 36px;
+    height: 36px;
+    border-radius: 10px;
+  }
+  .summary-value {
+    font-size: var(--fs-2xl);
+  }
+  .header-bar {
+    gap: var(--sp-4);
+    padding: 0 6px 0 12px;
   }
   .brand {
     flex: 1 1 auto;
-    height: var(--h-header);
   }
   .status-pill {
-    height: 26px;
+    height: 30px;
   }
   .status-pill .pill-window {
     display: none;
   }
+  /* The navigation docks as a floating bottom bar; the page keeps room for it above the home indicator. */
   .nav {
-    order: 3;
-    flex: 1 1 100%;
-    height: 40px;
-    border-top: 1px solid var(--line);
+    position: fixed;
+    top: auto;
+    left: 50%;
+    bottom: calc(12px + env(safe-area-inset-bottom));
+    transform: translateX(-50%);
+    z-index: var(--z-nav);
+    margin: 0;
+    padding: 4px;
+    gap: 2px;
+    background: var(--glass);
+    border: 1px solid var(--glass-line);
+    box-shadow: var(--glass-edge), var(--glass-shadow);
+    backdrop-filter: blur(var(--blur)) saturate(160%);
+    -webkit-backdrop-filter: blur(var(--blur)) saturate(160%);
   }
   .nav a {
-    flex: 1;
+    height: 44px;
+    min-width: 88px;
     justify-content: center;
-    padding: 0 6px;
+    padding: 0 14px;
     white-space: nowrap;
   }
-  .nav a::after {
-    left: 0;
-    right: 0;
+  main {
+    padding-bottom: calc(76px + env(safe-area-inset-bottom));
   }
+  /* The toolbar is not sticky on phones and must not blur: a backdrop-filter would make it the containing block of the
+     fixed bottom sheets and their scrim. */
   .toolbar {
     position: static;
+    backdrop-filter: none;
+    -webkit-backdrop-filter: none;
+    background: var(--glass-strong);
   }
   .toolbar-primary {
     gap: var(--sp-3);
@@ -3465,11 +3750,12 @@ main {
     font-size: 11.5px;
     letter-spacing: 0.01em;
   }
-  /* Phones: the scanner bar sticks; DEX and quote fold into one chip that opens a sheet; search is an icon. */
+  /* Phones: the scanner bar sticks; DEX and quote fold into one chip that opens a sheet; search is an icon. The bar is
+     the stacking context of its sheets, so it sits above the bottom bar: an open sheet and its scrim cover the nav. */
   .scanner-bar {
     position: sticky;
     top: 0;
-    z-index: var(--z-toolbar);
+    z-index: calc(var(--z-nav) + 1);
   }
   .scanner-bar .toolbar-primary {
     flex-wrap: wrap;
@@ -3511,7 +3797,6 @@ main {
     overflow: hidden;
     text-overflow: ellipsis;
     white-space: nowrap;
-    font-family: var(--mono);
     font-weight: 600;
     font-size: 11.5px;
   }
@@ -3529,9 +3814,9 @@ main {
     place-items: center;
     width: 36px;
     height: 36px;
-    background: var(--surface);
+    background: rgba(255, 255, 255, 0.05);
     border: 1px solid var(--line-2);
-    border-radius: var(--r-sm);
+    border-radius: var(--r-full);
     color: var(--text-2);
     cursor: pointer;
   }
@@ -3585,8 +3870,10 @@ main {
     display: block;
     position: fixed;
     inset: 0;
-    z-index: calc(var(--z-toolbar) + 1);
-    background: rgba(5, 5, 10, 0.6);
+    z-index: calc(var(--z-nav) + 1);
+    background: rgba(4, 6, 20, 0.55);
+    backdrop-filter: blur(6px);
+    -webkit-backdrop-filter: blur(6px);
   }
   .popover {
     position: fixed;
@@ -3594,17 +3881,20 @@ main {
     left: 0;
     right: 0;
     bottom: 0;
-    z-index: calc(var(--z-toolbar) + 2);
+    z-index: calc(var(--z-nav) + 2);
     max-width: none;
     max-height: 82dvh;
     overflow: auto;
-    border-radius: var(--r-md) var(--r-md) 0 0;
+    border-radius: var(--r-xl) var(--r-xl) 0 0;
     border-bottom: 0;
-    padding-bottom: env(safe-area-inset-bottom);
+    padding-bottom: calc(env(safe-area-inset-bottom) + 8px);
+    background: var(--glass-panel);
   }
   .sort-menu .popover,
   .filters-menu .popover,
   .selection-menu .popover {
+    left: 0;
+    right: 0;
     min-width: 0;
     max-height: 82dvh;
   }
