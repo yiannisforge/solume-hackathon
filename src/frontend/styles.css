@@ -3763,11 +3763,13 @@ main {
   .card-pools {
     padding: var(--sp-4);
   }
-  /* Tablet: the table stays a table. The pool label takes the first line (full width), the figures the second. */
+  /* Up to 960 px (unfolded foldables, portrait tablets, large phones): two lines per pool — the identity with the
+     link icons at the right, then the five labelled figures across the width. Both template rows name six columns:
+     a row one name short would invalidate the whole template and stack every cell on the same spot. */
   .pool-row {
-    grid-template-columns: repeat(6, minmax(0, 1fr)) 118px;
+    grid-template-columns: repeat(5, minmax(0, 1fr)) 118px;
     grid-template-areas:
-      'pair pair pair pair pair pair links'
+      'pair pair pair pair pair links'
       'vol fees tvl score turn turn';
     gap: 2px 8px;
     padding: 6px var(--sp-3);
@@ -3870,30 +3872,52 @@ main {
   }
 }
 /* Phones: two-row header, folded filters, stacked cards with paired score tiles. */
-@media (max-width: 760px) {
-  .market-strip {
-    flex-wrap: nowrap;
-    overflow-x: auto;
-    scrollbar-width: none;
-    gap: var(--sp-2) var(--sp-6);
-    margin: 0 calc(-1 * var(--gutter)) var(--sp-2);
-    padding-left: var(--gutter);
-    padding-right: var(--gutter);
+/* Up to 1100 px the Live pill reads on two lines and the summary tiles sit two by two: four tiles truncate their
+   supporting text below that, and a one-line pill carrying the measurement window would meet the centred nav. */
+@media (max-width: 1100px) {
+  .summary {
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+    gap: var(--sp-4);
+    margin-bottom: var(--sp-5);
   }
-  .market-strip::-webkit-scrollbar {
+  .summary-sub {
+    white-space: normal;
+  }
+  /* Two lines up to 1100 px (the window text would otherwise meet the centred nav): the status (dot, "Live · 24s", refresh glyph), then the measurement window under it when the
+     timeframe has one; a single line otherwise. */
+  .status-pill {
+    display: inline-grid;
+    justify-items: end;
+    row-gap: 3px;
+    height: auto;
+    min-height: 30px;
+    padding: 6px 10px;
+  }
+  .status-pill .pill-window {
+    display: block;
+    font-size: 10.5px;
+    line-height: 1;
+  }
+  .status-pill .pill-sep,
+  .status-pill .pill-desk {
     display: none;
   }
-  :root {
-    --gutter: 12px;
-    --h-ctl: 36px;
+  .status-pill .pill-phone {
+    display: inline;
   }
+}
+/* Compact chrome up to 960 px — phones, unfolded foldables and portrait tablets (CSS viewport width only, no device
+   detection): the header scrolls away, the navigation docks as a bottom bar, the scanner bar is the one sticky glass
+   bar, the quote filter is a chip with an anchored popover, sort and filters open as sheets. The desktop chrome
+   (sticky floating pill, centred nav, inline segmented controls) needs more than this width to fit its content. */
+@media (max-width: 960px) {
   :root {
     --h-header: 64px;
     /* A touch more tint under the lighter phone blur, so nothing stays readable through the bars. */
     --glass-bar: rgba(9, 13, 36, 0.9);
   }
-  /* The header scrolls away on phones (the docked bottom bar is the persistent chrome) so the sticky scanner bar can
-     take the top of the screen. */
+  /* The header scrolls away (the docked bottom bar is the persistent chrome) so the sticky scanner bar can take the
+     top of the screen: one sticky glass bar, nothing for cards to show through around a floating pill. */
   .header {
     position: static;
     padding-top: calc(8px + env(safe-area-inset-top));
@@ -3920,65 +3944,12 @@ main {
     backdrop-filter: blur(14px) saturate(130%);
     -webkit-backdrop-filter: blur(14px) saturate(130%);
   }
-  .hero {
-    padding: var(--sp-5) 0 var(--sp-5);
-  }
-  .hero h1 {
-    font-size: 26px;
-  }
-  .hero-lede {
-    font-size: var(--fs-lg);
-  }
-  .summary {
-    grid-template-columns: repeat(2, minmax(0, 1fr));
-    gap: var(--sp-4);
-    margin-bottom: var(--sp-5);
-  }
-  .summary-card {
-    min-height: 0;
-    gap: var(--sp-4);
-    padding: var(--sp-4) var(--sp-5);
-    border-radius: var(--r-md);
-  }
-  .summary-icon {
-    width: 36px;
-    height: 36px;
-    border-radius: 10px;
-  }
-  .summary-value {
-    font-size: var(--fs-2xl);
-  }
-  .summary-sub {
-    white-space: normal;
-  }
   .header-bar {
     gap: var(--sp-4);
     padding: 0 6px 0 12px;
   }
   .brand {
     flex: 1 1 auto;
-  }
-  /* Two lines on phones: the status (dot, "Live · 24s", refresh glyph), then the measurement window under it when the
-     timeframe has one; a single line otherwise. */
-  .status-pill {
-    display: inline-grid;
-    justify-items: end;
-    row-gap: 3px;
-    height: auto;
-    min-height: 30px;
-    padding: 6px 10px;
-  }
-  .status-pill .pill-window {
-    display: block;
-    font-size: 10.5px;
-    line-height: 1;
-  }
-  .status-pill .pill-sep,
-  .status-pill .pill-desk {
-    display: none;
-  }
-  .status-pill .pill-phone {
-    display: inline;
   }
   /* The navigation docks as a floating bottom bar; the page keeps room for it above the home indicator. */
   .nav {
@@ -4007,7 +3978,7 @@ main {
   main {
     padding-bottom: calc(76px + env(safe-area-inset-bottom));
   }
-  /* The toolbar is not sticky on phones (the scanner bar is); its glass layer is a pseudo-element, so the fixed bottom
+  /* The toolbar is not sticky here (the scanner bar is); its glass layer is a pseudo-element, so the fixed bottom
      sheets and their scrim are never contained by a filter. */
   .toolbar {
     position: static;
@@ -4061,7 +4032,7 @@ main {
     white-space: normal;
     line-height: 1.2;
   }
-  /* Phones: the three primary groups each take a full row (label above a full-width segment), 40 px targets, no horizontal scroll. */
+  /* The three primary groups each take a full row (label above a full-width segment), 40 px targets, no horizontal scroll. */
   .filter-group {
     flex: 1 1 100%;
     flex-direction: column;
@@ -4088,8 +4059,8 @@ main {
     font-size: 11.5px;
     letter-spacing: 0.01em;
   }
-  /* Phones: the scanner bar sticks; DEX and quote fold into one chip that opens a sheet; search is an icon. The bar is
-     the stacking context of its sheets, so it sits above the bottom bar: an open sheet and its scrim cover the nav. */
+  /* The scanner bar sticks; DEX and quote fold into one chip; search is an icon. The bar is the stacking context of
+     its sheets, so it sits above the bottom bar: an open sheet and its scrim cover the nav. */
   .scanner-bar {
     position: sticky;
     top: env(safe-area-inset-top, 0px);
@@ -4301,6 +4272,48 @@ main {
     min-width: 0;
     height: 40px;
     justify-content: center;
+  }
+}
+/* Phones: denser type, one-column cards, the market strip as a scrolling line. */
+@media (max-width: 760px) {
+  .market-strip {
+    flex-wrap: nowrap;
+    overflow-x: auto;
+    scrollbar-width: none;
+    gap: var(--sp-2) var(--sp-6);
+    margin: 0 calc(-1 * var(--gutter)) var(--sp-2);
+    padding-left: var(--gutter);
+    padding-right: var(--gutter);
+  }
+  .market-strip::-webkit-scrollbar {
+    display: none;
+  }
+  :root {
+    --gutter: 12px;
+    --h-ctl: 36px;
+  }
+  .hero {
+    padding: var(--sp-5) 0 var(--sp-5);
+  }
+  .hero h1 {
+    font-size: 26px;
+  }
+  .hero-lede {
+    font-size: var(--fs-lg);
+  }
+  .summary-card {
+    min-height: 0;
+    gap: var(--sp-4);
+    padding: var(--sp-4) var(--sp-5);
+    border-radius: var(--r-md);
+  }
+  .summary-icon {
+    width: 36px;
+    height: 36px;
+    border-radius: 10px;
+  }
+  .summary-value {
+    font-size: var(--fs-2xl);
   }
   /* The score matrix spans the card. */
   .card-lp,

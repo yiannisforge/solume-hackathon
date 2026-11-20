@@ -191,7 +191,7 @@ describe('mobile refinements: seven pool columns, the two-line Live pill, the iP
     expect(rule('.pool-row')).toContain('grid-template-columns: minmax(250px, 2fr) 84px 76px 84px 132px 66px 124px');
     expect(styles.match(/\n\.pool-row \{/g)).toHaveLength(1); // one base definition, nothing overriding it later
     expect(styles).toMatch(/max-width: 1280px\) \{\n {2}\.pool-row \{\n {4}grid-template-columns: minmax\(200px, 1\.6fr\) 76px 64px 76px 100px 60px 118px;/);
-    expect(styles).toMatch(/\.pool-row \{\n {4}grid-template-columns: repeat\(6, minmax\(0, 1fr\)\) 118px;\n {4}grid-template-areas:\n {6}'pair pair pair pair pair pair links'\n {6}'vol fees tvl score turn turn';/);
+    expect(styles).toMatch(/\.pool-row \{\n {4}grid-template-columns: repeat\(5, minmax\(0, 1fr\)\) 118px;\n {4}grid-template-areas:\n {6}'pair pair pair pair pair links'\n {6}'vol fees tvl score turn turn';/);
   });
 
   it('the Live pill: a status line plus the measurement window; phones stack them as "5M pools · 13:00–13:05 UTC"', () => {
@@ -227,5 +227,37 @@ describe('mobile refinements: seven pool columns, the two-line Live pill, the iP
     expect(phone).toMatch(/\n {2}\.selection-menu \.popover \{\n {4}position: absolute;\n {4}top: calc\(100% \+ 6px\);/);
     expect(phone).toMatch(/\n {2}\.selection-chip \{\n {4}flex: 0 0 auto;/);
     expect(phone).toMatch(/\n {2}\.quote-mark\.is-on \.seg-mark \{\n {4}opacity: 1;/);
+  });
+});
+
+describe('intermediate widths (unfolded foldables, portrait tablets): one layout per CSS viewport width', () => {
+  it('every grid-template-areas template is valid: each row names the same number of columns (an uneven template is ignored and stacks every cell)', () => {
+    const templates = [...styles.matchAll(/grid-template-areas:\s*((?:'[^']*'\s*)+);/g)];
+    expect(templates.length).toBeGreaterThan(10);
+    for (const m of templates) {
+      const rows = [...m[1]!.matchAll(/'([^']*)'/g)].map((r) => r[1]!.trim().split(/\s+/).length);
+      expect(new Set(rows).size, m[0]).toBe(1);
+    }
+  });
+
+  it('the compact chrome applies up to 960 px (not only phones): static header, bottom nav, sticky scanner bar, Quote chip, sheets', () => {
+    const at = styles.indexOf('Compact chrome up to 960 px');
+    expect(at).toBeGreaterThan(0);
+    const block = styles.slice(styles.indexOf('@media (max-width: 960px) {', at), styles.indexOf('\n}\n', at));
+    for (const s of ['\n  .header {\n    position: static;', '\n  .nav {\n    position: fixed;', '\n  .scanner-bar {\n    position: sticky;', '\n  .inline-only {\n    display: none !important;', '\n  .phone-only {\n    display: inline-flex !important;', '\n  .selection-menu .popover {\n    position: absolute;', '\n  .popover {\n    position: fixed;', '\n  .toolbar {\n    position: static;', '\n  .app::after {']) expect(block, s).toContain(s);
+    // Phone-only density stays at 760: the gutter, the hero and the market strip as a scrolling line.
+    const phoneAt = styles.indexOf('Phones: denser type');
+    const phone = styles.slice(styles.indexOf('@media (max-width: 760px) {', phoneAt), styles.indexOf('\n}\n', phoneAt));
+    for (const s of ['\n  :root {\n    --gutter: 12px;', '\n  .hero h1 {', '\n  .market-strip {\n    flex-wrap: nowrap;']) expect(phone, s).toContain(s);
+    expect(block).not.toContain('--gutter: 12px');
+  });
+
+  it('up to 1100 px: two summary columns with wrapping supporting text, and the two-line Live pill', () => {
+    const at = styles.indexOf('@media (max-width: 1100px) {');
+    expect(at).toBeGreaterThan(0);
+    const block = styles.slice(at, styles.indexOf('\n}\n', at));
+    expect(block).toContain('\n  .summary {\n    grid-template-columns: repeat(2, minmax(0, 1fr));');
+    expect(block).toContain('\n  .summary-sub {\n    white-space: normal;');
+    expect(block).toContain('\n  .status-pill {\n    display: inline-grid;');
   });
 });
