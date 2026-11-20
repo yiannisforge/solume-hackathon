@@ -512,9 +512,19 @@ main {
   background: var(--warn);
   animation: pulse 1.2s ease-in-out infinite;
 }
+.status-pill .pill-main {
+  display: inline-flex;
+  align-items: center;
+  gap: 8px;
+}
+/* The measurement window: " · 5M pools measure 13:00–13:05 UTC" on the same line on wide screens; phones show it as a
+   second line reading "5M pools · 13:00–13:05 UTC" (the separators are swapped by CSS, the text is the same data). */
 .status-pill .pill-window {
   color: var(--muted);
   font-variant-numeric: tabular-nums;
+}
+.status-pill .pill-phone {
+  display: none;
 }
 @keyframes pulse {
   50% {
@@ -1978,7 +1988,8 @@ main {
 }
 .pool-row {
   display: grid;
-  grid-template-columns: minmax(230px, 2fr) 80px 70px 80px 132px 60px minmax(130px, 1fr);
+  /* Pool · Volume · Fees · TVL · LP Score · Vol/TVL · links (four 24 px service icons, 6 px apart: 114 px). */
+  grid-template-columns: minmax(250px, 2fr) 84px 76px 84px 132px 66px 124px;
   align-items: center;
   gap: 0 10px;
   min-height: var(--h-row);
@@ -3577,9 +3588,6 @@ main {
 }
 
 /* ---------- Pool rows: seven columns, venue + quote label, state lines, freshness ---------- */
-.pool-row {
-  grid-template-columns: minmax(250px, 2fr) 84px 76px 84px 132px 66px 64px 118px;
-}
 .pool-quote {
   font-family: var(--mono);
   font-weight: 600;
@@ -3680,7 +3688,7 @@ main {
 /* ---------- Responsive ---------- */
 @media (max-width: 1280px) {
   .pool-row {
-    grid-template-columns: minmax(200px, 1.6fr) 76px 64px 76px 100px 60px 112px;
+    grid-template-columns: minmax(200px, 1.6fr) 76px 64px 76px 100px 60px 118px;
   }
   .pool-row .lp-meter-sm {
     display: none;
@@ -3757,7 +3765,7 @@ main {
   }
   /* Tablet: the table stays a table. The pool label takes the first line (full width), the figures the second. */
   .pool-row {
-    grid-template-columns: repeat(6, minmax(0, 1fr)) 110px;
+    grid-template-columns: repeat(6, minmax(0, 1fr)) 118px;
     grid-template-areas:
       'pair pair pair pair pair pair links'
       'vol fees tvl score turn turn';
@@ -3881,6 +3889,8 @@ main {
   }
   :root {
     --h-header: 64px;
+    /* A touch more tint under the lighter phone blur, so nothing stays readable through the bars. */
+    --glass-bar: rgba(9, 13, 36, 0.9);
   }
   /* The header scrolls away on phones (the docked bottom bar is the persistent chrome) so the sticky scanner bar can
      take the top of the screen. */
@@ -3888,6 +3898,27 @@ main {
     position: static;
     padding-top: calc(8px + env(safe-area-inset-top));
     height: calc(var(--h-header) + env(safe-area-inset-top));
+  }
+  /* Installed on an iPhone (standalone, translucent status bar): the page runs under the status bar and the Dynamic
+     Island. A fixed band in the page colour covers that strip, so nothing scrolls under the island, and the sticky
+     scanner bar stops below it. In a Safari tab the inset is 0 (Safari's own chrome holds the status bar). */
+  .app::after {
+    content: '';
+    position: fixed;
+    top: 0;
+    left: 0;
+    right: 0;
+    height: env(safe-area-inset-top, 0px);
+    z-index: calc(var(--z-nav) + 3);
+    pointer-events: none;
+    background: var(--bg);
+  }
+  /* Lighter glass on phones: a 24 px blur with saturation reads as a smear over dense cards on an iPhone; the tint
+     and the rounded bars are unchanged. */
+  .toolbar::before,
+  .nav {
+    backdrop-filter: blur(14px) saturate(130%);
+    -webkit-backdrop-filter: blur(14px) saturate(130%);
   }
   .hero {
     padding: var(--sp-5) 0 var(--sp-5);
@@ -3917,6 +3948,9 @@ main {
   .summary-value {
     font-size: var(--fs-2xl);
   }
+  .summary-sub {
+    white-space: normal;
+  }
   .header-bar {
     gap: var(--sp-4);
     padding: 0 6px 0 12px;
@@ -3924,11 +3958,27 @@ main {
   .brand {
     flex: 1 1 auto;
   }
+  /* Two lines on phones: the status (dot, "Live · 24s", refresh glyph), then the measurement window under it when the
+     timeframe has one; a single line otherwise. */
   .status-pill {
-    height: 30px;
+    display: inline-grid;
+    justify-items: end;
+    row-gap: 3px;
+    height: auto;
+    min-height: 30px;
+    padding: 6px 10px;
   }
   .status-pill .pill-window {
+    display: block;
+    font-size: 10.5px;
+    line-height: 1;
+  }
+  .status-pill .pill-sep,
+  .status-pill .pill-desk {
     display: none;
+  }
+  .status-pill .pill-phone {
+    display: inline;
   }
   /* The navigation docks as a floating bottom bar; the page keeps room for it above the home indicator. */
   .nav {
@@ -4042,7 +4092,7 @@ main {
      the stacking context of its sheets, so it sits above the bottom bar: an open sheet and its scrim cover the nav. */
   .scanner-bar {
     position: sticky;
-    top: 0;
+    top: env(safe-area-inset-top, 0px);
     z-index: calc(var(--z-nav) + 1);
   }
   .scanner-bar .toolbar-primary {
@@ -4074,12 +4124,43 @@ main {
     height: 36px;
   }
   .selection-chip {
-    flex: 1 1 auto;
-    min-width: 0;
+    flex: 0 0 auto;
     height: 36px;
+    gap: 7px;
+    padding: 0 9px 0 12px;
   }
-  .selection-chip .ctl-label {
-    display: none;
+  .selection-label {
+    font-weight: 600;
+    font-size: 11.5px;
+    letter-spacing: 0.02em;
+  }
+  /* The two quote marks beside the label: lit for a selected quote, dimmed for one switched off. */
+  .quote-marks {
+    display: inline-flex;
+    gap: 3px;
+  }
+  .quote-mark {
+    display: inline-grid;
+    place-items: center;
+    width: 18px;
+    height: 18px;
+    border-radius: 50%;
+    background: rgba(255, 255, 255, 0.06);
+  }
+  .quote-mark .seg-mark {
+    width: 12px;
+    height: 12px;
+    border-radius: 50%;
+    opacity: 0.35;
+    filter: saturate(0);
+  }
+  .quote-mark.is-on {
+    background: rgba(123, 124, 255, 0.3);
+    box-shadow: inset 0 1px 0 rgba(255, 255, 255, 0.2);
+  }
+  .quote-mark.is-on .seg-mark {
+    opacity: 1;
+    filter: none;
   }
   .selection-text {
     overflow: hidden;
@@ -4169,12 +4250,29 @@ main {
     background: var(--glass-panel);
   }
   .sort-menu .popover,
-  .filters-menu .popover,
-  .selection-menu .popover {
+  .filters-menu .popover {
     left: 0;
     right: 0;
     min-width: 0;
     max-height: 82dvh;
+  }
+  /* The quote selector: two toggles need no sheet, so it is a small glass popover anchored under its chip (a tap
+     outside, Escape or Done closes it; focus moves in and back as for every popover). */
+  .selection-menu .popover-scrim {
+    display: none;
+  }
+  .selection-menu .popover {
+    position: absolute;
+    top: calc(100% + 6px);
+    left: 0;
+    right: auto;
+    bottom: auto;
+    width: min(300px, calc(100vw - 2 * var(--gutter)));
+    min-width: 0;
+    max-height: none;
+    padding-bottom: 0;
+    border-radius: var(--r-lg);
+    border-bottom: 1px solid var(--glass-line);
   }
   .sort-option {
     height: 40px;

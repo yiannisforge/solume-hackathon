@@ -204,11 +204,25 @@ export function MarketsPage() {
             label={multiDex ? 'DEX and pool quote' : 'Pool quote'}
             className="selection-menu phone-only"
             trigger={(attrs) => (
-              <button type="button" className={`selection-chip ${narrowed ? 'is-set' : ''}`.trim()} {...attrs}>
-                <span className="ctl-label" aria-hidden="true">
-                  {multiDex ? 'DEX · Quote' : 'Quote'}
-                </span>
-                <span className="selection-text">{narrowed ?? (multiDex ? 'All DEXes · SOL + USDC' : 'SOL + USDC')}</span>
+              <button
+                type="button"
+                className={`selection-chip ${narrowed ? 'is-set' : ''}`.trim()}
+                aria-label={`${multiDex ? 'DEX and pool quote' : 'Pool quote'}: ${narrowed ?? (multiDex ? 'all DEXes, SOL and USDC' : 'SOL and USDC')}`}
+                {...attrs}
+              >
+                <span className="selection-label">{multiDex ? 'DEX · Quote' : 'Quote'}</span>
+                {multiDex ? (
+                  <span className="selection-text">{narrowed ?? 'All DEXes · SOL + USDC'}</span>
+                ) : (
+                  /* The selection as the two quote marks: lit when that quote's pools are shown, dimmed when not. */
+                  <span className="quote-marks" aria-hidden="true">
+                    {QUOTE_OPTIONS.map((o) => (
+                      <span key={o.value} className={`quote-mark ${quotes.includes(o.value) ? 'is-on' : ''}`.trim()}>
+                        {o.icon}
+                      </span>
+                    ))}
+                  </span>
+                )}
                 <Icon name="chevron-down" size={12} />
               </button>
             )}

@@ -113,7 +113,7 @@ export function AssetBatch({ filterKey, offset, params, timeframe, openMint, onT
         if (p.stale) stale = true;
         take(p.liveAt);
         const w = p.windows?.[shown.timeframe];
-        if (!window && w && !w.partial && p.liveAt !== null) window = { label: `${TIMEFRAME_SHORT[shown.timeframe]} pools measure`, start: w.start, end: w.end };
+        if (!window && w && !w.partial && p.liveAt !== null) window = { label: `${TIMEFRAME_SHORT[shown.timeframe]} pools`, start: w.start, end: w.end };
       }
     }
     reportLive(key, { oldestAt: oldest, refreshing: waiting, stale, window });

@@ -46,10 +46,16 @@ export function reportLive(key: string, part: LivePart | null): void {
 /** "14:30–14:35 UTC" */
 export const utcRange = (startS: number, endS: number) => `${new Date(startS * 1000).toISOString().slice(11, 16)}–${new Date(endS * 1000).toISOString().slice(11, 16)} UTC`;
 
-/** The measurement window to show beside the indicator (the first part reporting one). */
+/** The measurement window beside the indicator (the first part reporting one): "5M pools measure 13:00–13:05 UTC". */
 export function windowLabel(list: LivePart[]): string | null {
+  const w = windowParts(list);
+  return w ? `${w.what} measure ${w.when}` : null;
+}
+
+/** The same window as its two parts ("5M pools", "13:00–13:05 UTC"), for the pill's two-line phone layout. */
+export function windowParts(list: LivePart[]): { what: string; when: string } | null {
   const w = list.find((p) => p.window)?.window;
-  return w ? `${w.label} ${utcRange(w.start, w.end)}` : null;
+  return w ? { what: w.label, when: utcRange(w.start, w.end) } : null;
 }
 
 export function useLiveParts(): LivePart[] {

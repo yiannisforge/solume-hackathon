@@ -36,8 +36,9 @@ function nyse(markets: MarketStatusResponse | null): MarketStatusView | null {
 
 /**
  * The four tiles above the scanner. Every figure is one the list response already carries for the current selection:
- * the asset count, the live token volume, the assets with a live snapshot — and the New York session from the market
- * status the strip below already polls. Nothing here is estimated or invented.
+ * the asset count, the live token volume, the assets with a live snapshot — and the US market session (NYSE / NASDAQ,
+ * the one the underlying prices follow) from the market status the strip below already polls. Nothing here is
+ * estimated or invented.
  */
 export function SummaryCards({
   stats,
@@ -89,21 +90,21 @@ export function SummaryCards({
       />
       <Card
         icon="clock"
-        label="New York"
+        label="US markets"
         value={ny ? ny.phaseLabel : '—'}
         valueClass={ny ? (ny.phase === 'open' ? 'is-up' : ny.phase === 'closed' ? 'is-muted' : undefined) : 'is-muted'}
         sub={
           ny ? (
             <>
               <span className={`mkt-dot ${nyClass}`} aria-hidden="true" />
-              {localClock(now, ny.timeZone)} {ny.exchange}
+              NYSE / NASDAQ · {localClock(now, ny.timeZone)} ET
               {ny.note ? ` · ${ny.note}` : ''}
             </>
           ) : (
             'market status loading'
           )
         }
-        title={ny ? `${ny.exchange} (${ny.timeZone}): ${ny.phaseLabel}${ny.note ? ` · ${ny.note}` : ''} · ${nySource}. The underlying stocks' market session; the market strip below lists every tracked exchange.` : 'Market status not loaded yet.'}
+        title={ny ? `US stock market session — NYSE / NASDAQ (${ny.timeZone}): ${ny.phaseLabel}${ny.note ? ` · ${ny.note}` : ''} · ${nySource}. The session the underlying stock prices follow (pre-market, open, after-hours or closed); the market strip below lists every tracked exchange with its local time.` : 'Market status not loaded yet.'}
       />
     </div>
   );

@@ -3,7 +3,7 @@ import { Icon, type IconName } from './components/Icon';
 import { navigate, usePathname } from './hooks/useRouter';
 import { useNow } from './hooks/useNow';
 import { DexesProvider, TokenMarketProvider, useAppConfig } from './lib/dexes';
-import { liveLabel, useLiveParts, windowLabel } from './lib/live';
+import { liveLabel, useLiveParts, windowLabel, windowParts } from './lib/live';
 import { requestRefresh, useRefresh } from './lib/refresh';
 import { AboutPage } from './pages/AboutPage';
 import { MarketsPage } from './pages/MarketsPage';
@@ -42,6 +42,7 @@ export function StatusPill() {
   if (parts.length === 0) return null;
   const state = liveLabel(parts, now);
   const win = windowLabel(parts);
+  const winParts = windowParts(parts);
   const label = busy ? 'Refreshing…' : state.label;
   return (
     <button
@@ -52,10 +53,22 @@ export function StatusPill() {
       title={`Press to fetch the current figures now (the selected timeframe, filters and sort stay as they are). Live · Xs = data freshness: every pool value on screen was fetched by Solume's background jobs within the last 60 seconds (X = the oldest); token prices, volume and change follow the token-market schedule (each card says when a figure is stale). Updating = not fetched yet. Stale = a refresh is late or failing: the last valid values stay visible with their fetch time.${win ? ` ${win}: the Meteora pool figures at 5M / 15M / 30M measure the last 1 / 3 / 6 complete 5-minute intervals, which ended before the fetch — not a rolling window ending now.` : ''}`}
       onClick={() => requestRefresh()}
     >
-      <span className="dot" />
-      <span className="pill-label">{label}</span>
-      {win && !busy ? <span className="pill-window"> · {win}</span> : null}
-      <Icon name="refresh" size={13} className="pill-refresh" />
+      <span className="pill-main">
+        <span className="dot" />
+        <span className="pill-label">{label}</span>
+        <Icon name="refresh" size={13} className="pill-refresh" />
+      </span>
+      {/* One line on wide screens (" · 5M pools measure 13:00–13:05 UTC"); phones show the window under the status as
+          "5M pools · 13:00–13:05 UTC" — the CSS swaps the separators, the figures are the same. */}
+      {winParts && !busy ? (
+        <span className="pill-window">
+          <span className="pill-sep"> · </span>
+          {winParts.what}
+          <span className="pill-desk"> measure </span>
+          <span className="pill-phone"> · </span>
+          {winParts.when}
+        </span>
+      ) : null}
     </button>
   );
 }

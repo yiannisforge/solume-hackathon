@@ -9,7 +9,7 @@ import { renderToStaticMarkup } from 'react-dom/server';
 import { describe, expect, it } from 'vitest';
 import type { MarketStatusResponse } from '../src/shared/underlying';
 import { SiteHeader, StatusPill } from '../src/frontend/App';
-import { reportLive } from '../src/frontend/lib/live';
+import { reportLive, windowParts } from '../src/frontend/lib/live';
 import { SummaryCards } from '../src/frontend/components/SummaryCards';
 import { DexesProvider, TokenMarketProvider, tokenMarketView } from '../src/frontend/lib/dexes';
 
@@ -58,18 +58,20 @@ describe('summary tiles: four glass cards from the list response and the market 
       ),
     );
 
-  it('asset count, timeframe token volume, live count and the New York session — every value traceable, its meaning in the tooltip', () => {
+  it('asset count, timeframe token volume, live count and the US market session — every value traceable, its meaning in the tooltip', () => {
     const html = render();
     expect(html.match(/class="summary-card/g)).toHaveLength(4);
     expect(html).toContain('<span class="summary-label">Assets</span><span class="summary-value">199</span><span class="summary-sub">all tracked pools</span>');
     expect(html).toContain('<span class="summary-label">5M token volume</span><span class="summary-value">$348k</span><span class="summary-sub">Jupiter · 150 live</span>');
     expect(html).toContain('<span class="summary-label">Live now</span><span class="summary-value">150</span><span class="summary-sub">of 199 assets refreshed</span>');
-    expect(html).toContain('<span class="summary-label">New York</span><span class="summary-value is-up">OPEN</span>');
+    expect(html).toContain('<span class="summary-label">US markets</span><span class="summary-value is-up">OPEN</span>');
+    expect(html).toMatch(/<span class="summary-sub"><span class="mkt-dot is-open" aria-hidden="true"><\/span>NYSE \/ NASDAQ · \d\d:\d\d ET<\/span>/);
+    expect(html).toContain('title="US stock market session — NYSE / NASDAQ (America/New_York): OPEN · Alpaca trading calendar.');
     expect(html).toContain('title="Assets with at least one eligible pool on Meteora quoted in SOL or USDC."');
     expect(html).toContain('title="Sum of the current Jupiter token-level volume for the selected timeframe over 150 assets');
     expect(html).toContain('Alpaca trading calendar');
     // The session tile's icon is a clock, not a globe.
-    expect(html).toContain('<span class="summary-label">New York</span>');
+    expect(html).toContain('<span class="summary-label">US markets</span>');
     expect(html).toMatch(/<path d="M12 2a10 10 0 1 0 0 20 10 10 0 0 0 0-20zM12 7v5\.5l3\.5 2"/);
     expect(html).not.toMatch(/M12 2c3 3\.5 3 16\.5 0 20/);
   });
@@ -127,9 +129,9 @@ describe('stylesheet: the glass foundation', () => {
     // The sheets are fixed to the viewport: the phone toolbar must not blur (a backdrop-filter ancestor would contain them),
     // the header scrolls away, and the sticky scanner bar (the sheets' stacking context) sits above the bottom bar.
     expect(phone).toMatch(/\n {2}\.toolbar \{\n {4}position: static;\n {2}\}/);
-    expect(phone).toMatch(/\n {2}\.sort-menu \.popover,\n {2}\.filters-menu \.popover,\n {2}\.selection-menu \.popover \{\n {4}left: 0;\n {4}right: 0;/);
+    expect(phone).toMatch(/\n {2}\.sort-menu \.popover,\n {2}\.filters-menu \.popover \{\n {4}left: 0;\n {4}right: 0;/);
     expect(phone).toMatch(/\n {2}\.header \{\n {4}position: static;/);
-    expect(phone).toMatch(/\n {2}\.scanner-bar \{\n {4}position: sticky;\n {4}top: 0;\n {4}z-index: calc\(var\(--z-nav\) \+ 1\);/);
+    expect(phone).toMatch(/\n {2}\.scanner-bar \{\n {4}position: sticky;\n {4}top: env\(safe-area-inset-top, 0px\);\n {4}z-index: calc\(var\(--z-nav\) \+ 1\);/);
   });
 
   it('honours reduced motion', () => {
@@ -181,5 +183,49 @@ describe('refinements: opaque sticky bars, the refresh pill, high / low lines, t
     const ring = rule('.token-ring');
     for (const d of ['width: 44px', 'padding: 2px', 'border: 2px solid transparent', 'linear-gradient(var(--ring-gap), var(--ring-gap)) padding-box', '#9945ff', '#14f195', 'border-box']) expect(ring).toContain(d);
     expect(rule('.token-icon-lg')).toContain('width: 36px');
+  });
+});
+
+describe('mobile refinements: seven pool columns, the two-line Live pill, the iPhone safe area, the Quote chip', () => {
+  it('the pool table has exactly seven tracks at every width — no track left from the removed Fees/TVL column, room for the four link icons', () => {
+    expect(rule('.pool-row')).toContain('grid-template-columns: minmax(250px, 2fr) 84px 76px 84px 132px 66px 124px');
+    expect(styles.match(/\n\.pool-row \{/g)).toHaveLength(1); // one base definition, nothing overriding it later
+    expect(styles).toMatch(/max-width: 1280px\) \{\n {2}\.pool-row \{\n {4}grid-template-columns: minmax\(200px, 1\.6fr\) 76px 64px 76px 100px 60px 118px;/);
+    expect(styles).toMatch(/\.pool-row \{\n {4}grid-template-columns: repeat\(6, minmax\(0, 1fr\)\) 118px;\n {4}grid-template-areas:\n {6}'pair pair pair pair pair pair links'\n {6}'vol fees tvl score turn turn';/);
+  });
+
+  it('the Live pill: a status line plus the measurement window; phones stack them as "5M pools · 13:00–13:05 UTC"', () => {
+    const now = Date.now();
+    const window = { label: '5M pools', start: 1_792_674_000, end: 1_792_674_300 };
+    reportLive('mobile-test', { oldestAt: now - 5_400, refreshing: false, window });
+    try {
+      const html = renderToStaticMarkup(createElement(StatusPill));
+      expect(html).toContain('<span class="pill-main"><span class="dot"></span><span class="pill-label">Live · 5s</span><svg class="icon pill-refresh"');
+      expect(html).toContain('<span class="pill-window"><span class="pill-sep"> · </span>5M pools<span class="pill-desk"> measure </span><span class="pill-phone"> · </span>13:00–13:05 UTC</span>');
+    } finally {
+      reportLive('mobile-test', null);
+    }
+    expect(windowParts([{ oldestAt: now, refreshing: false, window }])).toEqual({ what: '5M pools', when: '13:00–13:05 UTC' });
+    expect(rule('.status-pill .pill-phone')).toContain('display: none');
+    const phone = styles.slice(styles.indexOf('Phones: two-row header'));
+    expect(phone).toMatch(/\n {2}\.status-pill \{\n {4}display: inline-grid;/);
+    expect(phone).toMatch(/\n {2}\.status-pill \.pill-window \{\n {4}display: block;/);
+    expect(phone).toMatch(/\n {2}\.status-pill \.pill-sep,\n {2}\.status-pill \.pill-desk \{\n {4}display: none;/);
+    expect(phone).toMatch(/\n {2}\.status-pill \.pill-phone \{\n {4}display: inline;/);
+  });
+
+  it('iPhone: the sticky scanner bar starts below the safe area, a fixed band covers the status-bar strip, the phone glass blurs less', () => {
+    const phone = styles.slice(styles.indexOf('Phones: two-row header'));
+    expect(phone).toMatch(/\n {2}\.app::after \{\n(?:.*\n)*? {4}height: env\(safe-area-inset-top, 0px\);\n {4}z-index: calc\(var\(--z-nav\) \+ 3\);/);
+    expect(phone).toMatch(/\n {2}\.toolbar::before,\n {2}\.nav \{\n {4}backdrop-filter: blur\(14px\) saturate\(130%\);/);
+    expect(phone).toMatch(/\n {2}\.header \{\n {4}position: static;\n {4}padding-top: calc\(8px \+ env\(safe-area-inset-top\)\);/);
+  });
+
+  it('phones: the Quote chip opens a small anchored popover (no scrim, not a sheet); sort and filters stay sheets', () => {
+    const phone = styles.slice(styles.indexOf('Phones: two-row header'));
+    expect(phone).toMatch(/\n {2}\.selection-menu \.popover-scrim \{\n {4}display: none;/);
+    expect(phone).toMatch(/\n {2}\.selection-menu \.popover \{\n {4}position: absolute;\n {4}top: calc\(100% \+ 6px\);/);
+    expect(phone).toMatch(/\n {2}\.selection-chip \{\n {4}flex: 0 0 auto;/);
+    expect(phone).toMatch(/\n {2}\.quote-mark\.is-on \.seg-mark \{\n {4}opacity: 1;/);
   });
 });

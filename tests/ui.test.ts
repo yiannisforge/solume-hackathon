@@ -409,7 +409,7 @@ describe('Markets UI (cards)', () => {
     expect(liveLabel([{ oldestAt: now - 5_000, refreshing: true }], now).label).toBe('Updating…');
     expect(liveLabel([{ oldestAt: null, refreshing: false }], now).label).toBe('Updating…');
     // Fetch freshness vs measurement window: at 5M the indicator also names the complete interval the pools measure.
-    expect(windowLabel([{ oldestAt: now - 5_000, refreshing: false, window: { label: '5M pools measure', start: 1_792_674_000, end: 1_792_674_300 } }])).toBe('5M pools measure 13:00–13:05 UTC');
+    expect(windowLabel([{ oldestAt: now - 5_000, refreshing: false, window: { label: '5M pools', start: 1_792_674_000, end: 1_792_674_300 } }])).toBe('5M pools measure 13:00–13:05 UTC');
     expect(windowLabel([{ oldestAt: now - 5_000, refreshing: false }])).toBeNull();
   });
 
