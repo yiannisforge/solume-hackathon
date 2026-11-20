@@ -27,9 +27,9 @@
     }
   ],
 
-  // Live market data (≤ 60 s) for what is on screen: one Durable Object keeps
-  // current values in memory and refreshes the visible Markets page and expanded
-  // assets every 15–25 s while someone is viewing (no D1 writes per refresh).
+  // Live market data (≤ 60 s): one Durable Object keeps current values in memory and
+  // refreshes every tracked pool centrally every 30 s in the background, whether or not
+  // anyone is viewing; requests only read that cache (no D1 writes per refresh).
   "durable_objects": {
     "bindings": [{ "name": "LIVE", "class_name": "LiveMarket" }]
   },

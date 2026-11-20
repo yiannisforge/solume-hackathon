@@ -37,6 +37,7 @@ const LINKS = {
   superstate: 'https://superstate.com/',
   prestocks: 'https://prestocks.com/',
   rwaSonar: 'https://rwasonar.com/',
+  tokensXyz: 'https://tokens.xyz/',
   jupiterVerified: 'https://station.jup.ag/',
 };
 
@@ -429,13 +430,14 @@ function faqGroups(dexes: readonly string[], tmLabel: string): FaqGroup[] {
           ),
         },
         {
-          q: 'How is Fees/TVL (previously labelled “Yield”) calculated?',
+          q: 'What is the fee-efficiency input of the LP Score (fees ÷ TVL)?',
           a: (
             <>
-              LP fees for the selected timeframe ÷ the pool’s current total liquidity (TVL), shown as a percentage — for example $1,240 of 1H fees
-              on $682k of TVL = 0.18 %. It is calculated by Solume, uses the whole pool’s TVL (not just the active bins), is specific to the timeframe
-              and is <strong>not annualised</strong> and not projected. It is a pool-wide historical ratio, not an individual LP’s realised return,
-              which depends on the price range chosen, time in range, impermanent loss and transfer fees.
+              LP fees for the selected timeframe ÷ the pool’s current total liquidity (TVL) — for example $1,240 of 1H fees on $682k of TVL = 0.18 %.
+              It is the largest input of the LP Score (45 % of the weight, as a percentile among peers) and appears in the score’s tooltip; it is not
+              shown as a column. Solume calculates it from the pool’s whole TVL (not just the active bins), for the selected timeframe only — it is{' '}
+              <strong>not annualised</strong>, not projected, and a pool-wide ratio rather than an individual LP’s realised return, which depends on
+              the price range chosen, time in range, impermanent loss and transfer fees.
             </>
           ),
         },
@@ -497,9 +499,9 @@ function faqGroups(dexes: readonly string[], tmLabel: string): FaqGroup[] {
           q: 'What does “Independent” mean?',
           a: (
             <>
-              No first-party listing was found, but enough trusted independent registries list the exact mint — currently RWA Sonar together with
-              Jupiter’s verified “rwa” token tag. Solume shows a diamond mark and the words <em>Verified (independent)</em>. Heuristics alone never
-              produce a verified label.
+              No first-party listing was found, but enough trusted independent registries list the exact mint: tokens.xyz on its own, or RWA Sonar
+              together with Jupiter’s verified “rwa” token tag. Solume shows a diamond mark and the words <em>Verified (independent)</em>. Heuristics
+              alone never produce a verified label.
             </>
           ),
         },
@@ -749,8 +751,9 @@ export function AboutPage() {
               </p>
               <dl className="about-rows">
                 <Row term="Inputs">
-                  Four figures for the selected timeframe: LP fees ÷ TVL (fee efficiency), volume ÷ TVL (turnover), absolute LP fees, absolute volume.
-                  TVL is the pool’s current total liquidity.
+                  Four figures for the selected timeframe: LP fees ÷ TVL (<strong>fee efficiency</strong> — the largest input, visible in the score’s
+                  tooltip rather than as a column), volume ÷ TVL (turnover, the Vol/TVL column), absolute LP fees, absolute volume. TVL is the pool’s
+                  current total liquidity, not the liquidity in the active bins; the ratio is for the timeframe only and is never annualised.
                 </Row>
                 <Row term="Method">
                   Each input is turned into a 0–100 mid-rank percentile among the pools of that DEX that traded (volume &gt; 0) in the timeframe, then
@@ -803,17 +806,18 @@ export function AboutPage() {
                 <Row term="Fees">
                   LP-attributable trading fees earned by the pool in the same window, as reported by Meteora (Meteora’s protocol share is excluded).
                   The 5M–6H figures are summed from Meteora’s 5-minute fee history. <em>≈</em> marks an estimate (volume × fixed fee rate), used only
-                  when a fixed-fee DAMM v2 pool reports volume but no fee; dynamic-fee pools, including every DLMM pool, are never estimated.
+                  when a fixed-fee DAMM v2 pool reports volume but no fee; dynamic-fee pools, including every DLMM pool, are never estimated. The LP
+                  Score applies Meteora’s observed LP share to such an estimate, so the row’s ≈ figure can read slightly higher than the score’s input.
                 </Row>
                 <Row term="TVL">
                   The pool’s current total liquidity (total value locked) at the last refresh — the same on every timeframe; the timeframe changes the
                   activity compared against it, never the liquidity itself.
                 </Row>
-                <Row term="LP Score">The pool’s own score for the timeframe (above), with its percentile breakdown in the tooltip.</Row>
-                <Row term="Fees/TVL">
-                  <span id="about-fees-tvl" /> LP fees for the selected timeframe ÷ current TVL, as a percentage — calculated by Solume from the two
-                  columns before it. It uses the whole pool’s TVL, not the active bins, and is <strong>not annualised</strong>. It is a pool-wide
-                  historical ratio for that window, not an individual LP’s realised return. Shown only when the pool holds at least $100 of liquidity.
+                <Row term="LP Score">
+                  <span id="about-fees-tvl" /> The pool’s own score for the timeframe (above), with its inputs in the tooltip — including the fee
+                  efficiency (LP fees for the selected timeframe ÷ current TVL, as a percentage) that Solume calculates from the Fees and TVL columns.
+                  That ratio is not shown as a column: it is the score’s largest input, a pool-wide ratio for the window, not annualised and not an
+                  individual LP’s realised return.
                 </Row>
                 <Row term="Vol/TVL">
                   Volume for the selected timeframe ÷ current TVL (for example 2.4x): how hard the liquidity is working. A high ratio tends to mean
@@ -836,8 +840,8 @@ export function AboutPage() {
                   <em>Verification details</em>.
                 </Row>
                 <Row term="Verified (independent)">
-                  No first-party listing, but enough trusted independent registries list the exact mint (currently RWA Sonar together with Jupiter’s
-                  verified “rwa” tag). Shown with a diamond mark. Heuristics alone never verify an asset; unverified tokens are not listed.
+                  No first-party listing, but enough trusted independent registries list the exact mint (tokens.xyz alone, or RWA Sonar together with
+                  Jupiter’s verified “rwa” tag). Shown with a diamond mark. Heuristics alone never verify an asset; unverified tokens are not listed.
                 </Row>
                 <Row term="Transfer fee">
                   Read from the mint’s Token-2022 transfer-fee extension on-chain and rechecked within 6 hours for active assets: the current fee as a
@@ -895,7 +899,7 @@ export function AboutPage() {
                   </>,
                   <>Pool listings per asset, each pool’s TVL, rolling 1H and 24H volume and LP fees, token prices, pool configuration, and 5-minute volume/fee history.</>,
                   <>Venue data (Meteora’s own figures for its pools).</>,
-                  <>Pool Volume, Fees, TVL, Fees/TVL, Vol/TVL, LP Score, pool discovery.</>,
+                  <>Pool Volume, Fees, TVL, Vol/TVL, LP Score, pool discovery.</>,
                   <>
                     5M/15M/30M are fixed complete 5-minute intervals, not rolling. The history pass runs once per bucket. Pool values are live for 60 s and
                     withdrawn after 15 minutes without a refresh.
@@ -937,12 +941,13 @@ export function AboutPage() {
                 ],
                 [
                   <>
-                    Independent registries: <Ext href={LINKS.rwaSonar}>RWA Sonar</Ext>, <Ext href={LINKS.jupiterVerified}>Jupiter verified tokens</Ext> (“rwa” tag)
+                    Independent registries: <Ext href={LINKS.tokensXyz}>tokens.xyz</Ext>, <Ext href={LINKS.rwaSonar}>RWA Sonar</Ext>,{' '}
+                    <Ext href={LINKS.jupiterVerified}>Jupiter verified tokens</Ext> (“rwa” tag)
                   </>,
                   <>Lists of real-world-asset mints they recognise.</>,
                   <>Third-party registries.</>,
-                  <>“Verified (independent)” when both list a mint that no issuer catalogue lists.</>,
-                  <>Corroboration only; neither can override an issuer. Re-read every 55 minutes (Jupiter) and 6 hours (RWA Sonar).</>,
+                  <>“Verified (independent)” for a mint no issuer catalogue lists: tokens.xyz alone, or RWA Sonar together with the Jupiter tag.</>,
+                  <>Corroboration only; none can override an issuer. Re-read every 55 minutes (Jupiter), 6 hours (RWA Sonar, tokens.xyz).</>,
                 ],
                 [
                   <>Solume’s exchange calendar</>,
@@ -956,7 +961,8 @@ export function AboutPage() {
             <dl className="about-rows">
               <Row term="Upstream vs derived">
                 Price, change, token volume, pool volume, fees, TVL, stock quotes and bars are <strong>upstream figures</strong> shown as reported.
-                Fees/TVL, Vol/TVL, LP Score, the premium/discount, the price trend, both high/low pairs and every “live / stale” mark are{' '}
+                Vol/TVL, the LP Score and its fee-efficiency input, the premium/discount, the price trend, both high/low pairs and every “live /
+                stale” mark are{' '}
                 <strong>Solume’s own calculations</strong> from those figures. <em>≈</em> always marks an estimate or a partial window.
               </Row>
               <Row term="Not used">
@@ -982,7 +988,7 @@ export function AboutPage() {
                 ['Token volume', yes, no, no, yes, yes, yes],
                 ['Pool volume', <>1 bucket</>, <>3 buckets</>, <>6 buckets</>, <>Rolling</>, <>72 + current</>, <>Rolling</>],
                 ['Pool fees', <>1 bucket</>, <>3 buckets</>, <>6 buckets</>, <>Rolling</>, <>72 + current</>, <>Rolling</>],
-                ['Fees/TVL · Vol/TVL', yes, yes, yes, yes, yes, yes],
+                ['Vol/TVL', yes, yes, yes, yes, yes, yes],
                 ['LP Score', <>Per bucket</>, <>Per bucket</>, <>Per bucket</>, <>Every min</>, <>Per bucket</>, <>Every 5 min</>],
                 ['Price trend', yes, yes, yes, yes, yes, yes],
                 ['On-chain H / L', yes, yes, yes, yes, yes, yes],
@@ -1072,8 +1078,8 @@ export function AboutPage() {
           <Section id="risks" title="Risks and limitations" lede="What the figures cannot tell you, and what can go wrong.">
             <dl className="about-rows">
               <Row term="Providing liquidity">
-                An LP position earns fees only while trades route through it, and its value changes with the price of both tokens. A high LP Score or a
-                high Fees/TVL figure describes the recent past of the whole pool; it is not a forecast and not what any individual position earned.
+                An LP position earns fees only while trades route through it, and its value changes with the price of both tokens. A high LP Score
+                describes the recent past of the whole pool relative to its peers; it is not a forecast and not what any individual position earned.
               </Row>
               <Row term="Impermanent loss">
                 When the token’s price moves relative to its quote, the pool rebalances the position into the weaker asset; withdrawing then realises

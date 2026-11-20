@@ -613,10 +613,11 @@ describe('LP score UI', () => {
     expect(line).toContain('class="pool-row is-primary"');
     expect(line).not.toMatch(/>Top USDC<|>BEST USDC</);
     expect(line).toMatch(/class="lp-score lp-t1 ">91</);
-    // LP yield and Vol/TVL follow the selected timeframe: 1H fees $68 / $10k, 1H volume $20k / $10k.
-    expect(line).toContain('>0.68%<');
+    // Vol/TVL follows the selected timeframe: 1H volume $20k / $10k. (The fee ÷ TVL ratio stays in the score's tooltip.)
     expect(line).toContain('>2.0x<');
-    for (const h of ['Pool', 'Volume', 'Fees', 'TVL', 'LP Score', 'Fees/TVL', 'Vol/TVL']) expect(line).toContain(`>${h}<`);
+    expect(line).not.toContain('>0.68%<');
+    for (const h of ['Pool', 'Volume', 'Fees', 'TVL', 'LP Score', 'Vol/TVL']) expect(line).toContain(`>${h}<`);
+    expect(line).not.toMatch(/>Fees\/TVL<|>Yield</); // the fee ÷ TVL ratio is an LP Score input, not a column
     const cell = renderToStaticMarkup(
       createElement(BestLpCell, { best: { address: 'x', family: 'meteora', dexName: 'Meteora', pair: 'TTWO/USDC', info: null, lp: score({ score: 92 }) }, timeframe: '1h', ready: true }),
     );

@@ -1978,7 +1978,7 @@ main {
 }
 .pool-row {
   display: grid;
-  grid-template-columns: minmax(230px, 2fr) 80px 70px 80px 132px 66px 60px minmax(130px, 1fr) 60px 118px;
+  grid-template-columns: minmax(230px, 2fr) 80px 70px 80px 132px 60px minmax(130px, 1fr);
   align-items: center;
   gap: 0 10px;
   min-height: var(--h-row);
@@ -3680,7 +3680,7 @@ main {
 /* ---------- Responsive ---------- */
 @media (max-width: 1280px) {
   .pool-row {
-    grid-template-columns: minmax(200px, 1.6fr) 76px 64px 76px 100px 60px 60px 112px;
+    grid-template-columns: minmax(200px, 1.6fr) 76px 64px 76px 100px 60px 112px;
   }
   .pool-row .lp-meter-sm {
     display: none;
@@ -3760,7 +3760,7 @@ main {
     grid-template-columns: repeat(6, minmax(0, 1fr)) 110px;
     grid-template-areas:
       'pair pair pair pair pair pair links'
-      'vol fees tvl score yield turn turn';
+      'vol fees tvl score turn turn';
     gap: 2px 8px;
     padding: 6px var(--sp-3);
   }
@@ -3778,9 +3778,6 @@ main {
   }
   .pool-row > [data-label='LP Score'] {
     grid-area: score;
-  }
-  .pool-row > [data-label='Fees/TVL'] {
-    grid-area: yield;
   }
   .pool-row > [data-label='Vol/TVL'] {
     grid-area: turn;
@@ -3831,7 +3828,7 @@ main {
     grid-template-areas:
       'pair pair pair'
       'vol fees tvl'
-      'score yield turn'
+      'score turn turn'
       'links links links';
     gap: 6px 10px;
     padding: 8px 10px;

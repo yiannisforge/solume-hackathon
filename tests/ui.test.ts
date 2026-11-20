@@ -205,8 +205,8 @@ describe('Markets UI (cards)', () => {
     expect(html).toContain('bin step 10'); // in the row tooltip, not the row
     expect(html).not.toContain('in other pools');
     expect(html).toContain('View other pools (4)');
-    for (const h of ['Pool', 'Volume', 'Fees', 'TVL', 'LP Score', 'Fees/TVL', 'Vol/TVL']) expect(html).toContain(`>${h}<`);
-    expect(html).not.toMatch(/>Pool info<|>Updated<|>Liquidity<|>LP Yield</); // (the token's own Links row in the details stays)
+    for (const h of ['Pool', 'Volume', 'Fees', 'TVL', 'LP Score', 'Vol/TVL']) expect(html).toContain(`>${h}<`);
+    expect(html).not.toMatch(/>Pool info<|>Updated<|>Liquidity<|>LP Yield<|>Yield<|>Fees\/TVL</); // (the token's own Links row in the details stays)
     // The score matrix names the pool each score comes from, even when it is not a visible row.
     const hidden = card('6h', asset({ bestLpSol: best('P-OTHER', 'TTWO / SOL', 91) }));
     expect(hidden).toContain('title="TTWO / SOL · Meteora');
@@ -449,7 +449,7 @@ describe('About page and site chrome', () => {
     for (const q of [
       'What is Solume?', 'Is Solume free?', 'Can I trade or provide liquidity directly through Solume?', 'Which DEXes does Solume track?', 'What are tokenised stocks?', 'Are tokenised stocks the same as owning shares?',
       'Why are some values missing on the 15-minute and 30-minute timeframes?', 'Why do some metrics show a dash (—)?', 'Why is the token price different from the underlying stock price?', 'Why does the underlying price sometimes stop updating?', 'Why do prices change when the US stock market is closed?', 'What does SAMPLED mean next to the on-chain high / low?', 'Why are on-chain highs/lows different from Nasdaq highs/lows?', 'Why do some assets have no underlying price?', 'How frequently does Solume update?', 'What does the Live indicator mean?', 'Why does manually refreshing not always change the values?',
-      'What is Meteora DLMM?', 'What is DAMM v2?', 'What is the difference between SOL and USDC pools?', 'What does LP Score mean?', 'How is LP Score calculated?', 'What do pool fees represent?', 'How is Fees/TVL (previously labelled “Yield”) calculated?', 'Why can a pool show high volume but relatively low TVL?', 'Does a high LP Score mean a pool is safe?', 'Can I lose money providing liquidity?',
+      'What is Meteora DLMM?', 'What is DAMM v2?', 'What is the difference between SOL and USDC pools?', 'What does LP Score mean?', 'How is LP Score calculated?', 'What do pool fees represent?', 'What is the fee-efficiency input of the LP Score (fees ÷ TVL)?', 'Why can a pool show high volume but relatively low TVL?', 'Does a high LP Score mean a pool is safe?', 'Can I lose money providing liquidity?',
       'What does “Issuer” verified mean?', 'What does “Independent” mean?', 'What is a transfer fee?', 'Why are some assets marked private or pre-IPO?', 'Why is an asset or pool missing?', 'Where does Solume obtain its data?',
     ]) expect(about, q).toContain(`<summary>${q}</summary>`);
   });
@@ -461,15 +461,17 @@ describe('About page and site chrome', () => {
     expect(text).toContain('A score is published only when at least 20 pools of that DEX traded in the selected timeframe');
     expect(text).toContain('0 – 100');
     expect(text).toContain('at least $100 of liquidity');
-    // Fees/TVL is documented as Solume's own, non-annualised, pool-wide ratio on total TVL.
-    expect(text).toContain('LP fees for the selected timeframe ÷ current TVL, as a percentage — calculated by Solume');
+    // The fee-efficiency ratio is documented as an LP Score input (not a column): Solume's own, non-annualised, on total TVL.
+    expect(text).toContain('LP fees for the selected timeframe ÷ current TVL, as a percentage');
+    expect(text).toContain('That ratio is not shown as a column');
     expect(text).toContain('not annualised');
-    expect(text).toContain('not the active bins');
+    expect(text).toContain('not the liquidity in the active bins');
+    expect(about).not.toContain('<dt>Fees/TVL</dt>');
     // Timeframe availability is stated from the implementation: no token window at 15M / 30M, bucketed pool windows.
     expect(text).toContain('reports 5M, 1H, 6H and 24H windows only');
     expect(text).toContain('the last 1, 3 and 6 complete buckets');
     // Data sources name the real providers and nothing dormant as active.
-    for (const s of ['Jupiter Tokens API', 'Meteora data API', 'Alpaca Markets', 'Solana RPC', 'xStocks (Backed)', 'Backpack', 'Ondo', 'Superstate', 'PreStocks', 'RWA Sonar']) expect(text).toContain(s);
+    for (const s of ['Jupiter Tokens API', 'Meteora data API', 'Alpaca Markets', 'Solana RPC', 'xStocks (Backed)', 'Backpack', 'Ondo', 'Superstate', 'PreStocks', 'tokens.xyz', 'RWA Sonar']) expect(text).toContain(s);
     expect(about).not.toMatch(/GMGN[^<]*(data source|provider)/);
     expect(about).toContain('switched off and is never blended in');
   });

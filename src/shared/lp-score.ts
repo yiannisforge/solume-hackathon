@@ -2,14 +2,16 @@
  * LP Opportunity Score: how attractive a pool is to an LP right now, relative to
  * every other scoreable eligible pool Solume sees for the selected timeframe.
  *
- *   lpFeeYield    = LP fees (timeframe) / liquidity       (dominant: 65 %)
- *   turnoverRatio = volume (timeframe)  / liquidity       (25 %)
- *   volume        = volume (timeframe), absolute          (10 %, so microscopic
- *                   pools with one trade cannot dominate on ratios alone)
+ *   feeYield = LP fees (timeframe) / current TVL     45 %  (fee efficiency; the largest single factor)
+ *   turnover = volume (timeframe)  / current TVL     20 %
+ *   fees     = LP fees (timeframe), absolute         25 %  (a few dollars on a tiny pool cannot outrank pools that pay LPs)
+ *   volume   = volume (timeframe), absolute          10 %
  *
- * Each metric is turned into a 0–100 mid-rank percentile across the whole
- * scoreable universe (never a page, filter or one asset), then weighted. It is
- * a relative ranking, not a profitability estimate or probability.
+ * Each input is turned into a 0–100 mid-rank percentile among the scoreable pools of the SAME DEX family that traded
+ * (volume > 0) in the timeframe — never a page, filter or one asset, and never across DEXes — then weighted and
+ * rounded (LP_WEIGHTS). A scoreable pool needs valid volume and LP fees and at least MIN_SCORE_LIQUIDITY_USD of
+ * liquidity; a ranking is published only once at least LP_MIN_UNIVERSE_POOLS pools traded. It is a relative ranking,
+ * not a profitability estimate or probability.
  */
 
 import { dexFamily } from './eligibility';

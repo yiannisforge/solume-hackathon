@@ -142,7 +142,7 @@ export interface LivePool {
   quoteMint: string;
   volume: Record<Timeframe, number | null>;
   fees: Partial<Record<Timeframe, FeeValue>> | null;
-  /** Exact [start, end) behind windows built from the DEX's history buckets (Meteora 5m / 6h). */
+  /** Exact [start, end) behind windows built from the DEX's history buckets (Meteora 5m / 15m / 30m / 6h). */
   windows: Partial<Record<Timeframe, WindowBounds>> | null;
   liquidityUsd: number | null;
   basePriceUsd: number | null;

@@ -16,13 +16,15 @@
  *                                                per-bucket volume, LP fees and protocol fees
  *
  * Meteora's own windows are 30m/1h/2h/4h/12h/24h for volume and fees, so 1h and
- * 24h are native rolling figures. 5m and 6h come from the pool's 5-minute history
- * buckets, which carry the fees actually collected in each bucket (LP `fees`,
- * `protocol_fees` separately): 5m = the last complete bucket, 6h = the 72
- * consecutive complete buckets before it — volume and fees over the same
- * interval, with explicit start/end. Nothing is estimated from a fee rate; a
- * fixed-fee DAMM v2 pool only falls back to volume × rate (labelled ≈) when the
- * history cannot be fetched.
+ * 24h are native rolling figures (its rolling 30m is deliberately not used). 5m,
+ * 15m, 30m and 6h come from the pool's 5-minute history buckets, which carry the
+ * fees actually collected in each bucket (LP `fees`, `protocol_fees` separately):
+ * 5m / 15m / 30m = the last 1 / 3 / 6 complete buckets, 6h = the 72 complete
+ * buckets before them plus the in-progress one — volume and fees over the same
+ * interval, with explicit start/end. Nothing is estimated from a fee rate for a
+ * dynamic-fee pool (every DLMM pool); a fixed-fee DAMM v2 pool with a volume but
+ * no reported fee for a window shows volume × rate (labelled ≈) on the row, and
+ * the LP Score uses that estimate × the pool's observed LP share.
  *
  * Boundary semantics (measured 2026-10-22): both `start_time` and `end_time`
  * snap down to a bucket boundary. Buckets are whole: a mid-bucket start returns

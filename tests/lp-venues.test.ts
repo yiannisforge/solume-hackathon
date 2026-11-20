@@ -958,7 +958,9 @@ describe('LP Score rankings run in the background, with no user session', () => 
     ['orca', O_USDC, /orca/],
   ] as const) {
     it(`${family} rankings refresh with zero Markets requests: every timeframe, on its cadence, from its own HTTP API and the collector's windows`, async () => {
-      let t = Date.now();
+      // Start one minute into a 5-minute bucket: the +30 s steps below must not open a new Meteora bucket, whose history
+      // pass would (by design) re-rank the bucket timeframes at that moment and reset their cadence clock.
+      let t = Date.now() - (Date.now() % 300_000) + 60_000;
       let reads = 0;
       const windows: Windows = (a, n) => (reads++, complete(ALL_WINDOWS)(a, n));
       const { core, calls } = await seed({ windows, now: () => t, request: false });

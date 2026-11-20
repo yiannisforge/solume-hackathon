@@ -8,7 +8,8 @@
  * scanned one asset at a time (Raydium, Orca) stay adaptive: assets that Jupiter shows
  * trading are re-scanned every 30 minutes, quieter ones every 6 hours, dormant ones
  * never (until they trade).
- * Refresh follows each pool's own refresh tier (busy pools every minute).
+ * Background D1 refresh follows each pool's own tier (refresh-policy.ts: hot every 5 min, warm 15, cold 60); the
+ * live values on screen come from the Durable Object's central 30 s pass, not from here.
  */
 import { runBatched, withD1Retry } from '../db/events';
 import { marketStateStatement, refreshScheduleStatement, sourceEnrichmentStatement } from '../db/pools';

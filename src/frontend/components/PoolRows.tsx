@@ -11,7 +11,7 @@ import { formatDate, formatUsdCompact } from '../lib/format';
 import { liveOnly } from '../lib/live';
 import { Badge, ServiceLink } from './common';
 import { Icon } from './Icon';
-import { LpScoreCell, formatTurnover, formatYield } from './LpScore';
+import { LpScoreCell, formatTurnover } from './LpScore';
 import { StateText, type VenueState } from './LpMatrix';
 
 const hhmm = (unixS: number) => new Date(unixS * 1000).toISOString().slice(11, 16);
@@ -182,13 +182,13 @@ export function NewPoolBadge({ pool }: { pool: PoolView }) {
   return pool.isNew ? <Badge title={`First eligible pool for this asset on ${pool.familyName} (last 24 h)`}>NEW POOL</Badge> : null;
 }
 
-/** Selected-timeframe LP fees / liquidity and volume / liquidity of a visible pool (needs ≥ $100 of liquidity). */
+/** Selected-timeframe volume / liquidity of a visible pool (needs ≥ $100 of liquidity). The fee ÷ TVL ratio is an
+ *  input of the LP Score (lp.feeYield, in its tooltip) and is not a column. */
 function poolRatios(p: PoolView, tf: Timeframe) {
   const liq = p.liquidityUsd;
-  if (liq === null || liq < 100) return { yieldPct: null, turnover: null, estimated: false };
-  const fee = p.fees[tf];
+  if (liq === null || liq < 100) return { turnover: null };
   const vol = p.volumes[tf];
-  return { yieldPct: fee ? fee.usd / liq : null, turnover: vol === null ? null : vol / liq, estimated: fee?.estimated ?? false };
+  return { turnover: vol === null ? null : vol / liq };
 }
 
 /** A Raydium / Orca pool outside the live observation set: 5M / 1H / 6H stay —, never extrapolated. */
@@ -293,9 +293,6 @@ export function PoolHead({ timeframe, pools = [] }: { timeframe: Timeframe; pool
       <span role="columnheader" className="num" title={`LP Opportunity Score over the last ${tf}, relative to ${scoreScope}`}>
         LP Score
       </span>
-      <span role="columnheader" className="num" title={`${tf} LP fees ÷ the pool's current total liquidity (TVL), as a percentage: a pool-wide ratio for the selected timeframe, not annualised and not an individual LP's realised return`}>
-        Fees/TVL
-      </span>
       <span role="columnheader" className="num" title={`${tf} volume / current liquidity (TVL)`}>
         Vol/TVL
       </span>
@@ -383,13 +380,6 @@ export const PoolRow = memo(function PoolRow({ pool, timeframe, now, lpReady = t
       </span>
       <span className="num" role="cell" data-label="LP Score">
         <LpScoreCell lp={p.lp} timeframe={timeframe} ready={p.family === 'meteora' ? lpReady : true} transferFee={transferFee} liquidityUsd={p.liquidityUsd} reason={p.lpReason} />
-      </span>
-      <span className="num" role="cell" data-label="Fees/TVL">
-        {r.yieldPct === null ? (
-          <span className="muted">—</span>
-        ) : (
-          <span title={`${tf} LP fees ÷ current total TVL (${r.estimated ? 'fees estimated from volume × the fixed fee rate; ' : ''}not annualised; a pool-wide ratio, not an individual LP's return)`}>{`${r.estimated ? '≈' : ''}${formatYield(r.yieldPct)}`}</span>
-        )}
       </span>
       <span className="num" role="cell" data-label="Vol/TVL">
         {r.turnover === null ? <span className="muted">—</span> : <span title={`${tf} volume / current liquidity (TVL)`}>{formatTurnover(r.turnover)}</span>}
