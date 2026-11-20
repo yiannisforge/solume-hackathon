@@ -3913,8 +3913,8 @@ main {
 @media (max-width: 960px) {
   :root {
     --h-header: 64px;
-    /* A touch more tint under the lighter phone blur, so nothing stays readable through the bars. */
-    --glass-bar: rgba(9, 13, 36, 0.9);
+    /* More tint under the lighter blur, so nothing beneath the one sticky bar ghosts through on a dense card. */
+    --glass-bar: rgba(9, 13, 36, 0.94);
   }
   /* The header scrolls away (the docked bottom bar is the persistent chrome) so the sticky scanner bar can take the
      top of the screen: one sticky glass bar, nothing for cards to show through around a floating pill. */
