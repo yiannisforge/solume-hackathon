@@ -205,7 +205,7 @@ describe('Markets UI (cards)', () => {
     expect(html).toContain('bin step 10'); // in the row tooltip, not the row
     expect(html).not.toContain('in other pools');
     expect(html).toContain('View other pools (4)');
-    for (const h of ['Pool', 'Volume', 'Fees', 'TVL', 'LP Score', 'Yield', 'Vol/TVL']) expect(html).toContain(`>${h}<`);
+    for (const h of ['Pool', 'Volume', 'Fees', 'TVL', 'LP Score', 'Fees/TVL', 'Vol/TVL']) expect(html).toContain(`>${h}<`);
     expect(html).not.toMatch(/>Pool info<|>Updated<|>Liquidity<|>LP Yield</); // (the token's own Links row in the details stays)
     // The score matrix names the pool each score comes from, even when it is not a visible row.
     const hidden = card('6h', asset({ bestLpSol: best('P-OTHER', 'TTWO / SOL', 91) }));
@@ -427,52 +427,51 @@ describe('About page and site chrome', () => {
   const about = renderToStaticMarkup(createElement(AboutPage));
   const text = about.replace(/<[^>]+>/g, ' ').replace(/\s+/g, ' ');
 
-  it('semantic headings: one h1, then one h2 per section in reading order', () => {
+  it('semantic headings: one h1, one h2 per section in reading order, h3 sub-topics; a searchable FAQ of native disclosure elements', () => {
     expect((about.match(/<h1/g) ?? []).length).toBe(1);
     const h2s = [...about.matchAll(/<h2 id="about-[a-z]+">([^<]+)<\/h2>/g)].map((m) => m[1]);
-    expect(h2s).toEqual(['What is Solume?', 'How to use Solume', 'LP Score', 'Timeframes', 'Token volume vs pool volume', 'Tracked DEX pools', 'Liquidity (TVL)', 'Verification', 'Transfer fees', 'Live data', 'Underlying market intelligence', 'What happens when stock markets are closed?', 'Disclaimer']);
-    expect(about).not.toContain('<h3');
-    expect((about.match(/<section class="about-section" aria-labelledby="about-/g) ?? []).length).toBe(13);
-    expect((about.match(/<ol class="about-steps">/g) ?? []).length).toBe(1);
-    expect((about.match(/<li>/g) ?? []).length).toBe(5); // the five "how to use" steps
+    expect(h2s).toEqual(['What is Solume?', 'Understanding the dashboard', 'Data sources', 'Timeframes and availability', 'Freshness and accuracy', 'Risks and limitations', 'FAQ']);
+    expect((about.match(/<section class="about-section" aria-labelledby="about-/g) ?? []).length).toBe(7);
+    const h3s = [...about.matchAll(/<h3>([^<]+)<\/h3>/g)].map((m) => m[1]);
+    expect(h3s).toEqual(['Asset overview', 'Highs and lows', 'LP Score', 'Pool table', 'Labels, badges, verification and the toolbar', 'General', 'Data and timeframes', 'Liquidity pools', 'Verification and coverage']);
+    // Tables carry a caption and column headers; cells carry their column name for the phone layout.
+    expect(about.match(/<table class="about-table about-table-[a-z]+"><caption>/g)).toHaveLength(3);
+    expect(about).toContain('<th scope="col">5M</th>');
+    expect(about).toMatch(/<td data-label="5M">/);
+    // The FAQ: every entry is a details/summary pair, keyboard-operable without script; the search box is labelled.
+    const faq = (about.match(/<details class="faq-item"><summary>/g) ?? []).length;
+    expect(faq).toBeGreaterThanOrEqual(36);
+    expect(about).toContain('<span class="ctl-label">Search the FAQ</span><input type="search"');
+    expect(text).toContain(`${faq} questions`);
   });
 
-  it('LP Score: a relative ranking with the 45 / 20 / 25 / 10 weights and the 20-pool minimum population, 0–100, no promise of profit, independent SOL / USDC scores, fees shown separately', () => {
+  it('the required FAQ questions are all present', () => {
+    for (const q of [
+      'What is Solume?', 'Is Solume free?', 'Can I trade or provide liquidity directly through Solume?', 'Which DEXes does Solume track?', 'What are tokenised stocks?', 'Are tokenised stocks the same as owning shares?',
+      'Why are some values missing on the 15-minute and 30-minute timeframes?', 'Why do some metrics show a dash (—)?', 'Why is the token price different from the underlying stock price?', 'Why does the underlying price sometimes stop updating?', 'Why do prices change when the US stock market is closed?', 'What does SAMPLED mean next to the on-chain high / low?', 'Why are on-chain highs/lows different from Nasdaq highs/lows?', 'Why do some assets have no underlying price?', 'How frequently does Solume update?', 'What does the Live indicator mean?', 'Why does manually refreshing not always change the values?',
+      'What is Meteora DLMM?', 'What is DAMM v2?', 'What is the difference between SOL and USDC pools?', 'What does LP Score mean?', 'How is LP Score calculated?', 'What do pool fees represent?', 'How is Fees/TVL (previously labelled “Yield”) calculated?', 'Why can a pool show high volume but relatively low TVL?', 'Does a high LP Score mean a pool is safe?', 'Can I lose money providing liquidity?',
+      'What does “Issuer” verified mean?', 'What does “Independent” mean?', 'What is a transfer fee?', 'Why are some assets marked private or pre-IPO?', 'Why is an asset or pool missing?', 'Where does Solume obtain its data?',
+    ]) expect(about, q).toContain(`<summary>${q}</summary>`);
+  });
+
+  it('LP Score: a relative ranking with the 45 / 20 / 25 / 10 weights and the 20-pool minimum population, 0–100, no promise of profit, independent SOL / USDC scores, fees outside the score', () => {
     expect(text).toContain('relative opportunity ranking , not a predicted return');
     expect(text).toContain('pools that generate more LP fees and trading activity relative to the liquidity competing for those fees generally rank more highly');
     expect(text).toContain('fee efficiency (45 %), trading volume relative to liquidity (20 %), absolute LP fees earned (25 %) and absolute volume (10 %)');
     expect(text).toContain('A score is published only when at least 20 pools of that DEX traded in the selected timeframe');
     expect(text).toContain('0 – 100');
-    expect(text).toMatch(/Does not mean guaranteed profit/);
-    expect(text).toContain('calculated independently, each from the asset’s pools quoted in that currency');
-    expect(text).toContain('Shown separately beside the score, never hidden inside it');
-  });
-
-  it('timeframes: 5M = the last complete five-minute interval (Meteora buckets), 1H / 24H rolling, 6H = 72 complete intervals plus the in-progress one', () => {
-    expect(text).toContain('most recent complete five-minute interval');
-    expect(text).toContain('fixed five-minute buckets');
-    expect(text).toContain('The exact interval is shown in the scanner');
-    expect(text).toContain('rolling one-hour and 24-hour figures');
-    expect(text).toContain('last 72 complete intervals plus the in-progress one');
-  });
-
-  it('token volume vs pool volume, current TVL on every timeframe, the two public verification states, transfer fees, live data and the disclaimer', () => {
-    expect(text).toContain('It is not Meteora volume');
-    expect(text).toContain('trading activity for that specific pool over the selected timeframe');
-    expect(text).toContain('current total value locked in that pool');
-    expect(text).toContain('means the same thing on 5M, 1H, 6H and 24H');
-    expect(text).toContain('Verified The exact Solana mint has been confirmed by the issuer or another first-party source');
-    expect(text).toContain('Verified independently The exact mint has sufficient corroborating evidence from trusted independent sources');
-    expect(text).not.toMatch(/Candidate|Rejected|evidence weight|Durable Object|cron|D1\b/);
-    expect(text).toContain('Token-2022 assets charge a transfer fee whenever tokens move');
-    expect(text).toContain('the token’s authority may be able to change it');
-    expect(text).toContain('counts as live when it was fetched within the last 60 seconds');
-    expect(text).toContain('Opening, filtering or sorting a page never fetches anything from a provider');
-    expect(text).toContain('never flashed to “—” just because an update is in progress');
-    expect(text).toContain('the last valid values stay visible, marked stale with the time they were fetched');
-    expect(text).toContain('Updated Xs');
-    expect(text).toContain('5M uses the last complete five-minute interval');
-    expect(text).toContain('not financial advice. LP Scores are comparative indicators only and do not predict profit');
+    expect(text).toContain('at least $100 of liquidity');
+    // Fees/TVL is documented as Solume's own, non-annualised, pool-wide ratio on total TVL.
+    expect(text).toContain('LP fees for the selected timeframe ÷ current TVL, as a percentage — calculated by Solume');
+    expect(text).toContain('not annualised');
+    expect(text).toContain('not the active bins');
+    // Timeframe availability is stated from the implementation: no token window at 15M / 30M, bucketed pool windows.
+    expect(text).toContain('reports 5M, 1H, 6H and 24H windows only');
+    expect(text).toContain('the last 1, 3 and 6 complete buckets');
+    // Data sources name the real providers and nothing dormant as active.
+    for (const s of ['Jupiter Tokens API', 'Meteora data API', 'Alpaca Markets', 'Solana RPC', 'xStocks (Backed)', 'Backpack', 'Ondo', 'Superstate', 'PreStocks', 'RWA Sonar']) expect(text).toContain(s);
+    expect(about).not.toMatch(/GMGN[^<]*(data source|provider)/);
+    expect(about).toContain('switched off and is never blended in');
   });
 
   it('no footer: the card has no footer element and no old footer wording appears in the card or About', () => {

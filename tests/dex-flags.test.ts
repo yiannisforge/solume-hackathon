@@ -69,18 +69,19 @@ describe('DEX feature flags: the UI shows only the DEXes switched on', () => {
     expect(selectionLabel(['meteora'], ['SOL', 'USDC'])).toBe('Meteora');
   });
 
-  it('About reads as a Meteora product: no Raydium / Orca, no per-DEX / BEST / DEX-volume explanations', () => {
+  it('About reads as a Meteora product: Raydium / Orca named only as not tracked, no BEST row explanation', () => {
     const html = inMeteoraOnly(createElement(AboutPage));
-    expect(html).not.toMatch(/raydium|orca/i);
-    expect(html).not.toContain('BEST');
-    expect(html).not.toContain('DEX volume');
+    expect(html).toContain('Raydium and Orca are not currently tracked');
+    expect(html).toContain('Raydium and Orca pools are not currently tracked');
+    expect(html).not.toContain('<strong>Raydium</strong>');
+    expect(html).not.toContain('<dt>BEST</dt>');
     expect(html).not.toContain('on another');
-    expect(html).toContain('<strong>Meteora</strong> liquidity-pool opportunities');
-    expect(html).toContain('Tracked pools');
     expect(html).toContain('Meteora</strong> (DLMM and DAMM v2)');
-    // Every DEX on: the multi-DEX page as before.
+    expect(html).toContain('Why does Solume only show Meteora pools?');
+    // Every DEX on: the multi-DEX page names each DEX as tracked and explains BEST.
     const all = renderToStaticMarkup(createElement(AboutPage));
-    for (const s of ['<strong>Raydium</strong>', '<strong>Orca</strong>', 'Tracked DEX pools', 'BEST', 'DEX volume']) expect(all).toContain(s);
+    for (const s of ['<strong>Raydium</strong>', '<strong>Orca</strong>', '<dt>BEST</dt>', 'each DEX is its own percentile universe']) expect(all).toContain(s);
+    expect(all).not.toContain('not currently tracked');
   });
 
   it('the scanner summary and pool headers name Meteora alone', () => {

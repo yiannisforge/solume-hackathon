@@ -616,7 +616,7 @@ describe('LP score UI', () => {
     // LP yield and Vol/TVL follow the selected timeframe: 1H fees $68 / $10k, 1H volume $20k / $10k.
     expect(line).toContain('>0.68%<');
     expect(line).toContain('>2.0x<');
-    for (const h of ['Pool', 'Volume', 'Fees', 'TVL', 'LP Score', 'Yield', 'Vol/TVL']) expect(line).toContain(`>${h}<`);
+    for (const h of ['Pool', 'Volume', 'Fees', 'TVL', 'LP Score', 'Fees/TVL', 'Vol/TVL']) expect(line).toContain(`>${h}<`);
     const cell = renderToStaticMarkup(
       createElement(BestLpCell, { best: { address: 'x', family: 'meteora', dexName: 'Meteora', pair: 'TTWO/USDC', info: null, lp: score({ score: 92 }) }, timeframe: '1h', ready: true }),
     );

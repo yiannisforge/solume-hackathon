@@ -293,8 +293,8 @@ export function PoolHead({ timeframe, pools = [] }: { timeframe: Timeframe; pool
       <span role="columnheader" className="num" title={`LP Opportunity Score over the last ${tf}, relative to ${scoreScope}`}>
         LP Score
       </span>
-      <span role="columnheader" className="num" title={`${tf} LP fees / current liquidity (TVL), not annualised`}>
-        Yield
+      <span role="columnheader" className="num" title={`${tf} LP fees ÷ the pool's current total liquidity (TVL), as a percentage: a pool-wide ratio for the selected timeframe, not annualised and not an individual LP's realised return`}>
+        Fees/TVL
       </span>
       <span role="columnheader" className="num" title={`${tf} volume / current liquidity (TVL)`}>
         Vol/TVL
@@ -384,8 +384,12 @@ export const PoolRow = memo(function PoolRow({ pool, timeframe, now, lpReady = t
       <span className="num" role="cell" data-label="LP Score">
         <LpScoreCell lp={p.lp} timeframe={timeframe} ready={p.family === 'meteora' ? lpReady : true} transferFee={transferFee} liquidityUsd={p.liquidityUsd} reason={p.lpReason} />
       </span>
-      <span className="num" role="cell" data-label="Yield">
-        {r.yieldPct === null ? <span className="muted">—</span> : <span title={`${tf} LP fees / current liquidity (TVL), not annualised`}>{`${r.estimated ? '≈' : ''}${formatYield(r.yieldPct)}`}</span>}
+      <span className="num" role="cell" data-label="Fees/TVL">
+        {r.yieldPct === null ? (
+          <span className="muted">—</span>
+        ) : (
+          <span title={`${tf} LP fees ÷ current total TVL (${r.estimated ? 'fees estimated from volume × the fixed fee rate; ' : ''}not annualised; a pool-wide ratio, not an individual LP's return)`}>{`${r.estimated ? '≈' : ''}${formatYield(r.yieldPct)}`}</span>
+        )}
       </span>
       <span className="num" role="cell" data-label="Vol/TVL">
         {r.turnover === null ? <span className="muted">—</span> : <span title={`${tf} volume / current liquidity (TVL)`}>{formatTurnover(r.turnover)}</span>}

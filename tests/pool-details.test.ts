@@ -316,7 +316,7 @@ describe('pool table and labels', () => {
     const html = (tf: '5m' | '1h' | '24h', p: PoolView = { ...basePool, liveAt: now - 43_000 }) => renderToStaticMarkup(createElement(PoolTable, { pools: [p], timeframe: tf, now }));
     const h24 = html('24h');
     const headers = [...h24.matchAll(/role="columnheader"[^>]*>([^<]+)</g)].map((m) => m[1]);
-    expect(headers).toEqual(['Pool', 'Volume', 'Fees', 'TVL', 'LP Score', 'Yield', 'Vol/TVL']); // seven columns; links and freshness carry no header text
+    expect(headers).toEqual(['Pool', 'Volume', 'Fees', 'TVL', 'LP Score', 'Fees/TVL', 'Vol/TVL']); // seven columns; links and freshness carry no header text
     expect(h24).not.toContain('First seen');
     expect(h24).toContain('$50'); // reported
     expect(html('5m')).toContain('≈&lt;$1'); // fixed-fee estimate, labelled

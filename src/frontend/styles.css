@@ -2377,8 +2377,210 @@ main {
   line-height: 1.55;
 }
 .about-support {
+  margin-top: var(--sp-5);
   font-size: var(--fs-sm);
   color: var(--muted);
+}
+/* The guide's extras: section ledes, sub-headings, notes, responsive tables and the FAQ. */
+.about-lede {
+  margin: 0 0 var(--sp-5);
+  max-width: 72ch;
+  color: var(--muted);
+  font-size: var(--fs-lg);
+  line-height: 1.5;
+}
+.about-sub {
+  padding-top: var(--sp-6);
+  scroll-margin-top: calc(var(--h-header) + var(--sp-6));
+}
+.about-sub:first-child {
+  padding-top: 0;
+}
+.about-sub h3,
+.faq-group h3 {
+  margin: 0 0 8px;
+  font-size: var(--fs-lg);
+  font-weight: 600;
+  letter-spacing: -0.005em;
+  color: var(--text);
+}
+.about-note {
+  margin: var(--sp-5) 0 0;
+  padding: 12px 14px;
+  border: 1px solid var(--line-2);
+  border-left: 3px solid var(--accent-line);
+  border-radius: var(--r-md);
+  background: rgba(255, 255, 255, 0.04);
+  color: var(--text-2);
+  font-size: var(--fs-md);
+  line-height: 1.55;
+}
+.about-note-warn {
+  border-left-color: var(--warn);
+}
+.about-table-wrap {
+  margin: var(--sp-4) 0 var(--sp-5);
+  overflow-x: auto;
+  border: 1px solid var(--line);
+  border-radius: var(--r-md);
+  background: rgba(3, 6, 24, 0.22);
+}
+.about-table {
+  width: 100%;
+  border-collapse: collapse;
+  font-size: var(--fs-sm);
+  line-height: 1.45;
+}
+.about-table caption {
+  padding: 8px 12px;
+  text-align: left;
+  font-family: var(--sans);
+  font-size: 10.5px;
+  font-weight: 600;
+  letter-spacing: 0.07em;
+  text-transform: uppercase;
+  color: var(--muted);
+  border-bottom: 1px solid var(--line);
+}
+.about-table th,
+.about-table td {
+  padding: 8px 12px;
+  vertical-align: top;
+  text-align: left;
+  border-bottom: 1px solid var(--line);
+  color: var(--text-2);
+}
+.about-table thead th {
+  font-family: var(--sans);
+  font-size: 10.5px;
+  font-weight: 600;
+  letter-spacing: 0.07em;
+  text-transform: uppercase;
+  color: var(--muted);
+  background: rgba(255, 255, 255, 0.03);
+  white-space: nowrap;
+}
+.about-table tbody th {
+  font-weight: 600;
+  color: var(--text);
+}
+.about-table-avail tbody th {
+  white-space: nowrap;
+}
+/* Column shares, so a long row header never squeezes the others off the sheet. */
+.about-table-sources {
+  table-layout: fixed;
+}
+.about-table-sources th:first-child {
+  width: 22%;
+}
+.about-table-sources th:nth-child(2),
+.about-table-sources th:nth-child(5) {
+  width: 23%;
+}
+.about-table-fresh {
+  table-layout: fixed;
+}
+.about-table-fresh th:first-child {
+  width: 26%;
+}
+.about-table tbody tr:last-child th,
+.about-table tbody tr:last-child td {
+  border-bottom: 0;
+}
+.about-table a {
+  color: var(--accent-text);
+}
+.about-yes {
+  color: var(--up);
+  font-weight: 600;
+}
+.about-no {
+  color: var(--faint);
+}
+.faq-search {
+  display: grid;
+  gap: 4px;
+  margin: 0 0 var(--sp-3);
+}
+.faq-search input {
+  height: var(--h-ctl);
+  padding: 0 12px;
+  width: min(100%, 360px);
+  color: var(--text);
+  background: rgba(255, 255, 255, 0.05);
+  border: 1px solid var(--line-2);
+  border-radius: var(--r-full);
+  outline: none;
+  font: inherit;
+  font-size: var(--fs-md);
+}
+.faq-search input:focus-visible {
+  box-shadow: var(--focus-ring);
+}
+.faq-count {
+  margin: 0 0 var(--sp-4);
+  font-size: var(--fs-xs);
+  color: var(--muted);
+}
+.faq-group {
+  padding-top: var(--sp-5);
+  scroll-margin-top: calc(var(--h-header) + var(--sp-6));
+}
+.faq-group:first-of-type {
+  padding-top: 0;
+}
+.faq-item {
+  border-top: 1px solid var(--line);
+}
+.faq-item:last-child {
+  border-bottom: 1px solid var(--line);
+}
+.faq-item summary {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  padding: 10px 4px;
+  cursor: pointer;
+  list-style: none;
+  color: var(--text);
+  font-size: var(--fs-md);
+  font-weight: 500;
+  line-height: 1.4;
+  border-radius: var(--r-sm);
+}
+.faq-item summary::-webkit-details-marker {
+  display: none;
+}
+.faq-item summary::before {
+  content: '';
+  flex: none;
+  width: 8px;
+  height: 8px;
+  border-right: 1.5px solid var(--accent-text);
+  border-bottom: 1.5px solid var(--accent-text);
+  transform: rotate(-45deg);
+  transition: transform var(--dur-fast) var(--ease);
+}
+.faq-item[open] summary::before {
+  transform: rotate(45deg);
+}
+.faq-item summary:hover {
+  background: rgba(255, 255, 255, 0.04);
+}
+.faq-item summary:focus-visible {
+  outline: none;
+  box-shadow: var(--focus-ring);
+}
+.faq-a {
+  padding: 0 4px 12px 22px;
+  color: var(--text-2);
+  font-size: var(--fs-md);
+  line-height: 1.6;
+  max-width: 72ch;
+}
+.faq-a a {
+  color: var(--accent-text);
 }
 
 /* ---------- Support / prose ---------- */
@@ -3577,7 +3779,7 @@ main {
   .pool-row > [data-label='LP Score'] {
     grid-area: score;
   }
-  .pool-row > [data-label='Yield'] {
+  .pool-row > [data-label='Fees/TVL'] {
     grid-area: yield;
   }
   .pool-row > [data-label='Vol/TVL'] {
@@ -4121,6 +4323,67 @@ main {
   }
   .page-head {
     padding-top: var(--sp-6);
+  }
+  .about-table thead {
+    position: absolute;
+    width: 1px;
+    height: 1px;
+    overflow: hidden;
+    clip: rect(0 0 0 0);
+  }
+  .about-table,
+  .about-table tbody,
+  .about-table tr,
+  .about-table th,
+  .about-table td {
+    display: block;
+  }
+  .about-table tbody tr {
+    padding: 6px 0;
+    border-bottom: 1px solid var(--line);
+  }
+  .about-table tbody tr:last-child {
+    border-bottom: 0;
+  }
+  .about-table tbody th,
+  .about-table td {
+    padding: 4px 12px;
+    border-bottom: 0;
+    white-space: normal;
+  }
+  .about-table td::before {
+    content: attr(data-label);
+    display: block;
+    font-family: var(--sans);
+    font-size: 10px;
+    font-weight: 600;
+    letter-spacing: 0.07em;
+    text-transform: uppercase;
+    color: var(--muted);
+  }
+  .about-table caption {
+    display: block;
+    width: auto;
+  }
+  .about-table-sources,
+  .about-table-fresh {
+    table-layout: auto;
+  }
+  .about-table-sources th:first-child,
+  .about-table-sources th:nth-child(2),
+  .about-table-sources th:nth-child(5),
+  .about-table-fresh th:first-child {
+    width: auto;
+  }
+  /* The availability grid: three timeframes per line under the figure's name. */
+  .about-table-avail td {
+    display: inline-block;
+    width: 33.33%;
+    padding: 2px 12px 4px;
+    vertical-align: top;
+  }
+  .faq-a {
+    padding-left: 4px;
   }
   .about-row {
     grid-template-columns: minmax(0, 1fr);

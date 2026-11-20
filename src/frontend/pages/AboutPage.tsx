@@ -1,58 +1,44 @@
-import { Fragment, type ReactNode } from "react";
-import { dexFamilyName } from "../../shared/eligibility";
-import { familiesText } from "../../shared/venues";
-import { navigate } from "../hooks/useRouter";
-import { useDexes, useTokenMarket } from "../lib/dexes";
+import { Fragment, useMemo, useState, type ReactNode } from 'react';
+import { TIMEFRAMES, TIMEFRAME_LABEL_SHORT } from '../../shared/domain';
+import { dexFamilyName } from '../../shared/eligibility';
+import { familiesText } from '../../shared/venues';
+import { navigate } from '../hooks/useRouter';
+import { usePageMeta } from '../hooks/usePageMeta';
+import { useDexes, useTokenMarket } from '../lib/dexes';
 
-function Section({
-  id,
-  title,
-  children,
-}: {
-  id: string;
-  title: string;
-  children: ReactNode;
-}) {
-  return (
-    <section className="about-section" aria-labelledby={`about-${id}`}>
-      <h2 id={`about-${id}`}>{title}</h2>
-      <div className="about-body">{children}</div>
-    </section>
-  );
-}
-
-/** One "term — meaning" row (verification states, timeframes, volumes). */
-function Row({ term, children }: { term: ReactNode; children: ReactNode }) {
-  return (
-    <div className="about-row">
-      <dt>{term}</dt>
-      <dd>{children}</dd>
-    </div>
-  );
-}
-
-/**
- * The public explanation of what Solume shows and how to read it: short sections a reader can
- * scan, in the product's own terms. No internal pipeline, candidate or operational detail.
+/*
+ * The public guide: what Solume is, what every figure on the dashboard means, where the data comes from, which
+ * timeframes carry which figures, how fresh the data is, the risks, and a FAQ. Every technical statement here is
+ * traced to the implementation (the audit is kept with the release notes); nothing describes a planned feature.
  */
+
 const TOC: { id: string; title: string }[] = [
-  { id: "what", title: "What is Solume?" },
-  { id: "how", title: "How to use Solume" },
-  { id: "lp", title: "LP Score" },
-  { id: "timeframes", title: "Timeframes" },
-  { id: "volume", title: "Token volume vs pool volume" },
-  { id: "venues", title: "Tracked pools" },
-  { id: "liquidity", title: "Liquidity (TVL)" },
-  { id: "verification", title: "Verification" },
-  { id: "fees", title: "Transfer fees" },
-  { id: "live", title: "Live data" },
-  { id: "underlying", title: "Underlying market intelligence" },
-  { id: "closed", title: "What happens when stock markets are closed?" },
-  { id: "disclaimer", title: "Disclaimer" },
+  { id: 'what', title: 'What is Solume?' },
+  { id: 'dashboard', title: 'Understanding the dashboard' },
+  { id: 'sources', title: 'Data sources' },
+  { id: 'timeframes', title: 'Timeframes and availability' },
+  { id: 'freshness', title: 'Freshness and accuracy' },
+  { id: 'risks', title: 'Risks and limitations' },
+  { id: 'faq', title: 'FAQ' },
 ];
 
-const BITQUERY_WEEKEND = "https://bitquery.io/investigations/tokenized-stocks-weekend-trading";
-const BITQUERY_SOLANA = "https://www.bitquery.io/investigations/solana-tokenized-stocks-xstocks";
+const LINKS = {
+  jupiter: 'https://dev.jup.ag/docs/token-api/v2',
+  meteoraDlmm: 'https://docs.meteora.ag/overview/products/dlmm/what-is-dlmm',
+  meteoraDamm: 'https://docs.meteora.ag/overview/products/damm-v2/what-is-damm-v2',
+  meteoraApi: 'https://docs.meteora.ag/',
+  alpaca: 'https://docs.alpaca.markets/docs/about-market-data-api',
+  alpacaFeeds: 'https://docs.alpaca.markets/docs/real-time-stock-pricing-data',
+  solanaRpc: 'https://solana.com/docs/rpc',
+  token2022: 'https://solana.com/docs/tokens/extensions/transfer-fee',
+  xstocks: 'https://xstocks.com/',
+  backpack: 'https://backpack.exchange/',
+  ondo: 'https://ondo.finance/',
+  superstate: 'https://superstate.com/',
+  prestocks: 'https://prestocks.com/',
+  rwaSonar: 'https://rwasonar.com/',
+  jupiterVerified: 'https://station.jup.ag/',
+};
 
 function Ext({ href, children }: { href: string; children: ReactNode }) {
   return (
@@ -62,20 +48,88 @@ function Ext({ href, children }: { href: string; children: ReactNode }) {
   );
 }
 
-/** What Solume measures on each DEX (only the DEXes switched on are described). */
+/** In-page link to a section or FAQ group. */
+function Jump({ to, children }: { to: string; children: ReactNode }) {
+  return <a href={`#about-${to}`}>{children}</a>;
+}
+
+function Section({ id, title, lede, children }: { id: string; title: string; lede?: ReactNode; children: ReactNode }) {
+  return (
+    <section className="about-section" aria-labelledby={`about-${id}`}>
+      <h2 id={`about-${id}`}>{title}</h2>
+      {lede ? <p className="about-lede">{lede}</p> : null}
+      <div className="about-body">{children}</div>
+    </section>
+  );
+}
+
+function Sub({ id, title, children }: { id: string; title: string; children: ReactNode }) {
+  return (
+    <div className="about-sub" id={`about-${id}`}>
+      <h3>{title}</h3>
+      {children}
+    </div>
+  );
+}
+
+/** One "term — meaning" row. */
+function Row({ term, children }: { term: ReactNode; children: ReactNode }) {
+  return (
+    <div className="about-row">
+      <dt>{term}</dt>
+      <dd>{children}</dd>
+    </div>
+  );
+}
+
+function Note({ tone = 'info', children }: { tone?: 'info' | 'warn'; children: ReactNode }) {
+  return (
+    <p className={`about-note about-note-${tone}`} role="note">
+      {children}
+    </p>
+  );
+}
+
+/** A responsive table: on phones each cell carries its column name (data-label) and the rows stack. */
+function Table({ caption, head, rows, kind }: { caption: string; head: readonly string[]; rows: readonly (readonly ReactNode[])[]; kind: 'sources' | 'avail' | 'fresh' }) {
+  return (
+    <div className="about-table-wrap">
+      <table className={`about-table about-table-${kind}`}>
+        <caption>{caption}</caption>
+        <thead>
+          <tr>
+            {head.map((h) => (
+              <th key={h} scope="col">
+                {h}
+              </th>
+            ))}
+          </tr>
+        </thead>
+        <tbody>
+          {rows.map((r, i) => (
+            <tr key={i}>
+              {r.map((cell, j) => (j === 0 ? <th key={j} scope="row">{cell}</th> : <td key={j} data-label={head[j]}>{cell}</td>))}
+            </tr>
+          ))}
+        </tbody>
+      </table>
+    </div>
+  );
+}
+
 const DEX_POOL_TYPES: Record<string, string> = {
-  meteora: "DLMM and DAMM v2",
-  raydium: "CLMM, CPMM and the classic AMM",
-  orca: "Whirlpools and Splash pools",
+  meteora: 'DLMM and DAMM v2',
+  raydium: 'CLMM, CPMM and the classic AMM',
+  orca: 'Whirlpools and Splash pools',
 };
 
-/** "<b>Meteora</b>, <b>Raydium</b> and <b>Orca</b>" with each DEX in bold. */
+/** "<b>Meteora</b>, <b>Raydium</b> and <b>Orca</b>". */
 function DexNames({ dexes, detail = false }: { dexes: readonly string[]; detail?: boolean }) {
   return (
     <>
       {dexes.map((f, i) => (
         <Fragment key={f}>
-          {i > 0 ? (i === dexes.length - 1 ? " and " : ", ") : null}
+          {i > 0 ? (i === dexes.length - 1 ? ' and ' : ', ') : null}
           <strong>{dexFamilyName(f)}</strong>
           {detail ? ` (${DEX_POOL_TYPES[f]})` : null}
         </Fragment>
@@ -84,522 +138,1002 @@ function DexNames({ dexes, detail = false }: { dexes: readonly string[]; detail?
   );
 }
 
+// ---------------------------------------------------------------------------------------------------------------------
+// FAQ
+
+interface FaqEntry {
+  q: string;
+  a: ReactNode;
+}
+interface FaqGroup {
+  id: string;
+  title: string;
+  items: FaqEntry[];
+}
+
+function faqGroups(dexes: readonly string[], tmLabel: string): FaqGroup[] {
+  const dex = familiesText(dexes);
+  return [
+    {
+      id: 'faq-general',
+      title: 'General',
+      items: [
+        {
+          q: 'What is Solume?',
+          a: (
+            <>
+              A free, read-only analytics and discovery dashboard for tokenised stocks and other real-world assets on Solana. It shows each asset’s
+              token price and volume, its {dex} liquidity pools with their fees, liquidity and LP Score, and the price of the underlying stock for
+              comparison. See <Jump to="what">What is Solume?</Jump>.
+            </>
+          ),
+        },
+        { q: 'Is Solume free?', a: <>Yes. There is no sign-in, no wallet connection and no paid tier. If you find it useful you can support it on the Support page.</> },
+        {
+          q: 'Can I trade or provide liquidity directly through Solume?',
+          a: (
+            <>
+              No. Solume never asks for a wallet and never sends a transaction. The pool links open the pool on Meteora (and the token on DEX Screener,
+              Solscan or GMGN) where you decide what to do yourself.
+            </>
+          ),
+        },
+        {
+          q: dexes.length === 1 ? `Why does Solume only show ${dex} pools?` : 'Which DEXes does Solume track?',
+          a: (
+            <>
+              {dexes.length === 1 ? (
+                <>
+                  Solume tracks the DEX it can measure end to end today: {dex}’s own data API reports pool volume, LP fees and liquidity for the
+                  pools it lists, including 5-minute history. Raydium and Orca pools are not currently tracked, so a token’s activity on those venues is
+                  not part of any pool figure here (it is still inside the asset-level <em>token volume</em>, which comes from {tmLabel}).
+                </>
+              ) : (
+                <>Solume tracks {dex}. Each DEX is measured separately and scored only against its own pools.</>
+              )}
+            </>
+          ),
+        },
+        {
+          q: 'What are tokenised stocks?',
+          a: (
+            <>
+              Solana tokens issued by a company (the <em>issuer</em>, for example Backed’s xStocks or Backpack Securities) that are designed to track the
+              price of a specific stock, ETF or fund. They trade on Solana around the clock, in liquidity pools against SOL or USDC.
+            </>
+          ),
+        },
+        {
+          q: 'Are tokenised stocks the same as owning shares?',
+          a: (
+            <>
+              Not necessarily. What a token entitles its holder to — if anything beyond price exposure — depends entirely on the issuer’s terms.
+              Solume does not read or assess those terms; it only confirms that a mint address is the one the issuer (or independent registries)
+              publish, and measures how it trades. Read the issuer’s documentation before assuming any shareholder rights, dividends or redemption.
+            </>
+          ),
+        },
+        {
+          q: 'Where does Solume obtain its data?',
+          a: (
+            <>
+              Token prices and volume from Jupiter; pool volume, fees and liquidity from {dex}’s data API; stock prices, sessions and bars from Alpaca
+              Markets; Token-2022 transfer fees from public Solana RPC; and the list of genuine mints from issuer catalogues and independent registries.
+              Everything is listed in <Jump to="sources">Data sources</Jump>.
+            </>
+          ),
+        },
+      ],
+    },
+    {
+      id: 'faq-data',
+      title: 'Data and timeframes',
+      items: [
+        {
+          q: 'Why are some values missing on the 15-minute and 30-minute timeframes?',
+          a: (
+            <>
+              Token volume and token price change come from {tmLabel}, which reports 5-minute, 1-hour, 6-hour and 24-hour windows only. Solume never
+              estimates a 15M or 30M token figure from another window, so those two cells show —. Pool volume, fees, LP Score, highs/lows and the price
+              trend are available at 15M and 30M because Solume builds them itself. See the{' '}
+              <Jump to="timeframes">availability table</Jump>.
+            </>
+          ),
+        },
+        {
+          q: 'Why do some metrics show a dash (—)?',
+          a: (
+            <>
+              A dash means “no defensible figure right now”, never zero. Common reasons: the source has no window for that timeframe; a pool has not
+              been refreshed within 15 minutes; fewer than 20 pools traded so no LP Score is published; the underlying has no live quote that passes the
+              quality checks; too few price samples fall inside the window. Hover (or tap) the dash — the tooltip names the reason.
+            </>
+          ),
+        },
+        {
+          q: 'Why is the token price different from the underlying stock price?',
+          a: (
+            <>
+              They are two different markets. The token price is what the token last traded at on Solana (as reported by {tmLabel}); the underlying
+              price is a reference from the US market via Alpaca. The gap is shown as a premium or discount and can come from on-chain liquidity,
+              arbitrage activity, the stock market being closed, or the timing of the two feeds. See{' '}
+              <Jump to="premium">Premium / discount</Jump>.
+            </>
+          ),
+        },
+        {
+          q: 'Why does the underlying price sometimes stop updating?',
+          a: (
+            <>
+              Outside a US session there is no live quote, so Solume deliberately shows the <strong>last close</strong> with its date and time (the
+              label says so) rather than a stale “live” price. During a session a reference can also be withheld — shown as — with the reason — when
+              the quote is older than 5 minutes, one-sided, inverted or wider than 2 % of the price, when a stock split is pending, or when the feed
+              moved more than 35 % in a day.
+            </>
+          ),
+        },
+        {
+          q: 'Why do prices change when the US stock market is closed?',
+          a: (
+            <>
+              Solana trades 24/7, so the token keeps pricing new information while the exchange is shut; the underlying reference stays at the last
+              close until trading resumes. That is why the comparison label switches to <em>Token / last close</em> and the divergence badge uses wider
+              bands against a close.
+            </>
+          ),
+        },
+        {
+          q: 'What does SAMPLED mean next to the on-chain high / low?',
+          a: (
+            <>
+              The on-chain high and low are the highest and lowest of the token prices Solume <em>sampled</em> from {tmLabel} — about one sample a
+              minute for listed assets — not trade-by-trade candles. A spike between two samples is not captured, so the figure is a lower bound on the
+              true range, and the line says so.
+            </>
+          ),
+        },
+        {
+          q: 'Why are on-chain highs/lows different from Nasdaq highs/lows?',
+          a: (
+            <>
+              Different markets, different sources, different coverage: the on-chain pair is sampled token prices over the whole rolling window (the
+              token trades at night and at weekends); the market pair is built from 1-minute bars over the US trading sessions that fall inside the
+              window only. A window with no US session reads “— Closed”.
+            </>
+          ),
+        },
+        {
+          q: 'Why do some assets have no underlying price?',
+          a: (
+            <>
+              Solume prices an underlying only when the issuer’s own record ties the mint to an active US listing (a US exchange code or US ISIN) and
+              Alpaca knows the symbol. Private and pre-IPO tokens (PreStocks, Tessera), non-US listings, funds, treasuries and commodities without a
+              listed ETF show — with the reason.
+            </>
+          ),
+        },
+        {
+          q: 'How frequently does Solume update?',
+          a: (
+            <>
+              Pool state every 30 seconds (live for 60 s); token prices and volume every ~55 seconds for assets with pools and actively traded tokens,
+              every 5 minutes for quieter ones and every 30 minutes for dormant ones; stock references every 20 seconds during a US session; the page
+              re-reads the cache every 10 seconds. Full detail in <Jump to="freshness">Freshness and accuracy</Jump>.
+            </>
+          ),
+        },
+        {
+          q: 'What does the Live indicator mean?',
+          a: (
+            <>
+              <em>Live · 23s</em> means every pool value on screen was fetched by Solume’s background jobs within the last 60 seconds (23 s being the
+              oldest). <em>Updating…</em> means something has not been fetched yet; <em>Stale</em> means a refresh is late or failing and the last
+              valid values are still shown with their fetch time.
+            </>
+          ),
+        },
+        {
+          q: 'Why does manually refreshing not always change the values?',
+          a: (
+            <>
+              Pressing the Live pill re-requests every figure on the page from Solume’s server, which serves its central cache. It never triggers a
+              new call to Jupiter, Meteora or Alpaca — those run on their own schedules — so if nothing upstream has changed since the last cycle you
+              see the same values with a younger age.
+            </>
+          ),
+        },
+        {
+          q: 'Why is the 5-minute timeframe not “the last five minutes”?',
+          a: (
+            <>
+              Meteora publishes pool history in fixed 5-minute buckets. 5M is therefore the last <em>complete</em> bucket (it ended 0–5 minutes
+              before the fetch); 15M and 30M are the last three and six complete buckets. The exact interval is in each figure’s tooltip. Token
+              volume at 5M is different: it is {tmLabel}’s rolling 5-minute window.
+            </>
+          ),
+        },
+        {
+          q: 'What does the ≈ sign mean?',
+          a: (
+            <>
+              An estimate. On a fee or Fees/TVL figure it means the pool reported no fee for that window and Solume used volume × the pool’s fixed fee
+              rate instead (only possible for fixed-fee DAMM v2 pools; DLMM fees are never estimated). On a high/low it means the window is only partly
+              covered, with the coverage shown beside it.
+            </>
+          ),
+        },
+      ],
+    },
+    {
+      id: 'faq-pools',
+      title: 'Liquidity pools',
+      items: [
+        {
+          q: 'What is Meteora DLMM?',
+          a: (
+            <>
+              Meteora’s Dynamic Liquidity Market Maker: a concentrated-liquidity pool where liquidity sits in discrete price <em>bins</em> (the “Bin
+              10” in a pool label is the bin step). Fees are dynamic — they rise with volatility — so Solume never estimates DLMM fees from volume.{' '}
+              <Ext href={LINKS.meteoraDlmm}>Meteora’s DLMM documentation</Ext>.
+            </>
+          ),
+        },
+        {
+          q: 'What is DAMM v2?',
+          a: (
+            <>
+              Meteora’s Dynamic AMM v2: a constant-product style pool that may use a fixed fee or a dynamic / scheduled fee. Solume labels each pool
+              with its type and base fee. <Ext href={LINKS.meteoraDamm}>Meteora’s DAMM v2 documentation</Ext>.
+            </>
+          ),
+        },
+        {
+          q: 'What is the difference between SOL and USDC pools?',
+          a: (
+            <>
+              The quote side of the pair. A SOL pool pairs the asset with wrapped SOL, a USDC pool with canonical USDC. Solume tracks only these two
+              quotes (matched by exact mint, never by symbol) and keeps the asset’s best SOL-quoted and best USDC-quoted pool separate — the two LP
+              Scores on a card are never merged or substituted for each other.
+            </>
+          ),
+        },
+        {
+          q: 'What does LP Score mean?',
+          a: (
+            <>
+              A 0–100 <em>relative</em> ranking of how attractive a pool looks to a liquidity provider right now, compared with the other {dex} pools
+              that traded in the same timeframe. 100 means “ranks at the top of that comparison at this moment” — not a return, a probability or a
+              safety rating. See <Jump to="lp">LP Score</Jump>.
+            </>
+          ),
+        },
+        {
+          q: 'How is LP Score calculated?',
+          a: (
+            <>
+              Four inputs for the selected timeframe — LP fees ÷ TVL (45 %), volume ÷ TVL (20 %), absolute LP fees (25 %) and absolute volume (10 %)
+              — are each turned into a percentile among the pools of the same DEX that traded in the window, then weighted and rounded. A score is
+              published only when at least 20 such pools traded and the pool holds at least $100 of liquidity. Full method in{' '}
+              <Jump to="lp">LP Score</Jump>.
+            </>
+          ),
+        },
+        {
+          q: 'What do pool fees represent?',
+          a: (
+            <>
+              The LP-attributable trading fees the pool earned in the selected timeframe, as reported by Meteora (Meteora’s protocol share is reported
+              separately and excluded). 1H and 24H are Meteora’s own rolling figures; 5M, 15M, 30M and 6H are summed from Meteora’s 5-minute fee
+              history. They are pool-wide totals, not what any one LP earned.
+            </>
+          ),
+        },
+        {
+          q: 'How is Fees/TVL (previously labelled “Yield”) calculated?',
+          a: (
+            <>
+              LP fees for the selected timeframe ÷ the pool’s current total liquidity (TVL), shown as a percentage — for example $1,240 of 1H fees
+              on $682k of TVL = 0.18 %. It is calculated by Solume, uses the whole pool’s TVL (not just the active bins), is specific to the timeframe
+              and is <strong>not annualised</strong> and not projected. It is a pool-wide historical ratio, not an individual LP’s realised return,
+              which depends on the price range chosen, time in range, impermanent loss and transfer fees.
+            </>
+          ),
+        },
+        {
+          q: 'Why can a pool show high volume but relatively low TVL?',
+          a: (
+            <>
+              Volume is activity over a window; TVL is the capital in the pool right now. A small pool that is actively traded has a high Vol/TVL
+              ratio, which generally means more fees per dollar of liquidity — and also more price impact per trade and a higher chance that a
+              concentrated position moves out of range. Solume flags liquidity under $2,000 as THIN.
+            </>
+          ),
+        },
+        {
+          q: 'Does a high LP Score mean a pool is safe?',
+          a: (
+            <>
+              No. The score only says the pool ranked highly on recent fee and volume ratios compared with its peers. It knows nothing about the token’s
+              issuer, smart-contract risk, how long the activity will last, or whether the price will leave your range.
+            </>
+          ),
+        },
+        {
+          q: 'Can I lose money providing liquidity?',
+          a: (
+            <>
+              Yes. Concentrated-liquidity positions suffer impermanent loss when the price moves, earn nothing while out of range, pay transfer fees on
+              fee-bearing tokens, and depend on the token keeping its peg and the pool contract working. See{' '}
+              <Jump to="risks">Risks and limitations</Jump>.
+            </>
+          ),
+        },
+        {
+          q: 'What does “insufficient universe” or “scores warming up” mean?',
+          a: (
+            <>
+              <em>Insufficient universe</em>: fewer than 20 {dex} pools traded in that timeframe, so no score is published for anyone (a percentile
+              among a handful of pools is not a ranking). <em>Warming up</em>: Solume has just started and has not completed a full refresh of every
+              pool yet. <em>Expired</em>: the last ranking is older than its retained lifetime and no replacement has been ranked.
+            </>
+          ),
+        },
+      ],
+    },
+    {
+      id: 'faq-verification',
+      title: 'Verification and coverage',
+      items: [
+        {
+          q: 'What does “Issuer” verified mean?',
+          a: (
+            <>
+              The issuer itself (or another first-party source, such as its public API or official address list) lists this exact mint address.
+              Solume identifies assets by mint, never by name or ticker, because anyone can create a token called “AAPL”.
+            </>
+          ),
+        },
+        {
+          q: 'What does “Independent” mean?',
+          a: (
+            <>
+              No first-party listing was found, but enough trusted independent registries list the exact mint — currently RWA Sonar together with
+              Jupiter’s verified “rwa” token tag. Solume shows a diamond mark and the words <em>Verified (independent)</em>. Heuristics alone never
+              produce a verified label.
+            </>
+          ),
+        },
+        {
+          q: 'What is a transfer fee?',
+          a: (
+            <>
+              A Token-2022 extension that charges a percentage on every transfer of the token — including deposits into and withdrawals from a pool and
+              every swap — so repeated LP actions compound it. Solume reads the fee from the mint on-chain, shows it as a percentage with a warning,
+              notes when the issuer can change it (<em>mutable</em>) or has a change scheduled, and keeps it out of the LP Score.
+            </>
+          ),
+        },
+        {
+          q: 'Why are some assets marked private or pre-IPO?',
+          a: (
+            <>
+              Tokens from PreStocks or Tessera, or classed as private equity by their issuer, represent exposure to companies with no public listing.
+              They have no underlying market price, so the underlying, premium/discount and market high/low read — with the reason.
+            </>
+          ),
+        },
+        {
+          q: 'Why is an asset or pool missing?',
+          a: (
+            <>
+              An asset appears only once its exact mint is verified (issuer or independent). A pool appears only if it pairs the exact mint with
+              canonical USDC or wrapped SOL on {dex}, and holds at least $100 of liquidity or has traded in the last 24 hours. New pools are picked up
+              within the 30-second refresh for tracked assets and by a full sweep of every asset about once an hour; new listings in issuer
+              catalogues are checked every 15 minutes.
+            </>
+          ),
+        },
+        {
+          q: 'What do NEW ASSET and NEW POOL mean?',
+          a: <>NEW ASSET: the asset was admitted within the last 24 hours (not during a catalogue’s first import). NEW POOL: the first eligible pool for the asset on that DEX, first seen (and created) within the last 24 hours.</>,
+        },
+      ],
+    },
+  ];
+}
+
+/** The visible text of an answer, for the search box. */
+function textOf(node: ReactNode): string {
+  if (node === null || node === undefined || typeof node === 'boolean') return '';
+  if (typeof node === 'string' || typeof node === 'number') return String(node);
+  if (Array.isArray(node)) return node.map(textOf).join(' ');
+  if (typeof node === 'object' && 'props' in node) return textOf((node as { props: { children?: ReactNode } }).props.children);
+  return '';
+}
+
+function Faq({ groups }: { groups: FaqGroup[] }) {
+  const [query, setQuery] = useState('');
+  const q = query.trim().toLowerCase();
+  const shown = useMemo(
+    () => groups.map((g) => ({ ...g, items: q ? g.items.filter((i) => `${i.q} ${textOf(i.a)}`.toLowerCase().includes(q)) : g.items })).filter((g) => g.items.length > 0),
+    [groups, q],
+  );
+  const count = shown.reduce((n, g) => n + g.items.length, 0);
+  return (
+    <div className="faq">
+      <label className="faq-search">
+        <span className="ctl-label">Search the FAQ</span>
+        <input type="search" value={query} onChange={(e) => setQuery(e.target.value)} placeholder="e.g. stale, 15M, transfer fee" maxLength={64} />
+      </label>
+      <p className="faq-count" aria-live="polite">
+        {q ? `${count} matching question${count === 1 ? '' : 's'}` : `${count} questions`}
+      </p>
+      {shown.map((g) => (
+        <div className="faq-group" key={g.id} id={`about-${g.id}`}>
+          <h3>{g.title}</h3>
+          {g.items.map((i) => (
+            <details className="faq-item" key={i.q} open={q ? true : undefined}>
+              <summary>{i.q}</summary>
+              <div className="faq-a">{i.a}</div>
+            </details>
+          ))}
+        </div>
+      ))}
+      {count === 0 ? <p className="muted">No question matches. Try a shorter word.</p> : null}
+    </div>
+  );
+}
+
+// ---------------------------------------------------------------------------------------------------------------------
+
 export function AboutPage() {
-  // Only the DEXes switched on are explained; with one, nothing cross-DEX is described.
   const dexes = useDexes();
   const tm = useTokenMarket();
   const multi = dexes.length > 1;
-  const onchain = dexes.filter((f) => f === "raydium" || f === "orca");
-  const toc = TOC.map((t) => (t.id === "venues" && multi ? { ...t, title: "Tracked DEX pools" } : t));
+  const dex = familiesText(dexes);
+  usePageMeta(
+    'About Solume — how the tokenised-stock dashboard works',
+    'What Solume shows for tokenised stocks on Solana: token prices and volume, Meteora pool fees, liquidity and LP Score, underlying stock references, highs and lows, data sources, timeframes, freshness and risks.',
+  );
+  const groups = useMemo(() => faqGroups(dexes, tm.label), [dexes, tm.label]);
+  const tokenWindows = tm.timeframes.map((t) => TIMEFRAME_LABEL_SHORT[t]).join(', ');
+  const yes = <span className="about-yes">Yes</span>;
+  const no = <span className="about-no">—</span>;
+
   return (
     <div className="page about">
       <div className="page-head">
         <h1>About Solume</h1>
-        <p className="page-lede">How to read the scanner, in the product's own terms.</p>
+        <p className="page-lede">Everything the dashboard shows, where it comes from, and what it does not mean.</p>
       </div>
       <div className="about-layout">
-      <nav className="about-toc" aria-label="On this page">
-        <ul>
-          {toc.map((t) => (
-            <li key={t.id} className="about-toc-item">
-              <a href={`#about-${t.id}`}>{t.title}</a>
-            </li>
-          ))}
-        </ul>
-      </nav>
-      <div className="about-content">
-
-      <Section id="what" title="What is Solume?">
-        <p>
-          Solume is a live scanner for tokenized assets on Solana, focused on
-          finding and comparing{" "}
-          {multi ? (
-            <>
-              liquidity-pool opportunities on <DexNames dexes={dexes} />
-            </>
-          ) : (
-            <>
-              <DexNames dexes={dexes} /> liquidity-pool opportunities
-            </>
-          )}
-          . It is read-only: no wallet, no sign-in, no paid data.
-        </p>
-        <p>
-          It covers genuine tokenized assets — stocks, ETFs, private and pre-IPO
-          equity, treasuries, commodities, funds and credit — where Solume has
-          sufficient verification evidence for the exact Solana mint. It is a
-          market-data and discovery tool, not investment tooling.
-        </p>
-      </Section>
-
-      <Section id="how" title="How to use Solume">
-        <ol className="about-steps">
-          <li>
-            <span className="about-step">
-              <strong>Choose a timeframe</strong> — 5M, 1H, 6H or 24H. Every
-              activity figure on the page follows it.
-            </span>
-          </li>
-          <li>
-            <span className="about-step">
-              <strong>Review token-market activity</strong> — price, price
-              change, token volume and the price trend show how active the asset
-              is right now.
-            </span>
-          </li>
-          <li>
-            <span className="about-step">
-              <strong>
-                Compare the asset’s SOL LP Score and USDC LP Score
-              </strong>{" "}
-              — its best SOL-quoted and best USDC-quoted Meteora pool for the
-              timeframe.
-            </span>
-          </li>
-          <li>
-            <span className="about-step">
-              <strong>Inspect the individual pools</strong> — venue, volume,
-              fees, liquidity, LP Score, LP Yield, Vol/TVL and the pool
-              configuration; open “View other pools” for the rest.
-            </span>
-          </li>
-          <li>
-            <span className="about-step">
-              <strong>Follow the links</strong> — Meteora, GMGN, DEX Screener,
-              Solscan and Solana Explorer — when deeper analysis is needed.
-            </span>
-          </li>
-        </ol>
-      </Section>
-
-      <Section id="lp" title="LP Score">
-        <p>
-          The LP Score is a <strong>relative opportunity ranking</strong>, not a
-          predicted return.{" "}
-          {multi ? (
-            <>
-              It compares each eligible pool with the other scoreable pools{" "}
-              <strong>on the same DEX</strong> for the selected timeframe: pools
-              that generate more LP fees and trading activity relative to the
-              liquidity competing for those fees generally rank more highly. The
-              same methodology is used on {familiesText(dexes)}, but each DEX is
-              its own percentile universe, so a score is venue-relative: a 90 on
-              one DEX is not claimed to be equivalent to a 90 on another.
-            </>
-          ) : (
-            <>
-              It compares each eligible {familiesText(dexes)} pool with the other
-              scoreable {familiesText(dexes)} pools for the selected timeframe:
-              pools that generate more LP fees and trading activity relative to
-              the liquidity competing for those fees generally rank more highly.
-            </>
-          )}
-        </p>
-        <p>
-          It weighs fee efficiency (45 %), trading volume relative to liquidity
-          (20 %), absolute LP fees earned (25 %) and absolute volume (10 %), so
-          a tiny pool with one trade
-          cannot top the list on ratios alone. A score is published only when
-          at least 20 {multi ? "pools of that DEX" : `${familiesText(dexes)} pools`}{" "}
-          traded in the selected timeframe; with fewer, every pool
-          {multi ? " of that DEX" : ""} shows — for the timeframe, because a
-          percentile among a handful of pools is not a ranking.
-        </p>
-        <dl className="about-rows">
-          <Row term="0 – 100">
-            A higher score means the pool ranks more attractively relative to
-            the current comparison universe for that timeframe.
-          </Row>
-          <Row term="100">
-            Does <strong>not</strong> mean guaranteed profit — only that the
-            pool ranks at the top right now.
-          </Row>
-          <Row term="SOL / USDC">
-            The two scores are calculated independently, each from the asset’s
-            pools quoted in that currency; the card names the pool each one
-            comes from.
-          </Row>
-          {multi ? (
-            <>
-              <Row term="Per DEX">
-                The card lists the best SOL and USDC score on each selected DEX;
-                each DEX’s scores rank only against that DEX’s own pools. Each
-                DEX’s best-scoring pool of a quote is the one shown in the card’s
-                top rows.
+        <nav className="about-toc" aria-label="On this page">
+          <ul>
+            {TOC.map((t) => (
+              <li key={t.id} className="about-toc-item">
+                <a href={`#about-${t.id}`}>{t.title}</a>
+              </li>
+            ))}
+          </ul>
+        </nav>
+        <div className="about-content">
+          {/* ---------------------------------------------------------------------------------------- A */}
+          <Section id="what" title="What is Solume?" lede="A read-only analytics and discovery dashboard for tokenised real-world assets on Solana.">
+            <p>
+              <strong>Tokenised stocks</strong> are Solana tokens issued by a company (the <em>issuer</em>) to track the price of a specific stock, ETF or
+              fund. Other tokenised real-world assets work the same way for treasuries, funds, commodities and private-company exposure. Unlike the
+              shares they track, these tokens trade on Solana 24 hours a day, every day, in liquidity pools against SOL or USDC.
+            </p>
+            <p>
+              Those pools are where the activity happens. On {dex}, anyone can trade a tokenised stock, and anyone can act as a{' '}
+              <strong>liquidity provider</strong> (LP) by depositing the token and its quote currency into a pool to earn a share of the trading fees.
+              Solume measures that activity: for every verified asset it shows the token’s own price, volume and price change, each tracked{' '}
+              <DexNames dexes={dexes} detail /> pool with its volume, fees, liquidity and <strong>LP Score</strong>, and the price of the underlying
+              stock for comparison.
+            </p>
+            <dl className="about-rows">
+              <Row term="For traders">
+                Where an asset is liquid, what it costs relative to the stock it tracks (premium or discount), how it has moved over the selected
+                timeframe, and whether the US market is open.
               </Row>
-              <Row term="BEST">
-                With more than one DEX selected, BEST is the single pool with the
-                highest of those venue scores, per quote — a real pool, shown in
-                the top rows with its own score and DEX. It is not a separate
-                ranking across DEXes, and the LP Score sort orders assets by
-                exactly that score.
+              <Row term="For liquidity providers">
+                Which pools are earning fees relative to the liquidity competing for them, how active they are, their fee model and transfer-fee
+                costs — ranked by the LP Score within the selected timeframe.
               </Row>
-            </>
-          ) : null}
-          <Row term="Transfer fees">
-            Shown separately beside the score, never hidden inside it.
-          </Row>
-          <Row term="—">
-            A pool is scored only when its volume, LP fees and liquidity are all
-            current; otherwise it shows no score.
-          </Row>
-        </dl>
-      </Section>
+              <Row term="What Solume is not">
+                Not an exchange, a wallet, a broker or an advisor. It never holds funds, never sends transactions and never asks you to sign anything.
+                It gives no advice: every figure is a measurement or a relative ranking, not a recommendation or a prediction.
+              </Row>
+              <Row term="Coverage">
+                {multi ? (
+                  <>
+                    Pools on <DexNames dexes={dexes} />, each measured and scored separately.
+                  </>
+                ) : (
+                  <>
+                    Pools on <DexNames dexes={dexes} detail /> only. Raydium and Orca are not currently tracked, so activity on those venues appears only
+                    inside the asset-level token volume, never in any pool figure or LP Score.
+                  </>
+                )}{' '}
+                Assets are listed by their exact mint address once an issuer or independent registries confirm it (see{' '}
+                <Jump to="labels">Verification</Jump>).
+              </Row>
+            </dl>
+          </Section>
 
-      <Section id="timeframes" title="Timeframes">
-        <dl className="about-rows">
-          <Row term="5M">
-            Uses Meteora’s most recent <strong>complete</strong> five-minute
-            interval, not an exact now-minus-five-minutes window, because
-            Meteora’s history works in fixed five-minute buckets and exposes no
-            finer granularity. The exact interval is shown in the scanner beside
-            the figures.
-          </Row>
-          <Row term="15M · 30M">
-            The last three and six <strong>complete</strong> five-minute
-            intervals, built from the same Meteora history as 5M, so they too
-            end shortly before the fetch.{" "}
-            {tm.timeframes.includes("15m") ? (
-              <>
-                Token volume and token price change at these timeframes come from{" "}
-                {tm.label}’s own five-minute candles of the token: the last three
-                and six complete candles, never from Meteora pools.
-              </>
-            ) : (
-              <>
-                Token volume and token price change show — at these timeframes:
-                Solume’s token-market source ({tm.label}) reports 5M, 1H, 6H and 24H
-                only, and nothing is estimated from another window.
-              </>
-            )}
-          </Row>
-          <Row term="1H · 24H">
-            Meteora’s own rolling one-hour and 24-hour figures, current to the
-            last refresh.
-          </Row>
-          <Row term="6H">
-            Built from Meteora’s five-minute history: the last 72 complete
-            intervals plus the in-progress one, so the most recent activity is
-            included.
-          </Row>
-        </dl>
-      </Section>
+          {/* ---------------------------------------------------------------------------------------- B */}
+          <Section id="dashboard" title="Understanding the dashboard" lede="Every figure on an asset card, in the order it appears.">
+            <Sub id="overview" title="Asset overview">
+              <dl className="about-rows">
+                <Row term="Price">
+                  The token’s current price in USD as reported by {tm.label}, Solume’s token-market source. It is refreshed on Solume’s schedule (about
+                  every 55 seconds for assets with pools or active trading; see <Jump to="freshness">Freshness</Jump>) and is not tied to the timeframe.
+                </Row>
+                <Row term="Change">
+                  The token’s price change over the selected timeframe, as reported by {tm.label} for that window ({tokenWindows}). At 15M and 30M it
+                  shows — because the source has no such window and nothing is derived from another one.
+                </Row>
+                <Row term="Token volume">
+                  Trading activity for the <em>token</em> across every Solana venue {tm.label} indexes — aggregators and DEXes Solume does not measure
+                  included. It is not {dex} volume and is not expected to equal the sum of the pool volumes below it. Jupiter’s windows are checked for
+                  consistency: a figure is withheld (—) when a shorter window reports more than a longer one that contains it, or when the source last
+                  updated the token longer ago than the window.
+                </Row>
+                <Row term="Underlying">
+                  The reference price of the listed stock or ETF the token tracks, from Alpaca Markets, with its source and age beneath it (for example{' '}
+                  <em>IEX · 12s</em>). During a US session it is, in order of preference, the IEX quote midpoint, the latest IEX trade, the latest IEX
+                  minute bar, or the 15-minute-delayed consolidated (SIP) quote; overnight it is Alpaca’s indicative overnight quote; while the exchange
+                  is closed it is the <strong>last close</strong>, labelled as such with its time. A quote that fails Solume’s checks (older than 5 minutes
+                  in the core session, one-sided, inverted, wider than 2 % of the price) is not shown.
+                </Row>
+                <Row term="Token / underlying" >
+                  <span id="about-premium" /> ((token price ÷ underlying reference) − 1) × 100. A positive value is a <strong>premium</strong>, a negative
+                  value a <strong>discount</strong>; the direction is shown in neutral text because neither is inherently good or bad. Against a
+                  carried-over close the label reads <em>Token / last close</em>. A badge classifies the <em>absolute</em> gap: against a live reference
+                  0.5–1 % is noted, 1–2 % <em>elevated convergence risk</em>, 2–4 % <em>high convergence risk</em>, 4 % or more <em>extreme divergence</em>;
+                  against a last close the bands are wider (1–2 % noted, 2–4 % elevated, 4 % or more high <em>repricing</em> risk) because the gap may
+                  reflect news released while the market was closed. These bands are provisional heuristics, not statistically derived findings, and the
+                  badge never feeds the LP Score.
+                </Row>
+                <Row term="Market session">
+                  Where the underlying exchange is in its day — pre-market, open (core), after-hours, overnight or closed — from Alpaca’s trading
+                  calendar (holidays and early closes included), with the New York time.
+                </Row>
+                <Row term="Price trend">
+                  A small line of the token’s price over the selected timeframe, drawn from the price samples Solume keeps (about one a minute for
+                  listed assets, full resolution for 6 hours, then one point per 15 minutes up to 24 hours), downsampled to at most 36 points. Direction
+                  only, no axes; it colours by the timeframe’s price change where the source has that window, otherwise by first-to-last of the drawn
+                  samples. It reads <em>Collecting price history</em> until two samples fall inside the window.
+                </Row>
+                <Row term="LP Score panel">
+                  For each tracked DEX, the asset’s best SOL-quoted and best USDC-quoted pool for the selected timeframe: its LP Score, and under it that
+                  pool’s LP fees and TVL. Explained in <Jump to="lp">LP Score</Jump>.
+                </Row>
+              </dl>
+            </Sub>
 
-      <Section id="volume" title="Token volume vs pool volume">
-        <dl className="about-rows">
-          <Row term="Token volume">
-            The asset-level figure on each card: trading activity for the token
-            across the Solana venues indexed by Solume’s token-market source. It
-            is not Meteora volume.
-          </Row>
-          <Row term="Pool volume">
-            The Volume inside a pool row: trading activity for that specific
-            pool over the selected timeframe.
-          </Row>
-        </dl>
-      </Section>
+            <Sub id="ranges" title="Highs and lows">
+              <dl className="about-rows">
+                <Row term="On-chain H / L · SAMPLED">
+                  The highest and lowest token prices Solume <strong>sampled</strong> inside the rolling window — one sample per token-market refresh,
+                  about every 55 seconds for listed assets, kept for 24 hours. They are samples, not trade-by-trade candles: an extreme between two
+                  samples is not captured, so the pair is a lower bound on the true range. Coverage is reported: complete when samples describe at
+                  least 97 % of the window, <em>≈ partial</em> with its percentage down to 25 %, — below that or with fewer than two samples. A gap of
+                  10 minutes or more between samples, or history older than 6 hours (kept at 15-minute resolution), marks the pair as coarse.
+                </Row>
+                <Row term="Market H / L · CORE / PRE / AH">
+                  The highest and lowest 1-minute bars of the underlying stock over the US trading sessions that fall inside the window (pre-market,
+                  core and after-hours; the overnight session is excluded), with the sessions named on the line. Bars come from Alpaca’s consolidated
+                  tape (SIP, 15 minutes delayed) where entitled and from IEX for the latest minutes. Coverage is complete when at most 2 minutes of
+                  trading time are uncovered, otherwise ≈ partial with its share; a window with no session reads <em>— Closed</em>.
+                </Row>
+                <Row term="Freshness vs coverage">
+                  Coverage says how much of the window the observations describe; freshness (in the tooltip) says how old the newest observation is.
+                  A stale mark means the sampling or the bar feed is late or failing — the last valid pair stays visible.
+                </Row>
+              </dl>
+            </Sub>
 
-      <Section id="venues" title={multi ? "Tracked DEX pools" : "Tracked pools"}>
-        <p>
-          Solume tracks liquidity-pool activity for each verified asset on{" "}
-          {multi ? `${dexes.length === 3 ? "three" : "two"} DEXes: ` : null}
-          <DexNames dexes={dexes} detail />. A pool is tracked only
-          when it pairs the exact asset mint with canonical USDC or SOL; pools are
-          never matched by ticker, so an unrelated token with the same symbol never
-          appears under an asset. Each pool row names its {multi ? "venue and " : ""}pool type.
-        </p>
-        <dl className="about-rows">
-          <Row term="Token volume">
-            The headline figure is asset-level activity from Solume’s token-market
-            source and may include trading outside the tracked pools (other DEXes,
-            aggregators, venues Solume does not measure). It is shown separately from
-            pool volume and the two are not expected to sum exactly.
-          </Row>
-          {multi ? (
-            <Row term="DEX volume">
-              The per-asset <em>DEX volume</em> line attributes live pool volume to{" "}
-              {familiesText(dexes)} for the selected timeframe; percentages are
-              shares of the <strong>tracked</strong> total, not of all on-chain activity.
-              Solume shows a residual “other / unattributed” share only when the two
-              measurements are known to be comparable; otherwise it shows the tracked
-              total and the token volume side by side.
-            </Row>
-          ) : null}
-          <Row term={multi ? "Methodology by DEX" : "Methodology"}>
-            {dexes.includes("meteora")
-              ? "Meteora figures come from Meteora’s data API (5M is the last complete five-minute bucket, 6H the last 72 buckets plus the in-progress one). "
-              : null}
-            {onchain.length > 0
-              ? `${familiesText(onchain)} 5M, 1H and 6H figures are measured by Solume from the pools’ own on-chain swap events as true rolling windows, shown only once the whole window has been observed and verified; their 24H figure is the DEX’s own. `
-              : null}
-            Fees are always the LP-attributable part: the protocol’s share
-            is excluded, and where a pool’s LP share is unknown the fee is left blank.
-          </Row>
-          {multi ? (
-            <Row term="LP Score">
-              Every tracked DEX is scored with the same formula, but each DEX is its
-              own comparison universe: a pool ranks only against pools on the same
-              DEX.
-              {onchain.length > 0
-                ? ` A ${familiesText(onchain, "or")} short-window score needs the pool’s on-chain window to be complete and verified; 24H scores use the protocol’s own figures.`
-                : null}
-            </Row>
-          ) : null}
-          <Row term="Unavailable values">
-            Where a venue’s data is stale, unverified or not published for a
-            timeframe, Solume shows — with the reason rather than a substitute figure.
-          </Row>
-        </dl>
-      </Section>
+            <Sub id="lp" title="LP Score">
+              <p>
+                The LP Opportunity Score is a <strong>relative opportunity ranking</strong>, not a predicted return. It compares each eligible pool
+                with the other scoreable pools <strong>on the same DEX</strong> that traded in the selected timeframe: pools that generate more LP
+                fees and trading activity relative to the liquidity competing for those fees generally rank more highly.
+                {multi ? (
+                  <>
+                    {' '}
+                    The same methodology is used on {dex}, but each DEX is its own percentile universe, so a 90 on one DEX is not claimed to be
+                    equivalent to a 90 on another.
+                  </>
+                ) : null}
+              </p>
+              <dl className="about-rows">
+                <Row term="Inputs">
+                  Four figures for the selected timeframe: LP fees ÷ TVL (fee efficiency), volume ÷ TVL (turnover), absolute LP fees, absolute volume.
+                  TVL is the pool’s current total liquidity.
+                </Row>
+                <Row term="Method">
+                  Each input is turned into a 0–100 mid-rank percentile among the pools of that DEX that traded (volume &gt; 0) in the timeframe, then
+                  weighted: fee efficiency (45 %), trading volume relative to liquidity (20 %), absolute LP fees earned (25 %) and absolute volume
+                  (10 %). The result is rounded to a whole number. A scoreable pool with no volume scores 0 and is not counted in the population.
+                </Row>
+                <Row term="Floors">
+                  A pool needs valid volume, LP fees and at least $100 of liquidity to be scored. A score is published only when at least 20{' '}
+                  {multi ? 'pools of that DEX' : `${dex} pools`} traded in the selected timeframe; with fewer, every pool shows — with the reason, because
+                  a percentile among a handful of pools is not a ranking.
+                </Row>
+                <Row term="0 – 100">
+                  Higher means the pool ranks more attractively within the current comparison universe for that timeframe. 100 does{' '}
+                  <strong>not</strong> mean guaranteed profit — only that the pool ranks at the top right now. The colour tiers are 90 and above,
+                  75–89, 50–74 and below 50.
+                </Row>
+                <Row term="SOL / USDC">
+                  The two scores on a card are calculated independently from the asset’s pools quoted in that currency, each being the best-scoring
+                  pool of that quote; the pool is named, and the same pool heads the pool table.
+                </Row>
+                {multi ? (
+                  <Row term="BEST">
+                    With more than one DEX selected, BEST is the single pool with the highest of those venue scores, per quote — a real pool, shown in
+                    the top rows with its own score and DEX, not a separate ranking across DEXes.
+                  </Row>
+                ) : null}
+                <Row term="Refresh">
+                  Rankings are recomputed in the background whether or not anyone is viewing: 5M, 15M, 30M and 1H every minute, 6H and 24H every 5
+                  minutes ({dex} 5M/15M/30M/6H inputs change once per 5-minute history bucket). A ranking is kept for a limited time — 10 minutes at 5M,
+                  20 at 15M, 30 at 30M, 60 at 1H, 3 hours at 6H, 6 hours at 24H — and then shows <em>expired</em> until replaced.
+                </Row>
+                <Row term="Outside the score">
+                  Transfer fees and thin liquidity (under $2,000) are flagged beside the score, never folded into it. The premium/discount badge does not
+                  feed it either. The MIN LP FEES filter only changes which pools are eligible to be shown; it never recomputes a score.
+                </Row>
+              </dl>
+            </Sub>
 
-      <Section id="liquidity" title="Liquidity (TVL)">
-        <p>
-          A pool row’s <strong>Liquidity</strong> is the current total value
-          locked in that pool. It is current pool state and means the
-          same thing on 5M, 1H, 6H and 24H: the timeframe changes the activity
-          (volume and fees) being compared against that current liquidity, never
-          the liquidity itself.
-        </p>
-      </Section>
+            <Sub id="pools" title="Pool table">
+              <dl className="about-rows">
+                <Row term="Pool">
+                  Venue, quote (SOL or USDC) and pool type with its base fee, for example <em>DLMM 0.10 %</em> (DLMM bin step in the tooltip). The two
+                  rows the card is built around carry a violet edge; <em>View other pools</em> loads the rest on demand.
+                </Row>
+                <Row term="Volume">
+                  Trading volume inside this pool for the selected timeframe. 1H and 24H are Meteora’s rolling figures to the fetch; 5M, 15M and 30M
+                  are the last one, three and six <strong>complete</strong> 5-minute intervals (ending 0–5 minutes before the fetch); 6H is the last
+                  72 complete intervals plus the in-progress one. The exact interval is in the tooltip.
+                </Row>
+                <Row term="Fees">
+                  LP-attributable trading fees earned by the pool in the same window, as reported by Meteora (Meteora’s protocol share is excluded).
+                  The 5M–6H figures are summed from Meteora’s 5-minute fee history. <em>≈</em> marks an estimate (volume × fixed fee rate), used only
+                  when a fixed-fee DAMM v2 pool reports volume but no fee; dynamic-fee pools, including every DLMM pool, are never estimated.
+                </Row>
+                <Row term="TVL">
+                  The pool’s current total liquidity (total value locked) at the last refresh — the same on every timeframe; the timeframe changes the
+                  activity compared against it, never the liquidity itself.
+                </Row>
+                <Row term="LP Score">The pool’s own score for the timeframe (above), with its percentile breakdown in the tooltip.</Row>
+                <Row term="Fees/TVL">
+                  <span id="about-fees-tvl" /> LP fees for the selected timeframe ÷ current TVL, as a percentage — calculated by Solume from the two
+                  columns before it. It uses the whole pool’s TVL, not the active bins, and is <strong>not annualised</strong>. It is a pool-wide
+                  historical ratio for that window, not an individual LP’s realised return. Shown only when the pool holds at least $100 of liquidity.
+                </Row>
+                <Row term="Vol/TVL">
+                  Volume for the selected timeframe ÷ current TVL (for example 2.4x): how hard the liquidity is working. A high ratio tends to mean
+                  more fees per dollar of liquidity, and also more price impact per trade and a greater chance of a concentrated position moving out of
+                  range.
+                </Row>
+                <Row term="live · 15s">The age of the oldest value in the rows (live while ≤ 60 s). Pool values go stale after 60 s and are withdrawn after 15 minutes without a refresh.</Row>
+                <Row term="Links">
+                  The pool on Meteora, the token chart on GMGN, the pool on DEX Screener and the pool account on Solscan. Solume links out; it never
+                  embeds or transacts.
+                </Row>
+              </dl>
+            </Sub>
 
-      <Section id="verification" title="Verification">
-        <p>
-          Anyone can create a token called “AAPL”, so Solume identifies assets
-          by their exact mint address, never by name or ticker.
-        </p>
-        <dl className="about-rows">
-          <Row term="Verified">
-            The exact Solana mint has been confirmed by the issuer or another
-            first-party source.
-          </Row>
-          <Row term="Verified independently">
-            The exact mint has sufficient corroborating evidence from trusted
-            independent sources.
-          </Row>
-        </dl>
-      </Section>
+            <Sub id="labels" title="Labels, badges, verification and the toolbar">
+              <dl className="about-rows">
+                <Row term="Verified · Issuer">
+                  The issuer (or another first-party source — its public API or official address list) lists this exact mint. Solume identifies
+                  assets by mint address, never by name or ticker. The evidence, with the date each source last confirmed it, is under{' '}
+                  <em>Verification details</em>.
+                </Row>
+                <Row term="Verified (independent)">
+                  No first-party listing, but enough trusted independent registries list the exact mint (currently RWA Sonar together with Jupiter’s
+                  verified “rwa” tag). Shown with a diamond mark. Heuristics alone never verify an asset; unverified tokens are not listed.
+                </Row>
+                <Row term="Transfer fee">
+                  Read from the mint’s Token-2022 transfer-fee extension on-chain and rechecked within 6 hours for active assets: the current fee as a
+                  percentage, <em>mutable</em> when the issuer’s authority can change it, and any scheduled change with its epoch. Charged on every
+                  transfer — deposits, withdrawals and swaps — so it compounds with repeated LP actions. Not included in the LP Score.
+                </Row>
+                <Row term="Mint">The token’s Solana mint address, shortened, with a copy button — the only identity Solume trusts.</Row>
+                <Row term="NEW ASSET · NEW POOL">
+                  Admitted, or first seen with an eligible pool on that DEX, within the last 24 hours (never for assets imported in a catalogue’s first
+                  sync).
+                </Row>
+                <Row term="THIN">Pool liquidity under $2,000: little capital can be deployed. A warning beside the score, not part of it.</Row>
+                <Row term="Timeframe">
+                  5M, 15M, 30M, 1H, 6H, 24H. Every activity figure on the page follows it; prices and TVL are current. See{' '}
+                  <Jump to="timeframes">availability</Jump>.
+                </Row>
+                <Row term="Pool quote">SOL, USDC or both: which quote’s pools the cards and scores show. At least one stays selected.</Row>
+                <Row term="Sort">
+                  By token volume, change, price, liquidity, newest or symbol; or by a pool metric for the selected quote — LP Score, LP fees, pool
+                  volume or Vol/TVL. Token volume and change cannot sort at 15M or 30M (no source window) and are replaced, visibly, by pool volume.
+                  Assets without a figure sort last.
+                </Row>
+                <Row term="Filters">
+                  Verification (issuer / independent), transfer fee (none / fee-bearing), minimum LP fees in the timeframe ($1–$100), asset type,
+                  issuer, new assets and pools only, and “show assets with no matching pool”. The selection is kept in the page address, so a view can
+                  be shared.
+                </Row>
+                <Row term="Search">Symbol, name, underlying ticker, or an exact mint address.</Row>
+              </dl>
+            </Sub>
+          </Section>
 
-      <Section id="fees" title="Transfer fees">
-        <p>
-          Some Token-2022 assets charge a transfer fee whenever tokens move.
-          Solume highlights these because the fee can materially affect entering
-          a position, exiting it, repositioning liquidity and the overall
-          realised return. If the fee is marked mutable, the token’s authority
-          may be able to change it.
-        </p>
-      </Section>
+          {/* ---------------------------------------------------------------------------------------- C */}
+          <Section id="sources" title="Data sources" lede="Every external provider used in production, what Solume takes from it and what depends on it. All of them are read-only.">
+            <Table
+              kind="sources"
+              caption="Production data sources"
+              head={['Source', 'What Solume takes', 'Kind', 'Feeds', 'Limits']}
+              rows={[
+                [
+                  <>
+                    <Ext href={LINKS.jupiter}>Jupiter Tokens API</Ext>
+                  </>,
+                  <>Token price (USD), volume and price change for the 5M, 1H, 6H and 24H windows, the time the token was last updated, and an icon.</>,
+                  <>Market-data aggregator (Jupiter indexes Solana venues).</>,
+                  <>Price, Change, Token volume, Price trend, On-chain H/L (from Solume’s samples of the price), the token side of the premium.</>,
+                  <>
+                    No 15M or 30M window. Updated asynchronously per window, so Solume withholds inconsistent or outdated windows. Requested in batches
+                    of up to 100 tokens at Solume’s rate, not in real time.
+                  </>,
+                ],
+                [
+                  <>
+                    <Ext href={LINKS.meteoraApi}>Meteora data API</Ext> (DLMM, DAMM v2)
+                  </>,
+                  <>Pool listings per asset, each pool’s TVL, rolling 1H and 24H volume and LP fees, token prices, pool configuration, and 5-minute volume/fee history.</>,
+                  <>Venue data (Meteora’s own figures for its pools).</>,
+                  <>Pool Volume, Fees, TVL, Fees/TVL, Vol/TVL, LP Score, pool discovery.</>,
+                  <>
+                    5M/15M/30M are fixed complete 5-minute intervals, not rolling. The history pass runs once per bucket. Pool values are live for 60 s and
+                    withdrawn after 15 minutes without a refresh.
+                  </>,
+                ],
+                [
+                  <>
+                    <Ext href={LINKS.alpaca}>Alpaca Markets</Ext>
+                  </>,
+                  <>
+                    Stock quotes, trades and minute bars (IEX real time; consolidated SIP 15 minutes delayed where entitled; indicative overnight
+                    quotes), daily bars for the last close, the trading calendar and clock, split notices, and the listing status of each symbol.
+                  </>,
+                  <>Market-data provider (US equities).</>,
+                  <>Underlying, Token / underlying, Market session, Market H/L, the New York entry of the market strip.</>,
+                  <>
+                    US listings only. IEX is one exchange, not the whole market; the consolidated tape is delayed 15 minutes. Nothing is fetched while
+                    the market is closed except the last close.
+                  </>,
+                ],
+                [
+                  <>
+                    <Ext href={LINKS.solanaRpc}>Solana RPC</Ext> (public endpoints)
+                  </>,
+                  <>The Token-2022 transfer-fee configuration of each verified mint and the current epoch.</>,
+                  <>On-chain.</>,
+                  <>Transfer fee label, warning and filter.</>,
+                  <>Rechecked within 6 hours for active assets, 7 days for dormant ones; public endpoints can rate-limit, in which case the last reading stays.</>,
+                ],
+                [
+                  <>
+                    Issuer catalogues: <Ext href={LINKS.xstocks}>xStocks (Backed)</Ext>, <Ext href={LINKS.backpack}>Backpack</Ext>,{' '}
+                    <Ext href={LINKS.ondo}>Ondo</Ext>, <Ext href={LINKS.superstate}>Superstate</Ext>, <Ext href={LINKS.prestocks}>PreStocks</Ext>
+                  </>,
+                  <>Each issuer’s published list of mint addresses with the symbol, name, type and (where given) the underlying ticker, exchange or ISIN.</>,
+                  <>First-party (issuer) records.</>,
+                  <>Which assets exist, “Verified · Issuer”, issuer and type filters, the underlying-symbol mapping.</>,
+                  <>Checked every 15 minutes (each catalogue re-read on its own cadence of 14–55 minutes). A catalogue that stops publishing keeps its last confirmed listings.</>,
+                ],
+                [
+                  <>
+                    Independent registries: <Ext href={LINKS.rwaSonar}>RWA Sonar</Ext>, <Ext href={LINKS.jupiterVerified}>Jupiter verified tokens</Ext> (“rwa” tag)
+                  </>,
+                  <>Lists of real-world-asset mints they recognise.</>,
+                  <>Third-party registries.</>,
+                  <>“Verified (independent)” when both list a mint that no issuer catalogue lists.</>,
+                  <>Corroboration only; neither can override an issuer. Re-read every 55 minutes (Jupiter) and 6 hours (RWA Sonar).</>,
+                ],
+                [
+                  <>Solume’s exchange calendar</>,
+                  <>Opening hours, lunch breaks, holidays and half days for the London, Frankfurt, Tokyo and Hong Kong entries of the market strip.</>,
+                  <>Built into Solume (maintained through 2027).</>,
+                  <>The market strip (except New York, which uses Alpaca).</>,
+                  <>Informational: no price data is attached to those exchanges.</>,
+                ],
+              ]}
+            />
+            <dl className="about-rows">
+              <Row term="Upstream vs derived">
+                Price, change, token volume, pool volume, fees, TVL, stock quotes and bars are <strong>upstream figures</strong> shown as reported.
+                Fees/TVL, Vol/TVL, LP Score, the premium/discount, the price trend, both high/low pairs and every “live / stale” mark are{' '}
+                <strong>Solume’s own calculations</strong> from those figures. <em>≈</em> always marks an estimate or a partial window.
+              </Row>
+              <Row term="Not used">
+                Solume holds no other price feeds and no paid data. A second token-market integration exists in the code but is switched off and is
+                never blended in or used as a fallback. Raydium and Orca pool integrations exist but are switched off.
+              </Row>
+              <Row term="Nothing from your browser">
+                The page only talks to Solume’s own server, which serves a central cache; your browser never calls Jupiter, Meteora, Alpaca or an RPC
+                node, and nothing you do on the page triggers an upstream request.
+              </Row>
+            </dl>
+          </Section>
 
-      <Section id="live" title="Live data">
-        <dl className="about-rows">
-          <Row term="≤ 60 s">
-            Solume’s background jobs fetch all market data centrally — pool
-            state every 30 seconds — and a pool value counts as live when it was
-            fetched within the last 60 seconds. Opening, filtering or sorting a
-            page never fetches anything from a provider: every reader sees the
-            same cached data.
-          </Row>
-          <Row term="Token market">
-            Token price, token volume and price change come from {tm.label} on
-            Solume’s own schedule:{" "}
-            {tm.provider === "gmgn"
-              ? "about every two minutes for assets with pools"
-              : "about every minute for assets with pools and actively traded tokens"}
-            , less often for quiet ones. Each card says when a figure is stale.
-          </Row>
-          <Row term="Updates">
-            Routine background updates keep the existing, still-valid values
-            visible until their replacements arrive — values are never flashed
-            to “—” just because an update is in progress.
-          </Row>
-          <Row term="Stale">
-            If a refresh is late or a provider fails, the last valid values stay
-            visible, marked stale with the time they were fetched — never replaced
-            by zeros or by another source. Pool values are withdrawn after 15
-            minutes without a successful refresh.
-          </Row>
-          <Row term="Updated Xs">
-            How fresh a pool row’s current values are (the time since they were
-            fetched).
-          </Row>
-          <Row term="5M timing">
-            At 5M the measurement interval is shown separately from freshness,
-            because 5M uses the last complete five-minute interval.
-          </Row>
-        </dl>
-      </Section>
+          {/* ---------------------------------------------------------------------------------------- D */}
+          <Section id="timeframes" title="Timeframes and availability" lede="5M, 15M, 30M, 1H, 6H and 24H. What each figure means at each one.">
+            <Table
+              kind="avail"
+              caption="Availability by timeframe"
+              head={['Figure', ...TIMEFRAMES.map((t) => TIMEFRAME_LABEL_SHORT[t])]}
+              rows={[
+                ['Token price', <>Current</>, <>Current</>, <>Current</>, <>Current</>, <>Current</>, <>Current</>],
+                ['Token price change', yes, no, no, yes, yes, yes],
+                ['Token volume', yes, no, no, yes, yes, yes],
+                ['Pool volume', <>1 bucket</>, <>3 buckets</>, <>6 buckets</>, <>Rolling</>, <>72 + current</>, <>Rolling</>],
+                ['Pool fees', <>1 bucket</>, <>3 buckets</>, <>6 buckets</>, <>Rolling</>, <>72 + current</>, <>Rolling</>],
+                ['Fees/TVL · Vol/TVL', yes, yes, yes, yes, yes, yes],
+                ['LP Score', <>Per bucket</>, <>Per bucket</>, <>Per bucket</>, <>Every min</>, <>Per bucket</>, <>Every 5 min</>],
+                ['Price trend', yes, yes, yes, yes, yes, yes],
+                ['On-chain H / L', yes, yes, yes, yes, yes, yes],
+                ['Market H / L', yes, yes, yes, yes, yes, yes],
+              ]}
+            />
+            <dl className="about-rows">
+              <Row term="Yes / —">
+                <em>Yes</em>: available for that window. <em>—</em>: not available, because {tm.label} reports 5M, 1H, 6H and 24H windows only and Solume
+                never estimates a figure from another window. A dash never means zero.
+              </Row>
+              <Row term="Bucket">
+                Meteora publishes pool history in fixed 5-minute buckets, so 5M, 15M and 30M are the last 1, 3 and 6 <strong>complete</strong> buckets —
+                an interval that ended 0–5 minutes before the fetch, not “the last N minutes to now”. 6H is the last 72 complete buckets plus the
+                in-progress one (current to the fetch). The exact interval is in each figure’s tooltip and beside the Live indicator.
+              </Row>
+              <Row term="Rolling">Meteora’s own 1-hour and 24-hour figures, rolling to the fetch; {tm.label}’s 5M, 1H, 6H and 24H token windows are rolling too.</Row>
+              <Row term="LP Score cadence">
+                Re-ranked every minute at 5M–1H and every 5 minutes at 6H/24H; where the inputs are bucketed they change once per bucket. Each
+                ranking is retained for a limited time (10 min at 5M up to 6 h at 24H) before it reads expired.
+              </Row>
+              <Row term="Highs / lows">
+                Always a rolling window ending now. On-chain pairs need at least two samples and 25 % coverage; the market pair needs a US session inside
+                the window (otherwise <em>— Closed</em>).
+              </Row>
+              <Row term="Why the dash matters">
+                Missing data is shown as missing rather than as 0 or as a figure borrowed from another window or source, so that a quiet pool and an
+                unmeasured pool never look the same.
+              </Row>
+            </dl>
+          </Section>
 
-      <Section id="underlying" title="Underlying market intelligence">
-        <p>
-          A tokenized stock trades on Solana around the clock, while the share it
-          represents trades on an exchange with sessions, holidays and a daily close.
-          The two can therefore diverge: the on-chain token keeps pricing new
-          information while the underlying market is closed, and the last
-          traditional-market figure stays where it was until trading resumes.
-        </p>
-        <p>
-          Solume shows the traditional-market figure as a{" "}
-          <strong>reference</strong>, not as a guarantee of fair value, and always
-          labels the session, the source and the timestamp. During a live US session
-          it uses the labelled market-data feed; while the exchange is closed it
-          deliberately shows the <strong>last close</strong> with its session (for
-          example <em>LAST CLOSE · FRI 16:00 ET</em>) rather than pretending to have a
-          live price.
-        </p>
-        <dl className="about-rows">
-          <Row term="Underlying">
-            The reference price of the listed underlying, with its source and age
-            (for example <em>IEX reference · 8s</em>).
-          </Row>
-          <Row term="Token / underlying">
-            The token’s current price relative to that reference:
-            ((token ÷ reference) − 1) × 100. A positive value is a{" "}
-            <strong>premium</strong> (token above the reference), a negative value a{" "}
-            <strong>discount</strong> (token below it). Neither is inherently good or
-            bad, so Solume shows the direction in neutral text; what it highlights is
-            the <strong>absolute size</strong> of the gap. Against a carried-over close
-            the label reads <em>Token / last close</em>.
-          </Row>
-          <Row term="Divergence risk">
-            A small badge classifies the absolute gap, the same way for a premium and a
-            discount. Against a <strong>live</strong> reference (pre-market, core,
-            after-hours or the overnight session) a gap of 1–2 % reads{" "}
-            <em>Elevated convergence risk</em>, 2–4 % <em>High convergence risk</em> and
-            4 % or more <em>Extreme divergence</em>; 0.5–1 % is merely noted. Against the{" "}
-            <strong>last close</strong> the bands are wider and the wording is
-            “repricing” rather than “convergence” — 2–4 % <em>Elevated repricing risk</em>,
-            4 % or more <em>High repricing risk</em>, 1–2 % noted — because a gap against
-            a deliberately stale close may reflect information released while the
-            market was closed rather than a token mispricing. A large gap against a live
-            market may indicate elevated convergence or repricing risk; it never says
-            which price will move. These thresholds are intentionally conservative
-            starting heuristics, not statistically derived Solume findings, and may be
-            refined with Solume’s accumulated five-minute research data. The badge does
-            not feed the LP Score, Vol/TVL or any ranking.
-          </Row>
-          <Row term="Session">
-            Where the underlying market is in its day: pre-market, core, after-hours,
-            the US overnight session, or closed, from the exchange calendar (holidays
-            and early closes included), in New York time.
-          </Row>
-          <Row term="Highs and lows">
-            Two lines per card show the selected timeframe’s highest and lowest
-            observed prices. <strong>On-chain H / L</strong> is read from the token
-            price samples Solume already collects (about one a minute for listed
-            assets, kept for 24 hours): sampled, not trade-by-trade candles, so an
-            extreme between two samples is not captured, and the figure says so.{" "}
-            <strong>Market H / L</strong> is read from 1-minute bars (the consolidated
-            tape where the account has it, 15 minutes delayed; IEX for the latest
-            minutes) over the US sessions inside the rolling window only, with the
-            session named on the line (<em>CORE</em>, <em>PRE · CORE</em>,{" "}
-            <em>Mon AH – Tue CORE</em>). A window with no trading reads{" "}
-            <em>— Closed</em>; one the bars do not fully cover yet reads{" "}
-            <em>≈ … partial</em> with its coverage. Coverage (how much of the window
-            the observations describe) and freshness (when the newest observation was
-            made) are reported separately.
-          </Row>
-          <Row term="Premium ≠ signal">
-            A premium does <strong>not</strong> mean the stock will rise, and a
-            discount does <strong>not</strong> mean the token must rise. Solume does
-            not call this arbitrage and never turns it into a buy or sell
-            recommendation; the LP Score ignores it entirely.
-          </Row>
-          <Row term="Three ways to converge">
-            A gap can close because the <strong>token</strong> moves back towards
-            the underlying when liquidity and arbitrage return; because the{" "}
-            <strong>underlying</strong> moves towards the token when trading
-            resumes and reflects information released while the exchange was
-            closed; or because <strong>both</strong> adjust as broader price
-            discovery resumes. These are conceptual scenarios, not research
-            findings. Solume cannot know in advance which path will occur.
-          </Row>
-          <Row term="Source">
-            US underlying references are supplied using Alpaca market data. The free
-            live US feed uses IEX, a single US exchange rather than the consolidated
-            SIP, and overnight values may use Alpaca’s indicative overnight feed.
-            Solume always labels the session/source and timestamp. Small differences
-            from other market pages are expected, and precision is not overstated:
-            when a quote is stale, one-sided, inverted or otherwise fails Solume’s
-            checks, the card shows — instead of a manufactured figure.
-          </Row>
-          <Row term="Scope (v1)">
-            US-listed equities and ETFs only, mapped by the exact Solana mint from the
-            issuer’s own record. Private and pre-IPO exposure (for example OpenAI or
-            Anduril tokens) has no listed underlying and shows —, as do non-US
-            listings, treasuries, bonds, funds and commodities not tied to a specific
-            listed fund. Where a company is listed, only tokens whose issuer ties the
-            mint to that listing are priced: Backpack’s and xStocks’ SPCX tokens
-            reference SpaceX’s Nasdaq listing (SPCX), while PreStocks’ and Tessera’s
-            SpaceX tokens are private-market exposure and show —.
-          </Row>
-        </dl>
-      </Section>
+          {/* ---------------------------------------------------------------------------------------- E */}
+          <Section id="freshness" title="Freshness and accuracy" lede="How often each figure is collected, what the Live indicator means, and why a value can lag.">
+            <Table
+              kind="fresh"
+              caption="Collection and refresh intervals"
+              head={['Data', 'Collected by Solume', 'Counts as live', 'Then']}
+              rows={[
+                ['Pool state (volume, fees, TVL)', <>Every 30 s for every tracked pool, in the background</>, <>≤ 60 s after the fetch</>, <>Marked stale; withdrawn after 15 min without a refresh</>],
+                ['Pool 5-minute history', <>Once per 5-minute bucket, starting 20 s after it closes</>, <>The newest complete bucket</>, <>The previous bucket is shown while the pass runs, never older</>],
+                ['Token price, change, volume', <>~55 s for assets with pools or active trading; 5 min for quieter tokens; 30 min for dormant ones</>, <>Until the next scheduled refresh + 60 s</>, <>Marked stale with its fetch time; never zeroed or substituted</>],
+                ['LP Score rankings', <>Every 60 s (5M–1H) / 5 min (6H, 24H)</>, <>Within the retained lifetime</>, <>Reads expired until a new ranking completes</>],
+                ['Underlying reference', <>Every 20 s in a US session, 30 s overnight, 30 min while closed</>, <>Age shown beside it</>, <>Last close carried over while closed, labelled</>],
+                ['Market 1-minute bars', <>Every 60 s (IEX) and 5 min (SIP) during a session; none while closed</>, <>Coverage shown on the line</>, <>≈ partial with its share; — when a feed is unavailable</>],
+                ['Market sessions', <>Alpaca calendar every 6 h; status served with a 15 s cache</>, <>Clock ticks locally</>, <>“Calendar unavailable” if it cannot be read</>],
+                ['Issuer catalogues, transfer fees', <>Every 15 min (catalogues on their own 14–55 min cadence; fees within 6 h for active assets)</>, <>—</>, <>Last confirmed value stays</>],
+                ['Your page', <>Re-reads the cache every 10 s for cards near the viewport; filters every 2 min; market status every 30 s</>, <>—</>, <>Paused in a background tab; refetched on return</>],
+              ]}
+            />
+            <dl className="about-rows">
+              <Row term="Source vs page">
+                Two clocks run: how often Solume collects from a provider (the table above), and how often your page re-reads Solume’s cache (every 10
+                seconds for the cards on screen). A figure can therefore be up to a collection interval old when you see it, and no action on the page
+                shortens the collection interval.
+              </Row>
+              <Row term="Live · 23s">
+                Every pool value on screen was fetched within the last 60 seconds (23 s = the oldest). <em>Updating…</em>: something has not been
+                fetched yet. <em>Stale</em>: a refresh is late or failing; the last valid values stay visible with their fetch time. Token figures have
+                their own schedule: each card says when one is stale.
+              </Row>
+              <Row term="Manual refresh">
+                Pressing the Live pill re-requests every figure on the page at once, for the same timeframe, filters and sort, and keeps your scroll
+                position. It reads the central cache; it cannot make Jupiter, Meteora or Alpaca answer sooner, so identical values after a refresh are
+                expected when nothing upstream changed. A second press while one is in flight is ignored.
+              </Row>
+              <Row term="Changing timeframe">
+                Changes which window every activity figure describes and therefore which sources can supply it: token volume and change vanish at 15M
+                and 30M, pool figures switch between Meteora’s rolling values and its 5-minute buckets, LP Scores come from that timeframe’s own
+                ranking. Values are not interpolated between timeframes.
+              </Row>
+              <Row term="When a value lags">
+                A provider can rate-limit or fail (Solume backs off and keeps the last valid value, marked stale); a window can be withheld as
+                inconsistent; the market can be closed (last close); Solume can have just restarted (scores read <em>warming up</em>, highs/lows and
+                trends rebuild from stored history — fine for 6 hours, 15-minute points beyond); a pool can drop below $100 of liquidity (no score,
+                no ratios). In every case the dash or the mark says why.
+              </Row>
+              <Row term="Not real time">
+                Nothing here is a real-time feed. Pool figures are up to 30 seconds behind Meteora, token figures up to a minute behind Jupiter, stock
+                references up to 20 seconds behind IEX (and 15 minutes behind the consolidated tape). Treat every figure as a recent measurement, not a
+                live quote.
+              </Row>
+            </dl>
+          </Section>
 
-      <Section id="closed" title="What happens when stock markets are closed?">
-        <p>
-          Two external studies by Bitquery (not Solume research) describe how
-          tokenized stocks behaved around market closes. They are summarised here as
-          published; past patterns do not guarantee future behaviour.
-        </p>
-        <dl className="about-rows">
-          <Row
-            term={
-              <Ext href={BITQUERY_WEEKEND}>
-                Tokenized Stocks Trade All Weekend but Price In Monday Late
-              </Ext>
-            }
-          >
-            The study examined 13 weekends, six issuers and 132 stocks. By 6pm
-            Sunday ET the typical token had incorporated about 10% of the eventual
-            Monday opening move, with the direction correct around 56% of the time;
-            by 9am Monday it had incorporated about 85% of the move, and much of the
-            catch-up occurred after traditional futures and overnight markets
-            reopened.
-          </Row>
-          <Row
-            term={
-              <Ext href={BITQUERY_SOLANA}>
-                The Stock Market That Took a Holiday It Had Never Heard Of
-              </Ext>
-            }
-          >
-            The Solana study analysed 1,785,543 trades across 82 tickers. 60.98% of
-            weekday volume occurred during the 6½-hour US regular session and the
-            first 30 minutes after the opening bell accounted for 17.87% of daily
-            volume. The measured mean closing-price deviation was +0.022%, and 98.2%
-            of measured token-days were within 1% of the underlying closing price.
-          </Row>
-        </dl>
-        <ul className="about-refs">
-          <li className="about-ref">
-            Research 1: <Ext href={BITQUERY_WEEKEND}>{BITQUERY_WEEKEND}</Ext>
-          </li>
-          <li className="about-ref">
-            Research 2: <Ext href={BITQUERY_SOLANA}>{BITQUERY_SOLANA}</Ext>
-          </li>
-        </ul>
-      </Section>
+          {/* ---------------------------------------------------------------------------------------- F */}
+          <Section id="risks" title="Risks and limitations" lede="What the figures cannot tell you, and what can go wrong.">
+            <dl className="about-rows">
+              <Row term="Providing liquidity">
+                An LP position earns fees only while trades route through it, and its value changes with the price of both tokens. A high LP Score or a
+                high Fees/TVL figure describes the recent past of the whole pool; it is not a forecast and not what any individual position earned.
+              </Row>
+              <Row term="Impermanent loss">
+                When the token’s price moves relative to its quote, the pool rebalances the position into the weaker asset; withdrawing then realises
+                less than holding would have. Fees may or may not cover it. Concentrated liquidity amplifies both the fees and the loss.
+              </Row>
+              <Row term="Out of range">
+                In a DLMM pool liquidity sits in price bins. When the price leaves a position’s range the position stops earning and is held entirely
+                in one asset until the price returns or the position is moved. Tokenised stocks can gap at the US open or on news while Solana trades
+                through the night, so ranges set during a quiet session can be left quickly.
+              </Row>
+              <Row term="Volatility and slippage">
+                Many pools are small. A high Vol/TVL ratio means fees per dollar of liquidity but also price impact: trades move the price more, and
+                exiting a position can cost more than the quoted price suggests. Pools under $2,000 are flagged THIN.
+              </Row>
+              <Row term="Issuer and redemption">
+                A tokenised stock is a claim on its issuer, not on the exchange-listed company. Whether and how it can be redeemed, what backs it,
+                and what rights (if any) it carries are set by the issuer’s terms, which Solume does not read or assess. Verification only confirms the
+                mint address; it says nothing about the issuer’s solvency or conduct.
+              </Row>
+              <Row term="Smart contracts and tokens">
+                Pools, tokens and the Token-2022 extensions they use are code. A transfer fee can be changed by its authority when marked mutable;
+                a token can be frozen or upgraded by its issuer where the mint allows it. Solume shows what it can read on-chain and nothing more.
+              </Row>
+              <Row term="Markets that never close vs markets that do">
+                The token prices continuously; the underlying stock trades in sessions with holidays, early closes and a daily close. A premium or
+                discount against the last close may be the token reacting to news the exchange has not traded on yet, or a mispricing, or thin liquidity
+                — Solume cannot know which, and never calls it arbitrage.
+              </Row>
+              <Row term="Data limits">
+                Highs and lows are sampled, not exhaustive. Token volume comes from an aggregator whose coverage Solume cannot audit. IEX is one
+                exchange; the consolidated tape is delayed. Pool history is bucketed. Verification depends on issuer and registry publications being
+                correct. Every provider can fail or rate-limit, and every figure can be up to its collection interval old.
+              </Row>
+            </dl>
+            <Note tone="warn">
+              Solume is an information service. Nothing on it is financial, investment, legal or tax advice, an offer, or a recommendation to buy,
+              sell, hold or provide liquidity in any asset. Figures are measurements and relative rankings of recent activity; past activity does not
+              predict future results, and a high score or ratio is not a guarantee of profit. Solume does not verify issuers, custody arrangements or
+              the regulatory status of any token, and makes no claim about its own regulatory status. Do your own research and consider your own
+              situation before acting.
+            </Note>
+            <p className="about-support">
+              Solume is free to use.{' '}
+              <a
+                href="/support"
+                onClick={(e) => {
+                  e.preventDefault();
+                  navigate('/support');
+                }}
+              >
+                Find it useful? Buy me a coffee.
+              </a>
+            </p>
+          </Section>
 
-      <Section id="disclaimer" title="Disclaimer">
-        <p>
-          Solume is a market-data and discovery tool, not financial advice. LP
-          Scores are comparative indicators only and do not predict profit.
-          Always review the underlying pool, asset, transfer fees and risks
-          before making a decision.
-        </p>
-        <p className="about-support">
-          Solume is free to use.{" "}
-          <a
-            href="/support"
-            onClick={(e) => {
-              e.preventDefault();
-              navigate("/support");
-            }}
-          >
-            Find it useful? Buy me a coffee.
-          </a>
-        </p>
-      </Section>
-      </div>
+          {/* ---------------------------------------------------------------------------------------- FAQ */}
+          <Section id="faq" title="FAQ" lede="Expand a question, or search.">
+            <Faq groups={groups} />
+          </Section>
+        </div>
       </div>
     </div>
   );
