@@ -272,7 +272,11 @@ export interface PoolView {
   volumes: TimeframeValues<number | null>;
   /** LP-attributable fees per timeframe (Raydium / Orca totals scaled by the LP share; null when that share is unknown). */
   fees: TimeframeValues<FeeValue | null>;
-  /** Share of the swap fee kept by LPs for this pool (Meteora: fees are already LP-only, null). */
+  /**
+   * Share of the swap fee kept by LPs for this pool: Raydium / Orca the configured share, applied to their total
+   * figures; Meteora the share it reports for the pool (LP fees ÷ (LP + protocol fees)), applied to a ≈ estimate only —
+   * reported Meteora fees are LP-only already. null = unknown (no estimate is shown then).
+   */
   lpFeeShare: number | null;
   /** Timeframes whose fees are the exact LP-attributable amount emitted per swap (Orca lp_fee), not a share of a total. */
   lpFeeExact?: Timeframe[];

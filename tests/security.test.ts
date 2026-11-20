@@ -54,7 +54,7 @@ describe('API-key / secret exposure', () => {
   });
 
   it('operational endpoints are owner-only: 404 without a configured token, 401 without / with a wrong bearer token', async () => {
-    for (const path of ['/api/status', '/api/candidates', '/api/live/onchain', '/api/underlying/diagnostics']) {
+    for (const path of ['/api/status', '/api/candidates', '/api/live/onchain', '/api/live/diagnostics', '/api/underlying/diagnostics']) {
       expect((await app.request(path, {}, env)).status, `${path} (no ADMIN_TOKEN)`).toBe(404);
       expect((await app.request(path, {}, withSecrets)).status, `${path} (no bearer)`).toBe(401);
       expect((await app.request(path, { headers: { authorization: 'Bearer wrong' } }, withSecrets)).status, `${path} (wrong bearer)`).toBe(401);

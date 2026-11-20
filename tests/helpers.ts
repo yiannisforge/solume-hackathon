@@ -289,8 +289,14 @@ export function meteoraPoolJson(o: {
   xPrice?: number;
   yPrice?: number;
   damm?: { dynamic: boolean };
+  /** Windows the listing leaves without a fee figure (null, as the live API does for a pool without one). */
+  omitFees?: ('1h' | '24h')[];
+  /** Meteora's protocol_fees beside fees (absent by default: no observed LP share, as a pool without fees). */
+  protocolFees?: MeteoraWindows;
 }) {
   const w = (v: MeteoraWindows) => ({ '30m': 0, '1h': 0, '2h': 0, '4h': 0, '12h': 0, '24h': 0, ...v });
+  const fees: Record<string, number | null> = w(o.fees ?? Object.fromEntries(Object.entries(o.volume).map(([k, v]) => [k, ((v ?? 0) * (o.baseFeePct ?? 0.1)) / 100])));
+  for (const tf of o.omitFees ?? []) fees[tf] = null;
   return {
     address: o.address,
     name: `${o.xSymbol}-${o.ySymbol}`,
@@ -299,7 +305,8 @@ export function meteoraPoolJson(o: {
     created_at: o.createdAt ?? Date.now() - 30 * 86_400_000,
     tvl: o.tvl ?? 50_000,
     volume: w(o.volume),
-    fees: w(o.fees ?? Object.fromEntries(Object.entries(o.volume).map(([k, v]) => [k, ((v ?? 0) * (o.baseFeePct ?? 0.1)) / 100]))),
+    fees,
+    ...(o.protocolFees ? { protocol_fees: w(o.protocolFees) } : {}),
     pool_config: o.damm
       ? { base_fee_pct: o.baseFeePct ?? 0.25, protocol_fee_pct: 20, dynamic_fee_initialized: o.damm.dynamic, has_fee_scheduler: false, is_fee_scheduler_active: false, concentrated_liquidity: false }
       : { bin_step: o.binStep ?? 10, base_fee_pct: o.baseFeePct ?? 0.1, max_fee_pct: 0, protocol_fee_pct: 10 },

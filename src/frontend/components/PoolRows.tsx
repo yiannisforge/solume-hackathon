@@ -88,6 +88,8 @@ export function FeeCell({ fee, tf, timeframe, pool, now }: { fee: FeeValue | nul
             ? `Measured on-chain, but not verified against the chain right now (audit pending); not shown until it is`
             : pool.family !== 'meteora' && pool.lpFeeShare === null && !exact && pool.volumes[timeframe] !== null
               ? `This pool's LP share of the swap fee is unknown, so LP fees are not shown rather than overstated`
+              : pool.family === 'meteora' && pool.feeModel?.kind === 'fixed' && pool.lpFeeShare === null && pool.volumes[timeframe] !== null
+              ? `Meteora reported no ${tf} fee for this fixed-fee pool and has not reported its LP share of fees yet, so nothing is estimated rather than overstated`
               : pool.family === 'meteora' && (isBucketWindow(timeframe) || timeframe === '6h')
                 ? `Meteora's 5-minute fee history was not available at the last refresh; shown as soon as it is (never estimated for a dynamic-fee pool)`
                 : pool.family !== 'meteora' && timeframe !== '24h' && !pool.onchain.includes(timeframe)
@@ -112,7 +114,7 @@ export function FeeCell({ fee, tf, timeframe, pool, now }: { fee: FeeValue | nul
             ? exact
               ? `${tf} LP fees: the exact lp_fee emitted by each swap's Traded event; a few swaps' fees (truncated transaction logs) are estimated at the pool's realised LP fee rate`
               : `${tf} LP fees from the pool's swap events × the pool's LP share (${share}); a few swaps' fees (truncated transaction logs) are estimated at the pool's realised fee rate`
-            : `Estimated ${tf} LP fees: live volume × the pool's fixed fee rate${share ? ` × its LP share (${share})` : ''} (not a DEX-reported figure)`
+            : `Estimated ${tf} LP fees: live ${tf} volume × the pool's fixed fee rate${share ? ` × the LP share of its fees (${share})` : ''} — the same figure the LP Score uses; not a DEX-reported figure`
         }
       >
         ≈{formatUsdCompact(fee.usd)}
@@ -283,7 +285,7 @@ export function PoolHead({ timeframe, pools = [] }: { timeframe: Timeframe; pool
       <span
         role="columnheader"
         className="num"
-        title={`LP-attributable fees for the selected timeframe. Meteora: LP fees as reported (protocol share separate; 5M / 15M / 30M / 6H from its 5-minute history).${onchainFees} ≈ estimated (fixed fee only); — not available`}
+        title={`LP-attributable fees for the selected timeframe. Meteora: LP fees as reported (protocol share separate; 5M / 15M / 30M / 6H from its 5-minute history).${onchainFees} ≈ estimated (a fixed-fee pool with no reported figure: volume × rate × LP share, the LP Score's own input); — not available`}
       >
         Fees
       </span>

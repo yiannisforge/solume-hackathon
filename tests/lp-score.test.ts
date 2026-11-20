@@ -16,7 +16,7 @@ const scoreUniverse = (inputs: readonly LpInput[], family = 'meteora') => scoreU
 import { BestLpCell, LpScoreCell, TransferFeeWarning, lpTier, lpTitle } from '../src/frontend/components/LpScore';
 import { PoolHead, PoolRow } from '../src/frontend/components/PoolRows';
 import { pubkeyBytes } from '../src/worker/lib/base58';
-import { lpInputFor, type LiveDeps, type LivePool } from '../src/worker/live/core';
+import { lpInputFor, type LiveDeps, type LivePool, type LpCoverageCounts } from '../src/worker/live/core';
 import { loadLiveUniverse } from '../src/worker/live/universe';
 import { parseLogs } from '../src/worker/onchain/events';
 import { ingestPools } from '../src/worker/services/pool-ingest';
@@ -253,10 +253,12 @@ const M_SPCX = addr('lp-m-spcx');
 const M_TTWO_SOL = addr('lp-m-ttwo-sol');
 const RAY = addr('lp-ray');
 const ORCA = addr('lp-orca');
+/** Fixed-fee DAMM v2 TTWO/SOL pool (seed(…, dammFixed = true)): 1H volume but no 1H fee → the ≈ estimate path. */
+const DAMM_TTWO = addr('lp-damm-ttwo');
 
 beforeEach(resetDb);
 
-async function seed(windows?: LiveDeps['windows'], transferFeeBps = 0, vars: Record<string, string> = {}, calls: string[] = []) {
+async function seed(windows?: LiveDeps['windows'], transferFeeBps = 0, vars: Record<string, string> = {}, calls: string[] = [], dammFixed = false) {
   const ctx = testContext({ sources: [staticSource('rwa:issuer', 'first_party', [rwaAsset(TTWO, 'TTWO'), rwaAsset(SPCX, 'SPCX')])] });
   await syncRwaSources(ctx);
   if (transferFeeBps > 0) {
@@ -270,6 +272,7 @@ async function seed(windows?: LiveDeps['windows'], transferFeeBps = 0, vars: Rec
       pool(RAY, { mint: TTWO, symbol: 'TTWO' }, { mint: WSOL, symbol: 'SOL' }, 'raydium-clmm', market({ '24h': 1_000 })),
       pool(ORCA, { mint: TTWO, symbol: 'TTWO' }, { mint: USDC, symbol: 'USDC' }, 'orca', market({ '24h': 1_000 })),
       pool(M_SPCX, { mint: SPCX, symbol: 'SPCX' }, { mint: USDC, symbol: 'USDC' }, 'meteora', market({ '24h': 1_000 })),
+      ...(dammFixed ? [pool(DAMM_TTWO, { mint: TTWO, symbol: 'TTWO' }, { mint: WSOL, symbol: 'SOL' }, 'meteora-damm-v2', market({ '24h': 1_000 }))] : []),
     ],
     { via: 'reconciliation', backfill: () => true },
   );
@@ -287,7 +290,10 @@ async function seed(windows?: LiveDeps['windows'], transferFeeBps = 0, vars: Rec
       ],
       [SPCX]: [meteoraPoolJson({ address: M_SPCX, x: SPCX, xSymbol: 'SPCX', y: USDC, ySymbol: 'USDC', volume: { '1h': 4_000, '24h': 30_000 }, binStep: 10, baseFeePct: 0.1, tvl: 2_500 })],
     },
-    damm: {},
+    // Fixed-fee DAMM v2: $2,000 of 1H volume with no 1H fee figure; 24H LP fees $50 beside $12.50 of protocol fees (observed LP share 0.8).
+    damm: dammFixed
+      ? { [TTWO]: [meteoraPoolJson({ address: DAMM_TTWO, x: TTWO, xSymbol: 'TTWO', y: WSOL, ySymbol: 'SOL', volume: { '1h': 2_000, '24h': 20_000 }, fees: { '24h': 50 }, omitFees: ['1h'], protocolFees: { '24h': 12.5 }, tvl: 10_000, baseFeePct: 0.25, damm: { dynamic: false } })] }
+      : {},
     raydium: [raydiumPoolJson({ id: RAY, mintA: TTWO, symA: 'TTWO', mintB: WSOL, symB: 'WSOL', feeRate: 0.0025, dayVolume: 60_000, tvl: 40_000 })],
     orca: [orcaPoolJson({ address: ORCA, mintA: TTWO, symA: 'TTWO', mintB: USDC, symB: 'USDC', feeRate: 3000, adaptive: false, volume24h: 13_800, fees24h: 41.4, tvl: 30_000 })],
     // 5-minute history (volume / collected LP fees per bucket): TTWO/USDC $1,000 / $1; TTWO/SOL $50 / $0.05; SPCX $300 / $0.30.
@@ -532,6 +538,45 @@ describe('LP score universe (API)', () => {
     expect(res.lpReady).toBe(false);
     expect(res.items.every((a) => a.bestLpSol === null && a.bestLpUsdc === null && a.volTvl === null)).toBe(true);
   });
+
+  it('a fixed-fee DAMM v2 pool with volume but no reported fee: the row’s ≈ fee is the LP Score’s own input (volume × rate × Meteora’s observed LP share); reported fees stay as reported', async () => {
+    const { api } = await seed(undefined, 0, {}, [], true);
+    const r = await api<AssetPoolsResponse>(`/api/assets/${TTWO}/pools?timeframe=1h`);
+    const damm = r.pools.find((p) => p.address === DAMM_TTWO)!;
+    expect(damm.lpFeeShare).toBeCloseTo(0.8, 9); // 50 / (50 + 12.5)
+    expect(damm.fees['1h']).toMatchObject({ estimated: true });
+    expect(damm.fees['1h']!.usd).toBeCloseTo(2_000 * 0.0025 * 0.8, 9);
+    expect(damm.lp).toMatchObject({ estimated: true, feeSource: 'estimate', volumeUsd: 2_000 });
+    expect(damm.lp!.lpFeesUsd).toBe(damm.fees['1h']!.usd); // the same estimate, not volume × rate on one side and × share on the other
+    expect(damm.fees['24h']).toEqual({ usd: 50, estimated: false }); // reported: unchanged, no share applied
+    const d24 = (await api<AssetPoolsResponse>(`/api/assets/${TTWO}/pools?timeframe=24h`)).pools.find((p) => p.address === DAMM_TTWO)!;
+    expect(d24.lp).toMatchObject({ estimated: false, feeSource: 'native', lpFeesUsd: 50 });
+    // DLMM rows are untouched: reported LP fees, nothing scaled, no ≈ — and no share is claimed for them.
+    const ttwo = r.pools.find((p) => p.address === M_TTWO)!;
+    expect(ttwo.fees['1h']).toEqual({ usd: 9, estimated: false });
+    expect(ttwo.lp!.lpFeesUsd).toBe(9);
+    expect(ttwo.lpFeeShare).toBeNull();
+  });
+
+  it('owner LP coverage diagnostics: every universe pool counted once, under the first condition that stops its score, per timeframe and DEX', async () => {
+    const { core } = await seed(undefined, 0, {}, [], true);
+    const sum = (c: LpCoverageCounts) => (['notLoaded', 'stale', 'dust', 'bucketPending', 'noVolume', 'noFees', 'lowLiquidity', 'idle', 'active'] as const).reduce((n, k) => n + c[k], 0);
+    const h1 = core.lpCoverage()['1h'];
+    expect(h1['meteora']).toMatchObject({ universe: 4, active: 4, populationShort: false, minPopulation: 1, ranking: { status: 'ranked' } });
+    // Raydium / Orca: listed (24 h figures) but without the on-chain layer there is no 1H window → no 1H volume, no population.
+    expect(h1['raydium']).toMatchObject({ universe: 1, noVolume: 1, active: 0, populationShort: true });
+    expect(h1['orca']).toMatchObject({ universe: 1, noVolume: 1, active: 0 });
+    expect(core.lpCoverage()['24h']['raydium']).toMatchObject({ universe: 1, active: 1, populationShort: false });
+    for (const tf of ['5m', '1h', '24h'] as const) for (const c of Object.values(core.lpCoverage()[tf])) expect(sum(c)).toBe(c.universe);
+    // In-memory state only (no fetch, no write): a pool going stale, idle or under the scoring floor moves at once.
+    const now = Date.now();
+    core.pools.get(M_TTWO_SOL)!.at = now - 61_000;
+    core.pools.get(M_SPCX)!.liquidityUsd = 50;
+    core.pools.get(M_TTWO)!.volume['1h'] = 0;
+    const after = core.lpCoverage(now)['1h']['meteora']!;
+    expect(after).toMatchObject({ universe: 4, stale: 1, lowLiquidity: 1, idle: 1, active: 1, populationShort: false });
+    expect(sum(after)).toBe(4);
+  });
 });
 
 // ---- UI ----------------------------------------------------------------------------------
@@ -572,7 +617,7 @@ describe('LP score UI', () => {
     expect(t).not.toMatch(/APR|annual/i);
     expect(lpTitle(score({ feeSource: 'onchain' }), '5m')).toContain('Fee source: measured on-chain');
     expect(lpTitle(score({ estimated: true, feeSource: 'estimate' }), '5m')).toContain(
-      '≈ indicates the selected-timeframe fee value is estimated rather than directly measured.',
+      "≈ indicates the selected-timeframe LP fee is estimated (live volume × the pool's fixed fee rate × its LP share — the same figure the Fees column shows), not reported by the DEX.",
     );
     expect(renderToStaticMarkup(createElement(LpScoreCell, { lp: null, timeframe: '1h', ready: true }))).toContain('>—<');
   });

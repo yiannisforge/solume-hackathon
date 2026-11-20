@@ -338,6 +338,8 @@ export class LiveMarket extends DurableObject<Env> {
       // Every upstream request this object has sent since it started, by provider (requests never add to these).
       upstreamRequests: this.http.requests?.() ?? {},
       live: this.core.stats(),
+      // LP Score coverage: why universe pools have no score right now, per timeframe and DEX (in-memory state only).
+      lpCoverage: this.core.lpCoverage(now),
       // Timeframe highs / lows: the in-memory stores behind them (sizes only; nothing is written anywhere).
       samples: { tokens: this.core.samples.size(), samples: this.core.samples.count(), nominalIntervalSec: Math.round(this.core.samples.nominalIntervalMs / 1000) },
       underlying: { configured: this.underlying.configured, session: this.underlying.session(now)?.session ?? null, symbols: this.underlying.states.size, bars: this.underlying.barsSummary() },

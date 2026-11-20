@@ -5,7 +5,7 @@ import { beforeEach, describe, expect, it } from 'vitest';
 import type { AssetListResponse, AssetPoolsResponse, PoolView } from '../src/shared/api-types';
 import type { Timeframe } from '../src/shared/domain';
 import { displayPair } from '../src/shared/eligibility';
-import { dexInfoSummary, nativePoolLink, poolFees, poolLinks } from '../src/shared/pools';
+import { dexInfoSummary, estimateLpFees, nativePoolLink, poolFees, poolLinks } from '../src/shared/pools';
 import { PoolHead, PoolRow } from '../src/frontend/components/PoolRows';
 import { StatusBadge } from '../src/frontend/components/common';
 import { poolIdentityStatement } from '../src/worker/db/pools';
@@ -136,13 +136,22 @@ describe('DEX enrichment (Raydium, Orca, Meteora)', () => {
 
 describe('pool fees per timeframe', () => {
   const vols = { '5m': 100, '15m': null, '30m': null, '1h': 1_000, '6h': 5_000, '24h': 20_000 };
-  it('reported fees win; fixed-rate pools get labelled estimates; dynamic and unknown stay —', () => {
-    const fixed = poolFees({ '24h': { usd: 49, estimated: false } }, vols, { kind: 'fixed', ratePct: 0.25 });
-    expect(fixed).toEqual({ '5m': { usd: 0.25, estimated: true }, '15m': null, '30m': null, '1h': { usd: 2.5, estimated: true }, '6h': { usd: 12.5, estimated: true }, '24h': { usd: 49, estimated: false } });
-    const dynamic = poolFees({ '24h': { usd: 60, estimated: false } }, vols, { kind: 'dynamic', ratePct: 0.3 });
-    expect(dynamic).toEqual({ '5m': null, '15m': null, '30m': null, '1h': null, '6h': null, '24h': { usd: 60, estimated: false } });
-    expect(poolFees(null, vols, null)).toEqual({ '5m': null, '15m': null, '30m': null, '1h': null, '6h': null, '24h': null });
-    expect(poolFees(null, { ...vols, '1h': null }, { kind: 'fixed', ratePct: 0.25 })['1h']).toBeNull();
+  it('reported fees win, unchanged; a fixed-rate pool with a volume gets the labelled ≈ estimate × its LP share; dynamic, unknown and share-less stay —', () => {
+    const none = { '5m': null, '15m': null, '30m': null, '1h': null, '6h': null, '24h': null };
+    const fixed = poolFees({ '24h': { usd: 49, estimated: false } }, vols, { kind: 'fixed', ratePct: 0.25 }, 0.5);
+    expect(fixed).toEqual({ '5m': { usd: 0.125, estimated: true }, '15m': null, '30m': null, '1h': { usd: 1.25, estimated: true }, '6h': { usd: 6.25, estimated: true }, '24h': { usd: 49, estimated: false } });
+    const dynamic = poolFees({ '24h': { usd: 60, estimated: false } }, vols, { kind: 'dynamic', ratePct: 0.3 }, 0.5);
+    expect(dynamic).toEqual({ ...none, '24h': { usd: 60, estimated: false } });
+    expect(poolFees(null, vols, null, 0.5)).toEqual(none);
+    expect(poolFees(null, { ...vols, '1h': null }, { kind: 'fixed', ratePct: 0.25 }, 0.5)['1h']).toBeNull();
+    // An unknown LP share: no estimate rather than an overstated one (the LP Score gives none either).
+    expect(poolFees(null, vols, { kind: 'fixed', ratePct: 0.25 }, null)).toEqual(none);
+    expect(poolFees({ '24h': { usd: 49, estimated: false } }, vols, { kind: 'fixed', ratePct: 0.25 }, null)).toEqual({ ...none, '24h': { usd: 49, estimated: false } });
+    // The one estimate function behind the row and the score.
+    expect(estimateLpFees(1_000, { kind: 'fixed', ratePct: 0.25 }, 0.5)).toEqual({ usd: 1.25, estimated: true });
+    expect(estimateLpFees(1_000, { kind: 'dynamic', ratePct: 0.25 }, 0.5)).toBeNull();
+    expect(estimateLpFees(1_000, { kind: 'fixed', ratePct: null }, 0.5)).toBeNull();
+    expect(estimateLpFees(null, { kind: 'fixed', ratePct: 0.25 }, 0.5)).toBeNull();
   });
 
   it('end to end: Orca discovery stores DEX info; the live API serves reported fees for the timeframe', async () => {
@@ -320,6 +329,7 @@ describe('pool table and labels', () => {
     expect(h24).not.toContain('First seen');
     expect(h24).toContain('$50'); // reported
     expect(html('5m')).toContain('≈&lt;$1'); // fixed-fee estimate, labelled
+    expect(html('5m')).toContain('× the LP share of its fees (84%) — the same figure the LP Score uses');
     expect(html('1h')).toMatch(/Short-window data not currently monitored/); // — when the pool is outside the live observation set
     expect(h24).toContain('live · 43s'); // one freshness stamp per block, not a column
     // Venue + quote + type / fee on the row; tick spacing and the address in the tooltip.

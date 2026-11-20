@@ -357,9 +357,10 @@ function faqGroups(dexes: readonly string[], tmLabel: string): FaqGroup[] {
           q: 'What does the ≈ sign mean?',
           a: (
             <>
-              An estimate. On a fee or Fees/TVL figure it means the pool reported no fee for that window and Solume used volume × the pool’s fixed fee
-              rate instead (only possible for fixed-fee DAMM v2 pools; DLMM fees are never estimated). On a high/low it means the window is only partly
-              covered, with the coverage shown beside it.
+              An estimate. On a fee figure or an LP Score it means the pool reported no fee for that window and Solume used volume × the pool’s
+              fixed fee rate × the pool’s LP share instead (only possible for fixed-fee DAMM v2 pools; DLMM fees are never estimated). The fee shown
+              and the score’s fee input are the same estimate. On a high/low it means the window is only partly covered, with the coverage shown
+              beside it.
             </>
           ),
         },
@@ -805,9 +806,11 @@ export function AboutPage() {
                 </Row>
                 <Row term="Fees">
                   LP-attributable trading fees earned by the pool in the same window, as reported by Meteora (Meteora’s protocol share is excluded).
-                  The 5M–6H figures are summed from Meteora’s 5-minute fee history. <em>≈</em> marks an estimate (volume × fixed fee rate), used only
-                  when a fixed-fee DAMM v2 pool reports volume but no fee; dynamic-fee pools, including every DLMM pool, are never estimated. The LP
-                  Score applies Meteora’s observed LP share to such an estimate, so the row’s ≈ figure can read slightly higher than the score’s input.
+                  The 5M–6H figures are summed from Meteora’s 5-minute fee history. <em>≈</em> marks an estimate, used only when a fixed-fee DAMM v2
+                  pool reports volume but no fee for the window: volume × the pool’s fixed fee rate × the LP share Meteora reports for that pool (its
+                  LP fees ÷ LP plus protocol fees, shown in the tooltip). The row and the LP Score use the same estimate, so the ≈ figure shown is
+                  exactly the score’s fee input; until Meteora has reported the pool’s LP share nothing is estimated and the cell shows —.
+                  Dynamic-fee pools, including every DLMM pool, are never estimated.
                 </Row>
                 <Row term="TVL">
                   The pool’s current total liquidity (total value locked) at the last refresh — the same on every timeframe; the timeframe changes the

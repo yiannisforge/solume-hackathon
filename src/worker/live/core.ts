@@ -18,7 +18,7 @@
 import { LIVE_MAX_AGE_MS, POOL_STALE_MAX_MS, TIMEFRAMES, TIMEFRAME_MS, type Timeframe } from '../../shared/domain';
 import { USDC_MINT, WSOL_MINT, dexFamily, eligibleQuote, type QuoteKind } from '../../shared/eligibility';
 import { LP_MIN_UNIVERSE_POOLS, LP_VENUES, MIN_SCORE_LIQUIDITY_USD, activeUniverseSize, canonicalVenues, isScoreable, maxTurnoverByAsset, scoreUniverse, type BestPool, type LpInput, type LpScore } from '../../shared/lp-score';
-import type { FeeValue } from '../../shared/pools';
+import { estimateLpFees, type FeeModel, type FeeValue } from '../../shared/pools';
 import type { UnderlyingView } from '../../shared/underlying';
 import type { UnderlyingMapping } from '../underlying/mapping';
 import type { HttpClient } from '../lib/http';
@@ -1204,6 +1204,60 @@ export class LiveMarketCore {
     return total === 0 ? 1 : ok / total;
   }
 
+  /**
+   * Owner diagnostics (/api/live/diagnostics): why eligible pools of the ranking universe have no LP Score right now,
+   * per timeframe and DEX family, from the state already in memory — nothing is fetched, written or scheduled, and a
+   * request never calls it. Each pool counts once, under the first condition that stops it, in the order the ranking
+   * applies them (liveInputs → lpInputFor → isScoreable → scoreUniverse), so a family's counts add up to its universe:
+   *   notLoaded      not fetched since the object started, or the DEX reports it missing
+   *   stale          last refresh older than 60 s (not live)
+   *   dust           under $100 of liquidity with no volume at all (not displayed, so not ranked)
+   *   bucketPending  bucket timeframe (5M / 15M / 30M / 6H) whose current-bucket history is not in yet (shown, never ranked)
+   *   noVolume       no timeframe volume (an on-chain window not complete, or no figure)
+   *   noFees         no LP fee input: a dynamic fee with no reported figure, or a fixed fee whose LP share is unknown
+   *   lowLiquidity   active, but under the $100 scoring floor (liquidity withdrawn: ratios against it would be meaningless)
+   *   idle           scoreable but no trade in the timeframe: scores 0, outside the percentile population
+   *   active         scoreable and traded: the percentile population, scored once it reaches minPopulation
+   * populationShort: active < minPopulation, so no pool of that family and timeframe is published; ranking = the
+   * state a request is served (ranked / refreshing / warming / expired).
+   */
+  lpCoverage(now = this.deps.now()): Record<Timeframe, Record<string, LpCoverageCounts>> {
+    const min = this.deps.lpMinUniverse ?? LP_MIN_UNIVERSE_POOLS;
+    const out = {} as Record<Timeframe, Record<string, LpCoverageCounts>>;
+    for (const tf of TIMEFRAMES) {
+      const families: Record<string, LpCoverageCounts> = {};
+      for (const family of this.venues) {
+        families[family] = { universe: 0, notLoaded: 0, stale: 0, dust: 0, bucketPending: 0, noVolume: 0, noFees: 0, lowLiquidity: 0, idle: 0, active: 0, populationShort: false, minPopulation: min, ranking: this.served(tf, family, now).state };
+      }
+      const seen = new Set<string>();
+      for (const a of this.universe ?? []) {
+        for (const r of a.pools) {
+          const c = families[dexFamily(r.dexId)];
+          if (!c || seen.has(r.address)) continue;
+          seen.add(r.address);
+          c.universe++;
+          const p = this.pools.get(r.address);
+          if (!p || p.missing) c.notLoaded++;
+          else if (now - p.at > LIVE_MAX_AGE_MS) c.stale++;
+          else if ((p.liquidityUsd ?? 0) < 100 && !((p.volume['24h'] ?? 0) > 0) && !((p.volume[tf] ?? 0) > 0)) c.dust++;
+          else if (!this.bucketCurrent(p, tf, now)) c.bucketPending++;
+          else {
+            const input = lpInputFor(this.withWindows(p, now), tf);
+            if (!input || input.volumeUsd === null || !Number.isFinite(input.volumeUsd)) c.noVolume++;
+            else if (input.lpFees === null || !Number.isFinite(input.lpFees.usd)) c.noFees++;
+            else if (input.liquidityUsd === null || !(input.liquidityUsd >= MIN_SCORE_LIQUIDITY_USD)) c.lowLiquidity++;
+            else if (!isScoreable(input)) c.noFees++; // a negative figure from the source: never scored
+            else if (input.volumeUsd > 0) c.active++;
+            else c.idle++;
+          }
+        }
+      }
+      for (const c of Object.values(families)) c.populationShort = c.active < min;
+      out[tf] = families;
+    }
+    return out;
+  }
+
   /** Counters for diagnostics: cache sizes, the central pool and history passes, freshness. */
   stats() {
     const now = this.deps.now();
@@ -1235,6 +1289,23 @@ export class LiveMarketCore {
       inflight: this.inflight.size,
     };
   }
+}
+
+/** One DEX family's LP coverage for a timeframe (lpCoverage): every universe pool under exactly one count. */
+export interface LpCoverageCounts {
+  universe: number;
+  notLoaded: number;
+  stale: number;
+  dust: number;
+  bucketPending: number;
+  noVolume: number;
+  noFees: number;
+  lowLiquidity: number;
+  idle: number;
+  active: number;
+  populationShort: boolean;
+  minPopulation: number;
+  ranking: LpRankingState;
 }
 
 /** DEX family behind the headline SOL / USDC LP Scores and the existing score sorts (unchanged: Meteora). */
@@ -1281,6 +1352,19 @@ const QUOTES = new Set([USDC_MINT, WSOL_MINT]);
 const HISTORY_TFS = TIMEFRAMES.filter((tf) => HISTORY_WINDOW[tf] !== undefined);
 const numOr = (v: unknown): number | null => (typeof v === 'number' && Number.isFinite(v) ? v : null);
 
+/** The fee model a live pool's enrichment reports (a fixed rate in percent, or dynamic), as poolFees / estimateLpFees read it. */
+export function feeModelOf(info: Record<string, unknown>): FeeModel | null {
+  return info['feeModel'] === 'fixed' || info['feeModel'] === 'dynamic' ? { kind: info['feeModel'], ratePct: numOr(info['feeRatePct']) } : null;
+}
+
+/**
+ * Meteora's observed LP share for a pool (its reported 24 h LP fees ÷ (LP + protocol fees), meteora-pools.ts); null
+ * until observed. The share a ≈ estimate applies — reported Meteora fees are LP-only already and never scaled.
+ */
+export function meteoraLpShare(p: LivePool): number | null {
+  return numOr(p.enrichment?.metadata?.['lpFeeShare']);
+}
+
 /**
  * LP Opportunity Score inputs for one live pool and timeframe, using the best
  * available LP fee figure:
@@ -1300,12 +1384,11 @@ export function lpInputFor(p: LivePool, tf: Timeframe): LpInput | null {
   const volume = p.volume[tf];
   const fee = p.fees?.[tf] ?? null;
   const info = p.enrichment?.feeInfo ?? {};
-  const meta = p.enrichment?.metadata ?? {};
   let lpFees: LpInput['lpFees'] = null;
+  // The ≈ estimate the pool rows show (estimateLpFees): one function, so the figure displayed is the score's input.
   const estimate = (share: number | null): LpInput['lpFees'] => {
-    const rate = numOr(info.feeRatePct);
-    if (info.feeModel !== 'fixed' || rate === null || volume === null || share === null) return null;
-    return { usd: ((volume * rate) / 100) * share, source: 'estimate', estimated: true };
+    const e = estimateLpFees(volume, feeModelOf(info), share);
+    return e ? { usd: e.usd, source: 'estimate', estimated: true } : null;
   };
   if (family === 'raydium' || family === 'orca') {
     const share = numOr(info.lpFeeShare);
@@ -1321,7 +1404,7 @@ export function lpInputFor(p: LivePool, tf: Timeframe): LpInput | null {
     else lpFees = estimate(share);
   } else if (family === 'meteora') {
     if (fee && !fee.estimated) lpFees = { usd: fee.usd, source: 'native', estimated: false };
-    else lpFees = estimate(numOr(meta.lpFeeShare));
+    else lpFees = estimate(meteoraLpShare(p));
   }
   const quoteMint = QUOTES.has(p.baseMint) ? p.baseMint : p.quoteMint;
   const quote: QuoteKind | null = quoteMint === USDC_MINT ? 'USDC' : quoteMint === WSOL_MINT ? 'SOL' : null;

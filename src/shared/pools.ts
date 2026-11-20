@@ -80,14 +80,27 @@ export type FeeWindows = Record<Timeframe, FeeValue | null>;
 export const NO_FEES: FeeWindows = { '5m': null, '15m': null, '30m': null, '1h': null, '6h': null, '24h': null };
 
 /**
- * Fee revenue per timeframe from a live snapshot: the DEX-reported value wins;
- * otherwise a fixed-rate pool with a live volume gets volume × rate, flagged
- * estimated. Dynamic/adaptive pools and unknown fee models stay null (—).
+ * ≈ LP-fee estimate for a fixed-fee pool with a live volume but no reported fee: volume × the configured rate × the
+ * pool's LP share (the part of the trade fee LPs keep — Meteora's observed share, Raydium / Orca's configured share).
+ * Nothing for a dynamic / adaptive fee, an unknown rate or an unknown share: never overstated. The pool rows
+ * (poolFees) and the LP Score (lpInputFor) both use this one function, so a row's ≈ figure is the score's fee input.
+ */
+export function estimateLpFees(volumeUsd: number | null, model: FeeModel | null, lpFeeShare: number | null): FeeValue | null {
+  if (model?.kind !== 'fixed' || model.ratePct === null || !(model.ratePct >= 0)) return null;
+  if (volumeUsd === null || !Number.isFinite(volumeUsd) || lpFeeShare === null || !Number.isFinite(lpFeeShare)) return null;
+  return { usd: ((volumeUsd * model.ratePct) / 100) * lpFeeShare, estimated: true };
+}
+
+/**
+ * Fee revenue per timeframe from a live snapshot: the DEX-reported value wins, unchanged; otherwise a fixed-rate pool
+ * with a live volume gets the ≈ estimate (estimateLpFees: volume × rate × LP share). Dynamic / adaptive pools, unknown
+ * fee models and an unknown LP share stay null (—).
  */
 export function poolFees(
   reported: Partial<Record<Timeframe, FeeValue | null>> | null | undefined,
   volumes: Record<Timeframe, number | null>,
   model: FeeModel | null,
+  lpFeeShare: number | null,
 ): FeeWindows {
   const out: FeeWindows = { ...NO_FEES };
   for (const tf of TIMEFRAMES) {
@@ -96,10 +109,7 @@ export function poolFees(
       out[tf] = { usd: r.usd, estimated: r.estimated };
       continue;
     }
-    const v = volumes[tf];
-    if (model?.kind === 'fixed' && model.ratePct !== null && model.ratePct >= 0 && v !== null && Number.isFinite(v)) {
-      out[tf] = { usd: (v * model.ratePct) / 100, estimated: true };
-    }
+    out[tf] = estimateLpFees(volumes[tf], model, lpFeeShare);
   }
   return out;
 }

@@ -68,7 +68,7 @@ export function lpTitle(lp: LpScore, timeframe: Timeframe, transferFee?: Transfe
     '',
     `LP Score ranks this pool against other scoreable ${venueName(lp.family)} pools for the selected timeframe (${weights}). The absolute-fee component means a few dollars of fees on a tiny pool cannot outrank pools that actually pay LPs. A score is published only when at least ${LP_MIN_UNIVERSE_POOLS} ${venueName(lp.family)} pools traded in the timeframe. A high score means the pool ranks highly right now — not that it is profitable, nor a probability of profit.${multiDex ? ` The same formula is used on every DEX, but each DEX is its own percentile universe: a ${venueName(lp.family)} score is not claimed to be equivalent to the same score on another DEX.` : ''}`,
     lp.volumeUsd === 0 ? `No ${tf} volume: an idle pool ranks below every active pool (score 0).` : null,
-    lp.estimated ? '≈ indicates the selected-timeframe fee value is estimated rather than directly measured.' : null,
+    lp.estimated ? "≈ indicates the selected-timeframe LP fee is estimated (live volume × the pool's fixed fee rate × its LP share — the same figure the Fees column shows), not reported by the DEX." : null,
     lp.thin ? `Thin liquidity: under ${formatUsdCompact(THIN_LIQUIDITY_USD)} in the pool — little capital can be deployed before the opportunity changes.` : null,
     transferFee && transferFee.currentBps > 0 ? `⚠ ${feePercent(transferFee.currentBps)} Token-2022 transfer fee on every deposit, withdrawal and swap — not included in the score.` : null,
   ]

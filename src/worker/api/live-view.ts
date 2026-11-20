@@ -26,7 +26,7 @@ import { poolsForMints, presentFeeInfo, sourceEnrichmentStatement, type PoolWith
 import { runBatched } from '../db/events';
 import type { JobContext } from '../jobs/context';
 import { safeJsonParse } from '../lib/util';
-import { liveSourceFor, type LiveAssetRequest, type LivePool, type LiveRequest, type LiveResponse, type LiveToken, type PoolWinner } from '../live/core';
+import { liveSourceFor, meteoraLpShare, type LiveAssetRequest, type LivePool, type LiveRequest, type LiveResponse, type LiveToken, type PoolWinner } from '../live/core';
 import { isLiveMarket } from '../services/aggregation';
 import { isLivePool } from '../services/free-pools';
 import { ingestPools } from '../services/pool-ingest';
@@ -193,7 +193,12 @@ function lpUnscoreableReason(live: LivePool | undefined, tf: Timeframe, family: 
     if (live.volume['24h'] === null) return `No LP Score: no 24H volume for this pool`;
   } else {
     if (live.volume[tf] === null) return `No LP Score: no live ${label} volume for this pool`;
-    if (!live.fees?.[tf]) return `No LP Score: no ${label} LP fee figure (dynamic / adaptive fees are never estimated)`;
+    // A fixed-fee pool with a known LP share has the ≈ estimate as its fee input (the same figure its row shows).
+    if (!live.fees?.[tf] && !(model?.kind === 'fixed' && lpFeeShare !== null)) {
+      return model?.kind === 'fixed'
+        ? `No LP Score: no ${label} LP fee figure, and Meteora has not reported this pool's LP share of its fixed fee yet, so the fee is not estimated`
+        : `No LP Score: no ${label} LP fee figure (dynamic / adaptive fees are never estimated)`;
+    }
   }
   // Every input is present: the DEX's windows are not rankable yet (its population is not counted then), or the
   // percentile population is too small to rank within.
@@ -218,13 +223,29 @@ function poolView(r: PoolWithStateRow, mint: string, symbol: string, liveRaw: Li
   const volumes = Object.fromEntries(TIMEFRAMES.map((t) => [t, live ? live.volume[t] : null])) as Record<Timeframe, number | null>;
   const assetIsLiveBase = live ? live.baseMint === mint : false;
   const family = dexFamily(r.dex_id);
-  // Fees shown are always LP-attributable: Meteora reports LP fees (protocol share separate); Raydium / Orca figures
-  // (API 24 h, on-chain swap events, fixed-rate estimates) are TOTAL swap fees, so they are scaled by the pool's LP
-  // share — and withheld (—) when that share is unknown (e.g. LaunchLab creator fees) rather than overstated.
-  const rawFees = live ? poolFees(live.fees, volumes, model) : NO_FEES;
-  // Orca on-chain windows already carry the exact lp_fee per swap: no share to apply there.
+  // Fees shown are always LP-attributable. Reported Meteora fees are LP fees already (protocol share separate) and are
+  // shown unchanged; reported Raydium / Orca figures (API 24 h, on-chain swap events) are TOTAL swap fees, scaled by
+  // the pool's LP share — withheld (—) when that share is unknown (e.g. LaunchLab creator fees) rather than overstated —
+  // except Orca on-chain windows, which carry the exact lp_fee per swap. A ≈ estimate (fixed fee, no reported figure)
+  // is volume × rate × LP share for every DEX (estimateLpFees, inside poolFees): the LP Score's own fee input, so the
+  // row and the score never differ. Meteora's share is the one it reports for the pool (lpInputFor reads the same).
+  const share = family === 'meteora' ? (live ? meteoraLpShare(live) : null) : lpFeeShare;
+  const rawFees = live ? poolFees(live.fees, volumes, model, share) : NO_FEES;
   const exactLp = (t: Timeframe) => live?.windowLpAttributed === true && live.windowStatus?.[t] !== undefined;
-  const fees = family === 'meteora' ? rawFees : (Object.fromEntries(TIMEFRAMES.map((t) => [t, rawFees[t] && (exactLp(t) || lpFeeShare !== null) ? { usd: exactLp(t) ? rawFees[t]!.usd : rawFees[t]!.usd * lpFeeShare!, estimated: rawFees[t]!.estimated } : null])) as PoolView['fees']);
+  const reported = (t: Timeframe) => {
+    const r = live?.fees?.[t];
+    return r !== undefined && r !== null && Number.isFinite(r.usd);
+  };
+  const fees =
+    family === 'meteora'
+      ? rawFees
+      : (Object.fromEntries(
+          TIMEFRAMES.map((t) => {
+            const f = rawFees[t];
+            if (!f || !reported(t) || exactLp(t)) return [t, f];
+            return [t, lpFeeShare !== null ? { usd: f.usd * lpFeeShare, estimated: f.estimated } : null];
+          }),
+        ) as PoolView['fees']);
   const windowSource = Object.fromEntries(
     TIMEFRAMES.map((t) => [t, !live || volumes[t] === null ? null : family === 'meteora' ? 'meteora' : live.windowStatus?.[t] !== undefined ? 'onchain' : t === '24h' ? 'api' : null]),
   ) as PoolView['windowSource'];
@@ -244,7 +265,7 @@ function poolView(r: PoolWithStateRow, mint: string, symbol: string, liveRaw: Li
     stale: live !== undefined && now - live.at > LIVE_MAX_AGE_MS,
     volumes,
     fees,
-    lpFeeShare,
+    lpFeeShare: share,
     lpFeeExact: live ? TIMEFRAMES.filter((t) => exactLp(t)) : [],
     windowSource,
     onchain: live ? TIMEFRAMES.filter((t) => live.windowStatus?.[t] !== undefined) : [],
