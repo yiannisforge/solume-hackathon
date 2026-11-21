@@ -59,6 +59,16 @@ export const HEAVY_PATH = /^\/api\/assets\/[1-9A-HJ-NP-Za-km-z]{32,44}(\/pools)?
 /** Seconds a limited client is told to wait (the limiter's own window is 60 s; a poll retries after that anyway). */
 export const RATE_LIMIT_RETRY_AFTER = '10';
 
+/**
+ * Shared edge cache TTLs (seconds) for the public GET routes. Live routes: 5 s — many viewers polling the same view
+ * cost one Durable Object read per data centre per 5 s, and every value inside keeps its own fetch time, so the
+ * ≤ 60 s live rule is unchanged. Structural / configuration routes: longer.
+ */
+export const EDGE_TTL = { live: 5, status: 15, filters: 30, config: 60 } as const;
+/** Diagnostic header on public GET responses: hit | miss | off. */
+export const CACHE_HEADER = 'x-solume-cache';
+const CLIENT_CACHE_HEADER = 'x-solume-client-cache';
+
 /** Which ceiling a path falls under: owner routes, heavy public routes, every other public route (health: none). */
 export function rateLimitBucket(path: string, owner: boolean): 'admin' | 'heavy' | 'api' | null {
   if (path === '/api/health') return null;
@@ -168,14 +178,54 @@ export function createApp(opts: AppOptions = {}) {
   });
   app.use('/api/*', accessControl);
 
+  /**
+   * Answer a public GET from the data centre's shared cache when an identical request was answered within `ttl`
+   * seconds; otherwise produce it and store a copy. The client always receives the handler's own cache-control (the
+   * live routes' no-store), so browsers never cache live values; only Cloudflare's edge coalesces identical polls.
+   * Only 200 responses are stored; owner routes never pass through here.
+   */
+  const cached = async (c: Context<AppEnv>, ttl: number, produce: () => Promise<Response>): Promise<Response> => {
+    if (!c.get('config').edgeCache || c.req.method !== 'GET') {
+      const res = await produce();
+      res.headers.set(CACHE_HEADER, 'off');
+      return res;
+    }
+    const cache = (caches as unknown as { default: Cache }).default;
+    const key = new Request(c.req.url, { method: 'GET' });
+    const hit = await cache.match(key);
+    if (hit) {
+      const res = new Response(hit.body, hit);
+      res.headers.set('cache-control', hit.headers.get(CLIENT_CACHE_HEADER) ?? 'no-store');
+      res.headers.delete(CLIENT_CACHE_HEADER);
+      res.headers.set(CACHE_HEADER, 'hit');
+      return res;
+    }
+    const res = await produce();
+    if (res.status === 200) {
+      const copy = new Response(res.clone().body, res);
+      copy.headers.set(CLIENT_CACHE_HEADER, res.headers.get('cache-control') ?? 'no-store');
+      copy.headers.set('cache-control', `public, max-age=0, s-maxage=${ttl}`);
+      const put = cache.put(key, copy);
+      try {
+        c.executionCtx.waitUntil(put);
+      } catch {
+        await put; // no execution context (tests)
+      }
+    }
+    res.headers.set(CACHE_HEADER, 'miss');
+    return res;
+  };
+
   app.get('/api/health', (c) => c.json({ ok: true }));
 
-  app.get('/api/assets', async (c) => {
-    const q = parse(assetListQuery, query(c));
-    return c.json(await listAssetsLive(c.env.DB, liveFor(c.env), q, c.get('config'), Date.now(), noPersist));
-  });
+  app.get('/api/assets', (c) =>
+    cached(c, EDGE_TTL.live, async () => {
+      const q = parse(assetListQuery, query(c));
+      return c.json(await listAssetsLive(c.env.DB, liveFor(c.env), q, c.get('config'), Date.now(), noPersist));
+    }),
+  );
 
-  app.get('/api/assets/:mint', async (c) => {
+  app.get('/api/assets/:mint', (c) => cached(c, EDGE_TTL.live, async () => {
     const mint = parse(mintParam, c.req.param('mint'));
     const tf = parse(timeframeQuery, c.req.query('timeframe'));
     const config = c.get('config');
@@ -195,9 +245,9 @@ export function createApp(opts: AppOptions = {}) {
       timeframe: tf,
     };
     return c.json(body);
-  });
+  }));
 
-  app.get('/api/assets/:mint/pools', async (c) => {
+  app.get('/api/assets/:mint/pools', (c) => cached(c, EDGE_TTL.live, async () => {
     const mint = parse(mintParam, c.req.param('mint'));
     const tf = parse(timeframeQuery, c.req.query('timeframe'));
     const asset = await c.env.DB.prepare(`SELECT symbol FROM assets WHERE mint = ?1`).bind(mint).first<{ symbol: string }>();
@@ -205,7 +255,7 @@ export function createApp(opts: AppOptions = {}) {
     const minFees = Math.min(10_000_000, Math.max(0, Number(c.req.query('minFees') ?? 0) || 0));
     const config = c.get('config');
     return c.json(await assetPoolsLive(c.env.DB, liveFor(c.env), mint, asset.symbol, tf, noPersist, config, parseDexParam(c.req.query('dex'), config.dexes), minFees));
-  });
+  }));
 
   /** Public support configuration: intentionally public values only (Payment Link, receiving address, USDC mint). */
   app.get('/api/support', (c) => {
@@ -237,15 +287,17 @@ export function createApp(opts: AppOptions = {}) {
     return c.json(await c.env.LIVE.get(c.env.LIVE.idFromName(LIVE_OBJECT_NAME)).onchain(pools, series, watch));
   });
 
-  app.get('/api/filters', async (c) => c.json(await getFilters(c.env.DB, c.get('config'))));
+  app.get('/api/filters', (c) => cached(c, EDGE_TTL.filters, async () => c.json(await getFilters(c.env.DB, c.get('config')))));
 
   // Product configuration the browser needs before rendering: the DEXes switched on and the token-market provider (public, no secrets).
-  app.get('/api/config', (c) => {
-    const config = c.get('config');
-    const info = TOKEN_MARKET_INFO[config.tokenMarketProvider];
-    const body: AppConfigResponse = { dexes: config.dexes, tokenMarket: { provider: config.tokenMarketProvider, label: info.label, timeframes: [...info.timeframes] } };
-    return c.json(body, 200, { 'cache-control': 'no-store' });
-  });
+  app.get('/api/config', (c) =>
+    cached(c, EDGE_TTL.config, async () => {
+      const config = c.get('config');
+      const info = TOKEN_MARKET_INFO[config.tokenMarketProvider];
+      const body: AppConfigResponse = { dexes: config.dexes, tokenMarket: { provider: config.tokenMarketProvider, label: info.label, timeframes: [...info.timeframes] } };
+      return c.json(body, 200, { 'cache-control': 'no-store' });
+    }),
+  );
 
   // Owner-only, read-only probe of Meteora's per-pool OHLCV candles (feasibility of genuine on-chain highs / lows):
   // one upstream call per request, rate-limited inside the LiveMarket object, never scheduled, never shown on a card.
@@ -269,11 +321,13 @@ export function createApp(opts: AppOptions = {}) {
   });
 
   /** Global market-status strip: no secrets, no per-user data; a short shared cache keeps it cheap. */
-  app.get('/api/markets/status', async (c) => {
-    const body = await marketStatusFor(c.env);
-    c.header('cache-control', 'public, max-age=15');
-    return c.json(body);
-  });
+  app.get('/api/markets/status', (c) =>
+    cached(c, EDGE_TTL.status, async () => {
+      const body = await marketStatusFor(c.env);
+      c.header('cache-control', 'public, max-age=15');
+      return c.json(body);
+    }),
+  );
 
   // Provider / job health and counts: owner-only (not part of the public product).
   app.get('/api/status', async (c) => {

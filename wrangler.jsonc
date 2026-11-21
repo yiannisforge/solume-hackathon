@@ -60,6 +60,12 @@
   "vars": {
     "ENVIRONMENT": "production",
     "LOG_LEVEL": "info",
+    // Emergency switch for the public API (off = 503 for visitors, owner routes unaffected); the instant alternative is
+    // re-enabling Cloudflare Access on the hostname. Editable in the dashboard (Settings → Variables) without a deploy.
+    "PUBLIC_ACCESS": "on",
+    // Shared per-data-centre cache in front of the public GET routes (5 s for live routes): many viewers polling the same
+    // view cost one Durable Object read per data centre per interval. The values inside keep their own fetch times.
+    "EDGE_CACHE": "on",
     "NEW_BADGE_HOURS": "24",
     // On-chain 5m/1h/6h volume for Raydium/Orca (free Solana WebSocket, inside LiveMarket):
     // off | shadow (collected, diagnostics only) | on (shown). Off: the Meteora-focused product shows no Raydium/Orca data.

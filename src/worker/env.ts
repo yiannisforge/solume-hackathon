@@ -47,6 +47,12 @@ export interface Env {
    * other, instant, switch.
    */
   PUBLIC_ACCESS?: string;
+  /**
+   * Shared edge cache for the public GET routes: on (default) | off. On, identical requests within a few seconds are
+   * answered from the data centre's cache instead of the Durable Object (request coalescing); the values inside keep
+   * their own fetch times and the ≤ 60 s rule. Off in tests.
+   */
+  EDGE_CACHE?: string;
   /** The Helius key in the on-chain RPC pool: on | off. One keyed endpoint ("helius") with its own pace and credit budget. */
   HELIUS_LANE?: string;
   /** The key's credit limits per UTC day / month: one number each (defaults 27000 / 850000). */
