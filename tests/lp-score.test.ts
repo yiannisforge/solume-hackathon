@@ -1,5 +1,5 @@
 /**
- * LP Opportunity Score: the percentile score itself, fee-source precedence per
+ * LP Activity Score: the percentile score itself, fee-source precedence per
  * DEX (on-chain collector > native DEX figure > fixed-fee estimate > none), the
  * global universe (independent of page / filter), and the UI markers.
  */
@@ -65,7 +65,7 @@ const background = Array.from({ length: 30 }, (_, i) => {
   return input(`bg${i}`, turnover * liquidity, turnover * liquidity * feeRate, liquidity);
 });
 
-describe('LP Opportunity Score (percentiles)', () => {
+describe('LP Activity Score (percentiles)', () => {
   it('Pool B (20x turnover, 1.00% fee yield) substantially outranks Pool A ($100k volume, 0.04% yield)', () => {
     const A = input('A', 100_000, 20, 50_000);
     const B = input('B', 20_000, 10, 1_000);
@@ -611,9 +611,10 @@ describe('LP score UI', () => {
     expect(t).toContain('1H Volume / TVL: 20.0x');
     expect(t).toContain('1H Volume: $20.0k');
     expect(t).toContain('Fee source: native DEX');
-    expect(t).toMatch(/LP Score ranks this pool against other scoreable Meteora pools for the selected timeframe/);
+    expect(t).toMatch(/LP Activity Score: a comparison of this pool's observed activity in the selected timeframe with the other scoreable Meteora pools/);
     expect(t).toMatch(/each DEX is its own percentile universe/);
-    expect(t).toMatch(/not that it is profitable/);
+    expect(t).toMatch(/not a prediction of future fees or profitability/);
+    expect(t).toMatch(/a high score is no guide to future results/);
     expect(t).not.toMatch(/APR|annual/i);
     expect(lpTitle(score({ feeSource: 'onchain' }), '5m')).toContain('Fee source: measured on-chain');
     expect(lpTitle(score({ estimated: true, feeSource: 'estimate' }), '5m')).toContain(

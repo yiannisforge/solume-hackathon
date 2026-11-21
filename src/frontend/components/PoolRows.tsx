@@ -292,7 +292,7 @@ export function PoolHead({ timeframe, pools = [] }: { timeframe: Timeframe; pool
       <span role="columnheader" className="num" title="Current total liquidity in the pool (TVL): the DEX's current pool state at this row's last refresh, the same for every timeframe — never a 5M / 1H / 6H / 24H figure">
         TVL
       </span>
-      <span role="columnheader" className="num" title={`LP Opportunity Score over the last ${tf}, relative to ${scoreScope}`}>
+      <span role="columnheader" className="num" title={`LP Activity Score over the last ${tf}, relative to ${scoreScope} — a comparison of observed activity, not a prediction`}>
         LP Score
       </span>
       <span role="columnheader" className="num" title={`${tf} volume / current liquidity (TVL)`}>

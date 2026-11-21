@@ -454,8 +454,14 @@ describe('About page and site chrome', () => {
     ]) expect(about, q).toContain(`<summary>${q}</summary>`);
   });
 
+  it('data sources carry the Jupiter attribution', () => {
+    expect(about).toContain('Powered by <a href="https://jup.ag/"');
+  });
+
   it('LP Score: a relative ranking with the 45 / 20 / 25 / 10 weights and the 20-pool minimum population, 0–100, no promise of profit, independent SOL / USDC scores, fees outside the score', () => {
-    expect(text).toContain('relative opportunity ranking , not a predicted return');
+    expect(text).toContain('comparison of observed pool activity , not a predicted return or a recommendation');
+    expect(text).toContain('a high score is no guide to future results');
+    expect(text).not.toMatch(/opportunity ranking/i);
     expect(text).toContain('pools that generate more LP fees and trading activity relative to the liquidity competing for those fees generally rank more highly');
     expect(text).toContain('fee efficiency (45 %), trading volume relative to liquidity (20 %), absolute LP fees earned (25 %) and absolute volume (10 %)');
     expect(text).toContain('A score is published only when at least 20 pools of that DEX traded in the selected timeframe');

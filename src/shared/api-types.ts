@@ -43,7 +43,7 @@ export interface DexPresence {
   poolCount: number;
 }
 
-/** Highest LP Opportunity Score among an asset's eligible Meteora pools for the selected timeframe. */
+/** Highest LP Activity Score among an asset's eligible Meteora pools for the selected timeframe. */
 export interface BestLpView {
   address: string;
   /** DEX family the score ranks within (meteora | raydium | orca). */
@@ -100,9 +100,9 @@ export interface AssetListItem {
   split: VolumeSplitView | null;
   sparkline: SparkPoint[];
   transferFee: TransferFeeView | null;
-  /** Best LP Opportunity Score among the asset's SOL-quoted Meteora pools for the selected timeframe; null = none scoreable. */
+  /** Best LP Activity Score among the asset's SOL-quoted Meteora pools for the selected timeframe; null = none scoreable. */
   bestLpSol: BestLpView | null;
-  /** Best LP Opportunity Score among the asset's canonical-USDC-quoted Meteora pools for the selected timeframe; null = none scoreable. */
+  /** Best LP Activity Score among the asset's canonical-USDC-quoted Meteora pools for the selected timeframe; null = none scoreable. */
   bestLpUsdc: BestLpView | null;
   /** Sort key: the highest selected-timeframe Vol/TVL among the asset's eligible Meteora pools (live volume, liquidity ≥ $100); null = none. */
   volTvl: number | null;
@@ -295,7 +295,7 @@ export interface PoolView {
   /** On-chain timeframes observed in full but not currently verified against the chain (shown as —). */
   unverified: Timeframe[];
   feeModel: FeeModel | null;
-  /** LP Opportunity Score for the selected timeframe, relative to the scoreable pools of this pool's own DEX; null = not scoreable now. */
+  /** LP Activity Score for the selected timeframe, relative to the scoreable pools of this pool's own DEX; null = not scoreable now. */
   lp: LpScore | null;
   /** Why there is no score right now (null when `lp` is set). */
   lpReason: string | null;

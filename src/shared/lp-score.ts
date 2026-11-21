@@ -1,5 +1,5 @@
 /**
- * LP Opportunity Score: how attractive a pool is to an LP right now, relative to
+ * LP Activity Score (shown as "LP Score"): a comparison of observed liquidity-pool activity, relative to
  * every other scoreable eligible pool Solume sees for the selected timeframe.
  *
  *   feeYield = LP fees (timeframe) / current TVL     45 %  (fee efficiency; the largest single factor)

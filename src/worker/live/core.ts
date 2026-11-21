@@ -176,7 +176,7 @@ export interface LiveResponse {
   pools: Record<string, LivePool>;
   /** Eligible pools a source listed that the request did not (to store as structure). */
   discovered: NormalizedPool[];
-  /** LP Opportunity Score of the requested pools for request.tf, each ranked within its own DEX family's scoreable live pools. */
+  /** LP Activity Score of the requested pools for request.tf, each ranked within its own DEX family's scoreable live pools. */
   lp: Record<string, LpScore>;
   /**
    * Selected-timeframe LP-attributable fees (USD) of EVERY scoreable pool in the live universe, not just this request's
@@ -1371,7 +1371,7 @@ export function meteoraLpShare(p: LivePool): number | null {
 }
 
 /**
- * LP Opportunity Score inputs for one live pool and timeframe, using the best
+ * LP Activity Score inputs for one live pool and timeframe, using the best
  * available LP fee figure:
  *   1. Raydium / Orca 5m·1h·6h measured on-chain (complete, verified window): Raydium
  *      trade fees × the pool's LP share (1 − (protocol + fund) / 1e6; a CPMM creator fee
