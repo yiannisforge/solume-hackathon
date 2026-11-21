@@ -1,3 +1,4 @@
+import { useEffect, useRef, useState } from 'react';
 import type { MarketStatusResponse, MarketStatusView } from '../../shared/underlying';
 import { useApi } from '../hooks/useApi';
 import { useNow } from '../hooks/useNow';
@@ -18,18 +19,73 @@ function marketTitle(m: MarketStatusView): string {
   return `${m.exchange} (${m.timeZone}): ${m.phaseLabel}${m.note ? ` · ${m.note}` : ''}${next} · ${source}`;
 }
 
-/** Presentational strip: city, local exchange time and the current phase for each tracked market. */
-export function MarketStripView({ markets, now }: { markets: MarketStatusView[]; now: number }) {
+/** Scrolling speed of the ticker when the markets do not fit on one line (CSS pixels per second: slow, readable). */
+const TICKER_PX_PER_S = 36;
+
+function MarketItems({ markets, now, hidden }: { markets: MarketStatusView[]; now: number; hidden?: boolean }) {
   return (
-    <div className="market-strip" role="list" aria-label="Global market status" tabIndex={0}>
+    <>
       {markets.map((m) => (
-        <span key={m.id} role="listitem" className={`mkt ${phaseClass(m)}`} title={marketTitle(m)}>
+        <span key={m.id} role={hidden ? undefined : 'listitem'} className={`mkt ${phaseClass(m)}`} title={hidden ? undefined : marketTitle(m)}>
           <span className="mkt-city">{m.city}</span>
           <span className="mkt-time num">{localClock(now, m.timeZone)}</span>
           <span className="mkt-dot" aria-hidden="true" />
           <span className="mkt-phase">{m.phaseLabel}</span>
         </span>
       ))}
+    </>
+  );
+}
+
+/**
+ * Presentational strip: city, local exchange time and the current phase for each tracked market, on one line at every
+ * width. When the line does not fit, it scrolls right to left in a seamless loop (CSS animation over an aria-hidden
+ * copy of the set); a ResizeObserver measures the set once per resize — no timer, no per-frame layout work — and
+ * hover, a held touch or keyboard focus pauses the motion. Screen readers see one list, never the copy.
+ */
+export function MarketStripView({ markets, now }: { markets: MarketStatusView[]; now: number }) {
+  const strip = useRef<HTMLDivElement | null>(null);
+  const set = useRef<HTMLDivElement | null>(null);
+  /** The distance of one loop (one set plus the gap) in px when the set overflows the strip; null when it fits. */
+  const [shift, setShift] = useState<number | null>(null);
+  const [held, setHeld] = useState(false);
+  useEffect(() => {
+    const el = strip.current;
+    const s = set.current;
+    if (!el || !s || typeof ResizeObserver === 'undefined') return;
+    const measure = () => {
+      const cs = getComputedStyle(el);
+      const room = el.clientWidth - parseFloat(cs.paddingLeft) - parseFloat(cs.paddingRight);
+      const width = s.scrollWidth;
+      const gap = parseFloat(getComputedStyle(s.parentElement!).columnGap) || 20;
+      setShift(width > room + 1 ? Math.round(width + gap) : null);
+    };
+    const ro = new ResizeObserver(measure);
+    ro.observe(el);
+    ro.observe(s);
+    measure();
+    return () => ro.disconnect();
+  }, []);
+  const style = shift !== null ? ({ '--strip-shift': `${shift}px`, '--strip-dur': `${(shift / TICKER_PX_PER_S).toFixed(1)}s` } as React.CSSProperties) : undefined;
+  return (
+    <div
+      ref={strip}
+      className={`market-strip${shift !== null ? ' is-marquee' : ''}${held ? ' is-held' : ''}`}
+      style={style}
+      tabIndex={0}
+      onPointerDown={() => setHeld(true)}
+      onPointerUp={() => setHeld(false)}
+      onPointerCancel={() => setHeld(false)}
+      onPointerLeave={() => setHeld(false)}
+    >
+      <div className="strip-track">
+        <div ref={set} className="strip-set" role="list" aria-label="Global market status">
+          <MarketItems markets={markets} now={now} />
+        </div>
+        <div className="strip-set strip-copy" aria-hidden="true">
+          <MarketItems markets={markets} now={now} hidden />
+        </div>
+      </div>
     </div>
   );
 }

@@ -253,6 +253,37 @@ main {
   }
 }
 
+/* Scrolled: a 1 px Solana-gradient ring (the asset ring's own stops, toned down) on the sticky bars, so the glass
+   stays distinguishable from the cards passing beneath. A masked pseudo-element sitting on the border: no layout,
+   no change to any control; it fades in with the first scroll and out again at the top (html[data-scrolled] is set
+   by App.tsx from a passive scroll listener, one frame per scroll). */
+.header-bar::after,
+.scanner-bar::after,
+.nav::after {
+  content: '';
+  position: absolute;
+  inset: -1px;
+  z-index: 1;
+  border-radius: inherit;
+  padding: 1px;
+  pointer-events: none;
+  background: linear-gradient(120deg, rgba(20, 241, 149, 0.7), rgba(79, 157, 245, 0.7) 50%, rgba(153, 69, 255, 0.7));
+  -webkit-mask:
+    linear-gradient(#000 0 0) content-box,
+    linear-gradient(#000 0 0);
+  mask:
+    linear-gradient(#000 0 0) content-box,
+    linear-gradient(#000 0 0);
+  -webkit-mask-composite: xor;
+  mask-composite: exclude;
+  opacity: 0;
+  transition: opacity var(--dur) var(--ease);
+}
+html[data-scrolled] .header-bar::after,
+html[data-scrolled] .scanner-bar::after {
+  opacity: 1;
+}
+
 /* ---------- Text utilities ---------- */
 .muted {
   color: var(--muted);
@@ -2392,6 +2423,74 @@ main {
   font-size: var(--fs-sm);
   color: var(--muted);
 }
+/* Social links (Support page, About footer): X and Telegram open in a new tab, Discord copies the username. Small
+   glass rounds in the muted palette, the platform mark in the current colour; the copied state turns the mark mint
+   and the live region beside it says so once. */
+.social-links {
+  display: inline-flex;
+  align-items: center;
+  gap: 8px;
+}
+.social-btn {
+  display: inline-grid;
+  place-items: center;
+  width: 34px;
+  height: 34px;
+  padding: 0;
+  border-radius: 50%;
+  background: rgba(255, 255, 255, 0.05);
+  border: 1px solid var(--line-2);
+  color: var(--text-2);
+  cursor: pointer;
+  transition:
+    border-color var(--dur-fast) var(--ease),
+    background-color var(--dur-fast) var(--ease),
+    color var(--dur-fast) var(--ease);
+}
+.social-btn:hover {
+  color: var(--text);
+  border-color: var(--line-3);
+  background: var(--hover);
+  text-decoration: none;
+}
+.social-btn:focus-visible {
+  outline: none;
+  box-shadow: var(--focus-ring);
+}
+.social-btn.is-copied {
+  color: var(--up);
+  border-color: var(--signal-line);
+}
+.social-discord {
+  display: inline-flex;
+  align-items: center;
+  gap: 8px;
+}
+.social-copied {
+  font-size: var(--fs-xs);
+  color: var(--up);
+  white-space: nowrap;
+}
+.support-social {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: var(--sp-4) var(--sp-5);
+  margin-top: var(--sp-8);
+  padding-top: var(--sp-6);
+  border-top: 1px solid var(--line);
+}
+.support-social p {
+  margin: 0;
+}
+.about-social {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: var(--sp-4) var(--sp-5);
+  margin-top: var(--sp-5);
+  font-size: var(--fs-sm);
+}
 /* The guide's extras: section ledes, sub-headings, notes, responsive tables and the FAQ. */
 .about-lede {
   margin: 0 0 var(--sp-5);
@@ -3000,9 +3099,8 @@ main {
 /* Global market-status strip: one terminal line, wraps on narrow screens, scrolls on phones. */
 .market-strip {
   display: flex;
-  flex-wrap: wrap;
   align-items: center;
-  gap: var(--sp-2) var(--sp-7);
+  overflow: hidden;
   padding: var(--sp-3) var(--sp-6);
   margin: var(--sp-5) 0 0;
   border-radius: var(--r-full);
@@ -3012,6 +3110,42 @@ main {
 }
 .market-strip:focus-visible {
   box-shadow: var(--focus-ring);
+}
+/* One line at every width. When the five markets do not fit, the track scrolls them right to left in a seamless
+   loop: the set is followed by an aria-hidden copy and the track moves by exactly one set plus the gap, so the restart
+   is invisible and the gap between repetitions is the gap between items. MarketStrip.tsx measures the set once per
+   resize (ResizeObserver, no timer) and sets --strip-shift / --strip-dur (36 px per second). Hover, a held touch or
+   keyboard focus pauses it; reduced motion keeps the line still and lets it scroll by hand. */
+.strip-track,
+.strip-set {
+  display: flex;
+  align-items: center;
+  flex: none;
+  gap: var(--sp-7);
+  white-space: nowrap;
+}
+.strip-copy {
+  display: none;
+}
+.market-strip.is-marquee .strip-copy {
+  display: flex;
+}
+.market-strip.is-marquee .strip-track {
+  animation: strip-scroll var(--strip-dur, 40s) linear infinite;
+  will-change: transform;
+}
+.market-strip:hover .strip-track,
+.market-strip:focus-within .strip-track,
+.market-strip.is-held .strip-track {
+  animation-play-state: paused;
+}
+@keyframes strip-scroll {
+  from {
+    transform: translateX(0);
+  }
+  to {
+    transform: translateX(calc(-1 * var(--strip-shift, 0px)));
+  }
 }
 .mkt {
   display: inline-flex;
@@ -3735,6 +3869,21 @@ main {
     border-left: 0;
     padding-left: 0;
   }
+  /* The figures as one six-cell grid, both groups flowing into it (display: contents keeps the two lists): PRICE ·
+     CHANGE · TOKEN VOLUME over UNDERLYING · TOKEN / UNDERLYING · MARKET, equal columns, every value under its label
+     with its note (source, risk badge) attached. The desktop keeps the two side-by-side groups. */
+  .card-figs {
+    grid-template-columns: repeat(3, minmax(0, 1fr));
+    gap: var(--sp-4) var(--sp-5);
+    align-items: start;
+  }
+  .card-market,
+  .card-under {
+    display: contents;
+  }
+  .card-under .under-div {
+    min-height: 0;
+  }
 }
 /* Small tablets: the figures across the card, then the trend and the details (wrapping) beside the matrix. */
 @media (max-width: 960px) {
@@ -3977,6 +4126,13 @@ main {
   }
   main {
     padding-bottom: calc(76px + env(safe-area-inset-bottom));
+  }
+  /* Scrolled: the ring moves to the docked bottom bar (the header pill scrolls away here). */
+  html[data-scrolled] .nav::after {
+    opacity: 1;
+  }
+  html[data-scrolled] .header-bar::after {
+    opacity: 0;
   }
   /* The toolbar is not sticky here (the scanner bar is); its glass layer is a pseudo-element, so the fixed bottom
      sheets and their scrim are never contained by a filter. */
@@ -4280,10 +4436,12 @@ main {
     flex-wrap: nowrap;
     overflow-x: auto;
     scrollbar-width: none;
-    gap: var(--sp-2) var(--sp-6);
-    margin: 0 calc(-1 * var(--gutter)) var(--sp-2);
+    margin: var(--sp-5) calc(-1 * var(--gutter)) var(--sp-2);
     padding-left: var(--gutter);
     padding-right: var(--gutter);
+  }
+  .market-strip.is-marquee {
+    overflow: hidden;
   }
   .market-strip::-webkit-scrollbar {
     display: none;
@@ -4380,18 +4538,17 @@ main {
   .lp-venues {
     flex: 1 1 100%;
   }
-  .card-under {
-    display: grid;
-    grid-template-columns: repeat(2, minmax(0, 1fr));
-    column-gap: var(--sp-5);
-    padding-top: 0;
-  }
-  .card-market {
-    grid-auto-flow: row;
+  /* The same six-cell grid, three columns down to 480 px (two below: the narrow-phone block). */
+  .card-figs {
     grid-template-columns: repeat(3, minmax(0, 1fr));
-    gap: 6px 10px;
+    gap: var(--sp-3) 10px;
   }
-  .card-market dd {
+  .card-market,
+  .card-under {
+    display: contents;
+  }
+  .card-market dd,
+  .card-under dd {
     font-size: var(--fs-md);
   }
   .card-spark {
@@ -4546,26 +4703,19 @@ main {
   .card-figs {
     gap: var(--sp-4) 10px;
   }
-  .card-market {
-    gap: var(--sp-2) 10px;
-  }
   .card-market dd,
   .card-under dd {
     margin-top: 0;
-  }
-  .card-under {
-    row-gap: var(--sp-2);
   }
   /* The risk badge's line is reserved only where cards sit side by side (desktop alignment). */
   .card-under .under-div {
     min-height: 0;
   }
-  /* Market on one line ("US  CLOSED"), its source under it. */
+  /* The market cell: label over its one-line state, like every other cell. */
   .card-under .under-market {
-    grid-column: 1 / -1;
     display: flex;
-    align-items: baseline;
-    gap: var(--sp-3);
+    flex-direction: column;
+    gap: 2px;
   }
   .card-under .under-market dd {
     line-height: 16px;
@@ -4640,10 +4790,31 @@ main {
   }
 }
 @media (max-width: 480px) {
+  /* Narrow phones: the six figures two by two (PRICE · CHANGE, VOLUME · UNDERLYING, TOKEN / UNDERLYING · MARKET). */
+  .card-figs {
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+  }
+  .card-under .under-div dt {
+    white-space: normal;
+    flex-wrap: wrap;
+  }
   .card-title .symbol {
     font-size: 15px;
   }
   .card-market {
     grid-template-columns: repeat(2, minmax(0, 1fr));
+  }
+}
+/* Reduced motion: the market strip never scrolls on its own (the line stays, scrollable by hand), the copy is dropped. */
+@media (prefers-reduced-motion: reduce) {
+  .market-strip.is-marquee .strip-track {
+    animation: none;
+  }
+  .market-strip.is-marquee .strip-copy {
+    display: none;
+  }
+  .market-strip.is-marquee {
+    overflow-x: auto;
+    scrollbar-width: none;
   }
 }

@@ -4,6 +4,7 @@ import type { SupportConfigResponse } from '../../shared/api-types';
 import { SUPPORT_DECIMALS, isStripePaymentLink, normalizeAmount, solanaPayUrl, type SupportAsset } from '../../shared/support';
 import { CopyButton } from '../components/common';
 import { Icon } from '../components/Icon';
+import { SocialLinks } from '../components/SocialLinks';
 import { useApi } from '../hooks/useApi';
 
 /** QR code of a value as inline SVG (dark modules as one path): nothing external, nothing rasterised. */
@@ -180,6 +181,10 @@ export function SupportPage() {
           </section>
         ) : null}
 
+        <section className="support-social" aria-label="Find Solume elsewhere">
+          <p className="muted">Questions, feedback or a listing to suggest? Find me on</p>
+          <SocialLinks />
+        </section>
       </article>
     </div>
   );

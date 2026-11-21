@@ -7,10 +7,12 @@ import { env } from 'cloudflare:workers';
 import { createElement } from 'react';
 import { renderToStaticMarkup } from 'react-dom/server';
 import { describe, expect, it } from 'vitest';
-import type { MarketStatusResponse } from '../src/shared/underlying';
+import type { MarketStatusResponse, MarketStatusView } from '../src/shared/underlying';
 import { SiteHeader, StatusPill } from '../src/frontend/App';
 import { reportLive, windowParts } from '../src/frontend/lib/live';
 import { SummaryCards } from '../src/frontend/components/SummaryCards';
+import { MarketStripView } from '../src/frontend/components/MarketStrip';
+import { SOCIAL, SocialLinks } from '../src/frontend/components/SocialLinks';
 import { DexesProvider, TokenMarketProvider, tokenMarketView } from '../src/frontend/lib/dexes';
 
 const styles = String(env.TEST_STYLES);
@@ -259,5 +261,82 @@ describe('intermediate widths (unfolded foldables, portrait tablets): one layout
     expect(block).toContain('\n  .summary {\n    grid-template-columns: repeat(2, minmax(0, 1fr));');
     expect(block).toContain('\n  .summary-sub {\n    white-space: normal;');
     expect(block).toContain('\n  .status-pill {\n    display: inline-grid;');
+  });
+});
+
+describe('card figures, the market ticker, the strip spacing and the scrolled ring', () => {
+  it('up to 1240 px the six figures form one three-column grid (two below 480 px); the desktop groups are untouched', () => {
+    expect(rule('.card-market')).toContain('grid-template-columns: 1fr 1fr 1.4fr');
+    expect(rule('.card-under')).toContain('grid-template-columns: 0.8fr 1.3fr 1fr');
+    const at = styles.indexOf('@media (max-width: 1240px) {');
+    const mid = styles.slice(at, styles.indexOf('\n}\n', at));
+    expect(mid).toContain('\n  .card-figs {\n    grid-template-columns: repeat(3, minmax(0, 1fr));');
+    expect(mid).toContain('\n  .card-market,\n  .card-under {\n    display: contents;');
+    const narrow = styles.indexOf('@media (max-width: 480px) {');
+    const phone = styles.slice(narrow, styles.indexOf('\n}\n', narrow));
+    expect(phone).toContain('\n  .card-figs {\n    grid-template-columns: repeat(2, minmax(0, 1fr));');
+    // 481–760 px: three columns from the phone block; the density block lays the market cell out like the others.
+    const phoneAt = styles.indexOf('Phones: denser type');
+    const phoneBlock = styles.slice(styles.indexOf('@media (max-width: 760px) {', phoneAt), styles.indexOf('\n}\n', phoneAt));
+    expect(phoneBlock).toContain('\n  .card-figs {\n    grid-template-columns: repeat(3, minmax(0, 1fr));');
+    expect(phoneBlock).toContain('\n  .card-market,\n  .card-under {\n    display: contents;');
+    const denseAt = styles.indexOf('Phones: denser cards');
+    const dense = styles.slice(styles.indexOf('@media (max-width: 760px) {', denseAt), styles.indexOf('\n}\n', denseAt));
+    expect(dense).toContain('\n  .card-under .under-market {\n    display: flex;\n    flex-direction: column;');
+    expect(styles).not.toContain('grid-column: 1 / -1');
+  });
+
+  it('the market strip is one list on one line with an aria-hidden copy for the loop; the loop moves by one set, pauses on hover / touch / focus, and stands still under reduced motion', () => {
+    const now = 1_793_000_000_000;
+    const markets: MarketStatusView[] = [
+      { id: 'XNYS', city: 'New York', exchange: 'NYSE', timeZone: 'America/New_York', phase: 'open', phaseLabel: 'OPEN', note: null, nextChangeAt: null, source: 'alpaca' },
+      { id: 'XLON', city: 'London', exchange: 'LSE', timeZone: 'Europe/London', phase: 'closed', phaseLabel: 'CLOSED', note: null, nextChangeAt: null, source: 'calendar' },
+    ];
+    const html = renderToStaticMarkup(createElement(MarketStripView, { markets, now }));
+    expect(html).toMatch(/^<div class="market-strip" tabindex="0"><div class="strip-track"><div class="strip-set" role="list" aria-label="Global market status"><span role="listitem" class="mkt is-open" title="/);
+    expect(html.match(/role="listitem"/g)).toHaveLength(2); // the copy carries no list semantics…
+    expect(html).toMatch(/<div class="strip-set strip-copy" aria-hidden="true"><span class="mkt is-open"><span class="mkt-city">New York<\/span>/); // …and no titles
+    expect(rule('.market-strip')).toContain('overflow: hidden');
+    expect(rule('.market-strip')).not.toContain('flex-wrap: wrap');
+    expect(rule('.strip-track,\n.strip-set')).toContain('white-space: nowrap');
+    expect(rule('.strip-copy')).toContain('display: none');
+    expect(rule('.market-strip.is-marquee .strip-track')).toContain('animation: strip-scroll var(--strip-dur, 40s) linear infinite');
+    expect(rule('.market-strip:hover .strip-track,\n.market-strip:focus-within .strip-track,\n.market-strip.is-held .strip-track')).toContain('animation-play-state: paused');
+    expect(styles).toMatch(/@keyframes strip-scroll \{\n {2}from \{\n {4}transform: translateX\(0\);\n {2}\}\n {2}to \{\n {4}transform: translateX\(calc\(-1 \* var\(--strip-shift, 0px\)\)\);/);
+    expect(styles).toMatch(/prefers-reduced-motion: reduce\) \{\n {2}\.market-strip\.is-marquee \.strip-track \{\n {4}animation: none;/);
+  });
+
+  it('12 px between the toolbar and the strip at every width (the phone full-bleed rule keeps the top margin)', () => {
+    expect(rule('.market-strip')).toContain('margin: var(--sp-5) 0 0');
+    expect(rule(':root')).toContain('--sp-5: 12px');
+    const phoneAt = styles.indexOf('Phones: denser type');
+    const phone = styles.slice(styles.indexOf('@media (max-width: 760px) {', phoneAt), styles.indexOf('\n}\n', phoneAt));
+    expect(phone).toContain('\n  .market-strip {\n    flex-wrap: nowrap;\n    overflow-x: auto;\n    scrollbar-width: none;\n    margin: var(--sp-5) calc(-1 * var(--gutter)) var(--sp-2);');
+  });
+
+  it('scrolled: a masked 1 px gradient ring fades in on the sticky bars (header + scanner bar on desktop, bottom nav in the compact chrome), no layout change', () => {
+    const ring = rule('.header-bar::after,\n.scanner-bar::after,\n.nav::after');
+    for (const d of ["content: ''", 'position: absolute', 'inset: -1px', 'padding: 1px', 'pointer-events: none', 'mask-composite: exclude', 'opacity: 0', 'transition: opacity var(--dur) var(--ease)', 'linear-gradient(120deg, rgba(20, 241, 149, 0.7), rgba(79, 157, 245, 0.7) 50%, rgba(153, 69, 255, 0.7))']) expect(ring).toContain(d);
+    expect(rule('html[data-scrolled] .header-bar::after,\nhtml[data-scrolled] .scanner-bar::after')).toContain('opacity: 1');
+    const at = styles.indexOf('Compact chrome up to 960 px');
+    const compact = styles.slice(styles.indexOf('@media (max-width: 960px) {', at), styles.indexOf('\n}\n', at));
+    expect(compact).toContain('\n  html[data-scrolled] .nav::after {\n    opacity: 1;');
+    expect(compact).toContain('\n  html[data-scrolled] .header-bar::after {\n    opacity: 0;');
+  });
+});
+
+describe('social links: X and Telegram open in a new tab, Discord copies the username (no invented profile link)', () => {
+  it('renders two labelled external links and one copy button with an always-present, initially empty status region', () => {
+    const html = renderToStaticMarkup(createElement(SocialLinks));
+    expect(html).toContain('<a class="social-btn" href="https://x.com/yiannisonchain" target="_blank" rel="noopener noreferrer" aria-label="Solume on X, @yiannisonchain (opens in a new tab)" title="X · @yiannisonchain">');
+    expect(html).toContain('<a class="social-btn" href="https://t.me/yiannisonchain" target="_blank" rel="noopener noreferrer" aria-label="Solume on Telegram, @yiannisonchain (opens in a new tab)" title="Telegram · @yiannisonchain">');
+    expect(html).toContain('<button type="button" class="social-btn" aria-label="Copy the Discord username .yiannis" title="Discord · .yiannis — click to copy the username">');
+    expect(html).toContain('<span class="social-copied" role="status" aria-live="polite"></span>');
+    expect(html).not.toMatch(/discord\.(gg|com)/);
+    expect(html.match(/<svg class="social-glyph" viewBox="0 0 24 24" width="15" height="15" aria-hidden="true" focusable="false">/g)).toHaveLength(3);
+    expect(SOCIAL.discord).toEqual({ label: 'Discord', username: '.yiannis' });
+    expect(renderToStaticMarkup(createElement(SocialLinks, { compact: true }))).toMatch(/^<div class="social-links is-compact" aria-label="Find Solume elsewhere">/);
+    for (const s of ['width: 34px', 'height: 34px', 'border-radius: 50%']) expect(rule('.social-btn')).toContain(s);
+    expect(rule('.social-btn.is-copied')).toContain('color: var(--up)');
   });
 });

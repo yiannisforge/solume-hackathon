@@ -1,4 +1,4 @@
-import type { MouseEvent, ReactNode } from 'react';
+import { useEffect, type MouseEvent, type ReactNode } from 'react';
 import { Icon, type IconName } from './components/Icon';
 import { navigate, usePathname } from './hooks/useRouter';
 import { useNow } from './hooks/useNow';
@@ -113,8 +113,33 @@ export function SiteHeader({ path, status }: { path: string; status: ReactNode }
   );
 }
 
+/**
+ * html[data-scrolled] while the page is scrolled away from the top: the sticky bars show their gradient ring (CSS
+ * only). A passive scroll listener coalesced to one frame; nothing is measured, nothing re-renders.
+ */
+function useScrolledFlag() {
+  useEffect(() => {
+    let frame = 0;
+    const apply = () => {
+      frame = 0;
+      document.documentElement.toggleAttribute('data-scrolled', window.scrollY > 4);
+    };
+    const onScroll = () => {
+      if (!frame) frame = requestAnimationFrame(apply);
+    };
+    apply();
+    window.addEventListener('scroll', onScroll, { passive: true });
+    return () => {
+      window.removeEventListener('scroll', onScroll);
+      if (frame) cancelAnimationFrame(frame);
+      document.documentElement.removeAttribute('data-scrolled');
+    };
+  }, []);
+}
+
 export function App() {
   const path = usePathname();
+  useScrolledFlag();
   // The DEXes switched on (server feature flags): known before any page renders, so a DEX switched off never flashes.
   const config = useAppConfig();
   let page: ReactNode;
