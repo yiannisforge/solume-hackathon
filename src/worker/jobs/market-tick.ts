@@ -11,12 +11,17 @@
 import { admittedAssetsByMints } from '../db/assets';
 import { enrichPools } from '../services/enrichment';
 import { refreshFreePools } from '../services/free-pools';
+import { persistLiveUniverse } from '../services/live-persist';
 import { recomputeSummaries } from '../services/summaries';
 import type { JobContext } from './context';
 
 export async function runMarketTick(ctx: JobContext): Promise<Record<string, unknown>> {
   const result: Record<string, unknown> = {};
   const touched = new Set<string>();
+
+  // 0. Structure the live service has learnt (pools it discovered, native enrichment): persisted here, once a minute,
+  //    never from a visitor's request (public routes write nothing to D1).
+  if (ctx.live) result['livePersist'] = await persistLiveUniverse(ctx, ctx.live);
 
   // 1. Background pool state on DEXes with free APIs.
   const free = await refreshFreePools(ctx);

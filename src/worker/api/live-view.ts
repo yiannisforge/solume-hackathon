@@ -22,14 +22,12 @@ import { TRACKED_FAMILIES, isTrackedFamily, selectVenuePools, parseDexParam, par
 import { NO_FEES, dexInfoSummary, poolFees, poolLinks, type FeeModel } from '../../shared/pools';
 import type { AppConfig, DexScope } from '../config';
 import { tokenLinks } from './links';
-import { poolsForMints, presentFeeInfo, sourceEnrichmentStatement, type PoolWithStateRow } from '../db/pools';
-import { runBatched } from '../db/events';
-import type { JobContext } from '../jobs/context';
+import type { PoolWithStateRow } from '../db/pools';
+import { eligiblePoolsByAsset } from '../services/live-persist';
 import { safeJsonParse } from '../lib/util';
 import { liveSourceFor, meteoraLpShare, type LiveAssetRequest, type LivePool, type LiveRequest, type LiveResponse, type LiveToken, type PoolWinner } from '../live/core';
 import { isLiveMarket } from '../services/aggregation';
-import { isLivePool } from '../services/free-pools';
-import { ingestPools } from '../services/pool-ingest';
+export { persistLiveStructure } from '../services/live-persist';
 import { rowToPoolWithState } from '../services/summaries';
 import { dexPresence, mapTransferFee, matchingAssets, newPoolAddresses, sparklinesFor, type AssetWithRanking } from './read-model';
 import type { AssetListQuery } from './schemas';
@@ -84,19 +82,6 @@ interface StoredFeeInfo {
   tickSpacing?: number | null;
   /** Share of the trade fee kept by LPs (Raydium: 1 − (protocol + fund) / 1e6; Orca: 1 − protocolFeeRate / 10 000). */
   lpFeeShare?: number | null;
-}
-
-/** Eligible pools per asset (structure from D1). */
-async function eligiblePoolsByAsset(db: D1Database, mints: string[]): Promise<Map<string, PoolWithStateRow[]>> {
-  const out = new Map<string, PoolWithStateRow[]>(mints.map((m) => [m, []]));
-  if (mints.length === 0) return out;
-  const rows = await poolsForMints(db, mints);
-  for (const r of rows) {
-    for (const m of [r.base_mint, r.quote_mint]) {
-      if (out.has(m) && isEligiblePool({ baseMint: r.base_mint, quoteMint: r.quote_mint, dexId: r.dex_id }, m)) out.get(m)!.push(r);
-    }
-  }
-  return out;
 }
 
 /**
@@ -323,32 +308,6 @@ const sortPools = (pools: PoolView[], tf: Timeframe) =>
       (b.liquidityUsd ?? -1) - (a.liquidityUsd ?? -1) ||
       a.address.localeCompare(b.address),
   );
-
-// ---- Persistence of what the live sources taught us (structure only) -------------
-
-/**
- * Newly discovered eligible pools are stored; native enrichment that differs
- * from D1 is written (sourceEnrichmentStatement only writes on change). Market
- * values are never persisted from here.
- */
-export async function persistLiveStructure(ctx: JobContext, live: LiveResponse, rowsByAsset: Map<string, PoolWithStateRow[]>): Promise<void> {
-  // Same liveness rule as scheduled discovery: abandoned pools (dust liquidity, no volume) are not stored.
-  const alive = live.discovered.filter(isLivePool);
-  if (alive.length > 0) await ingestPools(ctx, alive, { via: 'reconciliation', backfill: () => true, screenCandidates: false });
-  const stmts: D1PreparedStatement[] = [];
-  for (const rows of rowsByAsset.values()) {
-    for (const r of rows) {
-      const e = live.pools[r.address]?.enrichment;
-      if (!e) continue;
-      // Skip when the merge would change nothing (the statement also guards this).
-      const merged = { ...safeJsonParse<Record<string, unknown>>(r.fee_info, {}), ...JSON.parse(presentFeeInfo(e.feeInfo)) };
-      const sameFee = r.fee_info !== null && JSON.stringify(merged) === JSON.stringify(safeJsonParse<Record<string, unknown>>(r.fee_info, {}));
-      if (r.enrichment_status === 'ok' && sameFee && (e.poolType ?? r.pool_type) === r.pool_type && (e.binStep ?? r.bin_step) === r.bin_step) continue;
-      stmts.push(sourceEnrichmentStatement(ctx.db, r.network, r.address, e, live.now));
-    }
-  }
-  if (stmts.length > 0) await runBatched(ctx.db, stmts);
-}
 
 // ---- /api/assets ----------------------------------------------------------------
 

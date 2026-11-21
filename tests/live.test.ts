@@ -3,6 +3,7 @@ import { beforeEach, describe, expect, it } from 'vitest';
 import type { AssetListResponse, AssetPoolsResponse } from '../src/shared/api-types';
 import { computeVolumeSplit, selectMeteoraPools, type SplitPoolInput } from '../src/shared/markets';
 import type { LiveDeps } from '../src/worker/live/core';
+import { persistLiveUniverse } from '../src/worker/services/live-persist';
 import { ingestPools } from '../src/worker/services/pool-ingest';
 import { syncRwaSources } from '../src/worker/services/source-sync';
 import { recomputeSummaries } from '../src/worker/services/summaries';
@@ -251,9 +252,10 @@ describe('live service', () => {
 
   it('11. fee values are stable across repeated refreshes; a source omitting fee config never erases it', async () => {
     let t = Date.now();
-    const { api, script } = await seed({ now: () => t });
+    const { api, script, ctx, core } = await seed({ now: () => t });
     const first = await api<AssetPoolsResponse>(`/api/assets/${TTWO}/pools?timeframe=24h`);
-    await new Promise((r) => setTimeout(r, 20)); // let structure persistence land
+    // Structure persistence is the market tick's job now (never a visitor's request): run its pass once.
+    await persistLiveUniverse(ctx, core, [TTWO]);
     const fees = (r: AssetPoolsResponse) => r.pools.map((p) => [p.address, p.fees['24h']?.usd ?? null, p.enrichment?.summary ?? null]);
     for (let i = 0; i < 3; i++) {
       t += 20_000;
@@ -268,9 +270,10 @@ describe('live service', () => {
 
   it('14/15. when every provider fails, the last valid values stay — marked stale with their fetch time, never zeroed; pool values are withdrawn after 15 minutes', async () => {
     let t = Date.now();
-    const { api, script, tokens } = await seed({ now: () => t });
+    const { api, script, tokens, ctx, core } = await seed({ now: () => t });
     const fetchedAt = t;
     const live = await api<AssetPoolsResponse>(`/api/assets/${TTWO}/pools?timeframe=24h`);
+    await persistLiveUniverse(ctx, core, [TTWO]); // the market tick's structure pass (enrichment into D1)
     expect(live.pools.find((p) => p.address === M_USDC_BIG)!.volumes['24h']).toBe(82_400);
     // Every source fails from now on: 61 s later the last valid values are served, marked stale.
     script.fail = { dlmm: 99, damm: 99, raydium: 99, orca: 99 };
@@ -323,13 +326,15 @@ describe('live service', () => {
 
   it('a Meteora pool the live listing discovers is shown at once and stored as structure', async () => {
     const NEW = addr('m-new');
-    const { api, script } = await seed();
+    const { api, script, ctx, core } = await seed();
     (script.dlmm![TTWO] as unknown[]).push(
       meteoraPoolJson({ address: NEW, x: TTWO, xSymbol: 'TTWO', y: USDC, ySymbol: 'USDC', volume: { '1h': 10, '24h': 50 }, createdAt: Date.now() - 3_600_000 }),
     );
     const res = await api<AssetPoolsResponse>(`/api/assets/${TTWO}/pools?timeframe=24h`);
     expect(res.pools.find((p) => p.address === NEW)).toMatchObject({ isNew: false, volumes: { '24h': 50 } }); // TTWO already had Meteora pools
-    await new Promise((r) => setTimeout(r, 50));
+    // Stored by the market tick's structure pass (a visitor's request writes nothing).
+    expect(await env.DB.prepare(`SELECT 1 FROM pools WHERE address = ?1`).bind(NEW).first()).toBeNull();
+    expect(await persistLiveUniverse(ctx, core, [TTWO])).toMatchObject({ discovered: 1 });
     expect(await env.DB.prepare(`SELECT dex_id, eligible FROM pools WHERE address = ?1`).bind(NEW).first()).toMatchObject({ dex_id: 'meteora', eligible: 1 });
   });
 

@@ -32,7 +32,7 @@ export default {
     return app.fetch(request, env, ctx);
   },
   async scheduled(controller, env, ctx) {
-    ctx.waitUntil(runScheduled(env, controller.cron));
+    ctx.waitUntil(runScheduled(env, controller.cron, { live: env.LIVE.get(env.LIVE.idFromName(LIVE_OBJECT_NAME)) }));
     // Underlying research capture: every 5 minutes (5-minute buckets), independent of the market tick.
     if (controller.cron === '* * * * *' && new Date(controller.scheduledTime).getUTCMinutes() % 5 === 0) {
       ctx.waitUntil(runResearchJob(env).catch(() => undefined));

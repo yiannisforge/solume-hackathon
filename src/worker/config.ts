@@ -40,6 +40,8 @@ export interface AppConfig {
   alpaca: { keyId: string; secretKey: string } | null;
   /** Retention for the 5-minute underlying research snapshots. */
   researchRetentionMs: number;
+  /** PUBLIC_ACCESS: false = public API routes answer 503 (owner routes unaffected). */
+  publicAccess: boolean;
 }
 
 /** A Stripe hosted Payment Link (the only kind of support URL the UI will send people to). */
@@ -134,5 +136,6 @@ export function loadConfig(env: Env): AppConfig {
     },
     alpaca: alpacaKey && alpacaSecret ? { keyId: alpacaKey, secretKey: alpacaSecret } : null,
     researchRetentionMs: (vars.UNDERLYING_RESEARCH_RETENTION_DAYS ?? 90) * 86_400_000,
+    publicAccess: (env.PUBLIC_ACCESS ?? 'on').trim().toLowerCase() !== 'off',
   };
 }

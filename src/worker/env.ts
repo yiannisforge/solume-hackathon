@@ -33,6 +33,13 @@ export interface Env {
    */
   SUPPORT_STRIPE_URL?: string;
   SUPPORT_SOLANA_ADDRESS?: string;
+  /**
+   * Emergency switch: on (default) | off. Off = every public /api route answers 503 "temporarily unavailable" (the
+   * owner routes keep working with the bearer token); the static site still loads and shows the notice. Changing the
+   * variable in the dashboard takes effect without a code deploy; re-enabling Cloudflare Access on the hostname is the
+   * other, instant, switch.
+   */
+  PUBLIC_ACCESS?: string;
   /** The Helius key in the on-chain RPC pool: on | off. One keyed endpoint ("helius") with its own pace and credit budget. */
   HELIUS_LANE?: string;
   /** The key's credit limits per UTC day / month: one number each (defaults 27000 / 850000). */

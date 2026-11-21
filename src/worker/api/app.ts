@@ -34,18 +34,52 @@ import type { PoolWithStateRow } from '../db/pools';
 import { createRwaSources } from '../providers/rwa/registry';
 import { tokenLinks } from './links';
 import { accessControl, tokensEqual } from './access';
-import { assetItemLive, assetPoolsLive, listAssetsLive, persistLiveStructure, type LiveService } from './live-view';
+import { assetItemLive, assetPoolsLive, listAssetsLive, type LiveService } from './live-view';
 import { getAsset, getEvidence, getFilters, getStatusBase, listCandidates, statusView } from './read-model';
 import { assetListQuery, candidateListQuery, mintParam, timeframeQuery } from './schemas';
 import { ApiError, type AppEnv } from './types';
 
-const SECURITY_HEADERS: Record<string, string> = {
+export const SECURITY_HEADERS: Record<string, string> = {
   'x-content-type-options': 'nosniff',
   'x-frame-options': 'DENY',
   'referrer-policy': 'strict-origin-when-cross-origin',
   'content-security-policy': "default-src 'none'; frame-ancestors 'none'",
   'cross-origin-resource-policy': 'same-origin',
+  // Six months, no subdomains, no preload: the site is only ever served over HTTPS behind Cloudflare.
+  'strict-transport-security': 'max-age=15552000',
+  // API responses are data, never pages to index.
+  'x-robots-tag': 'noindex, nofollow',
 };
+
+/** Longest request URL accepted (every public query fits in a few hundred bytes). */
+export const MAX_URL_LENGTH = 2048;
+
+/**
+ * Owner-only paths (bearer ADMIN_TOKEN). Matched on the normalised, percent-decoded path in the /api/* middleware as
+ * well as inside each handler, so an encoded, doubled-slash or dot-segment spelling of an owner route can never reach
+ * a handler without the check — and the check fails closed (404 without a configured token, 401 without the bearer).
+ */
+export const OWNER_PATH = /^\/api\/(status|candidates|live\/(onchain|meteora-ohlcv|diagnostics)|underlying\/diagnostics|admin)(\/|$)/;
+
+/** Percent-decode and normalise a pathname (collapsed slashes, resolved "." / ".." segments); null when undecodable. */
+export function normalizePath(pathname: string): string | null {
+  let decoded: string;
+  try {
+    decoded = decodeURIComponent(pathname);
+  } catch {
+    return null;
+  }
+  // Encoded line terminators and other control characters have no place in a path.
+  // eslint-disable-next-line no-control-regex -- the point is to reject control characters
+  if (/[\u0000-\u001f\u007f\u2028\u2029]/.test(decoded)) return null;
+  const out: string[] = [];
+  for (const seg of decoded.split('/')) {
+    if (seg === '' || seg === '.') continue;
+    if (seg === '..') out.pop();
+    else out.push(seg);
+  }
+  return `/${out.join('/')}`;
+}
 
 function parse<T extends z.ZodType>(schema: T, input: unknown): z.infer<T> {
   const result = schema.safeParse(input);
@@ -74,19 +108,35 @@ export function createApp(opts: AppOptions = {}) {
   const liveFor = opts.live ?? durableLive;
   const marketStatusFor = opts.marketStatus ?? (opts.live ? async () => ({ generatedAt: Date.now(), markets: allMarketStatus(null, Date.now()), us: null }) : durableMarketStatus);
 
-  /** Store pools/enrichment the live sources reported (structure only), after the response when possible. */
-  const persister = (c: Context<AppEnv>) => (live: LiveResponse, rows: Map<string, PoolWithStateRow[]>) => {
-    const ctx = createJobContext(c.env);
-    const work = persistLiveStructure(ctx, live, rows).catch((err: unknown) => ctx.log.warn('live.persist_failed', { error: errorMessage(err) }));
-    try {
-      c.executionCtx.waitUntil(work);
-    } catch {
-      // No execution context (tests): the work still runs to completion.
-    }
+  /**
+   * Public requests write nothing to D1: the structure the live sources report is persisted by the market-tick cron
+   * (services/live-persist.ts), not after a visitor's response.
+   */
+  const noPersist = (_live: LiveResponse, _rows: Map<string, PoolWithStateRow[]>) => undefined;
+
+  // Owner routes: 404 unless ADMIN_TOKEN is configured, 401 without the bearer token.
+  const requireAdmin = (c: Context<AppEnv>) => {
+    const config = c.get('config');
+    if (!config.adminToken) throw new ApiError(404, 'not_found', 'Not found');
+    const auth = c.req.header('authorization') ?? '';
+    const token = auth.startsWith('Bearer ') ? auth.slice(7) : '';
+    if (!token || !tokensEqual(token, config.adminToken)) throw new ApiError(401, 'unauthorized', 'Unauthorized');
   };
 
   app.use('/api/*', async (c, next) => {
-    c.set('config', loadConfig(c.env));
+    if (c.req.url.length > MAX_URL_LENGTH) throw new ApiError(414, 'uri_too_long', 'Request URL too long');
+    const config = loadConfig(c.env);
+    c.set('config', config);
+    const path = normalizePath(new URL(c.req.url).pathname);
+    if (path === null) throw new ApiError(400, 'invalid_request', 'Malformed path');
+    const owner = OWNER_PATH.test(path);
+    // Defence in depth: every spelling of an owner path is authenticated here, before any handler (fail closed).
+    if (owner) requireAdmin(c);
+    // Emergency switch (PUBLIC_ACCESS=off): the public API is paused; the owner routes keep working.
+    else if (!config.publicAccess) {
+      c.header('retry-after', '300');
+      throw new ApiError(503, 'maintenance', 'Solume is temporarily unavailable. Please try again later.');
+    }
     await next();
     for (const [k, v] of Object.entries(SECURITY_HEADERS)) c.header(k, v);
     if (c.req.method === 'GET' && c.res.status === 200 && !c.res.headers.has('cache-control')) {
@@ -100,7 +150,7 @@ export function createApp(opts: AppOptions = {}) {
 
   app.get('/api/assets', async (c) => {
     const q = parse(assetListQuery, query(c));
-    return c.json(await listAssetsLive(c.env.DB, liveFor(c.env), q, c.get('config'), Date.now(), persister(c)));
+    return c.json(await listAssetsLive(c.env.DB, liveFor(c.env), q, c.get('config'), Date.now(), noPersist));
   });
 
   app.get('/api/assets/:mint', async (c) => {
@@ -132,7 +182,7 @@ export function createApp(opts: AppOptions = {}) {
     if (!asset) throw new ApiError(404, 'not_found', 'Asset not found');
     const minFees = Math.min(10_000_000, Math.max(0, Number(c.req.query('minFees') ?? 0) || 0));
     const config = c.get('config');
-    return c.json(await assetPoolsLive(c.env.DB, liveFor(c.env), mint, asset.symbol, tf, persister(c), config, parseDexParam(c.req.query('dex'), config.dexes), minFees));
+    return c.json(await assetPoolsLive(c.env.DB, liveFor(c.env), mint, asset.symbol, tf, noPersist, config, parseDexParam(c.req.query('dex'), config.dexes), minFees));
   });
 
   /** Public support configuration: intentionally public values only (Payment Link, receiving address, USDC mint). */
@@ -142,15 +192,6 @@ export function createApp(opts: AppOptions = {}) {
     c.header('cache-control', 'public, max-age=300');
     return c.json(body);
   });
-
-  // Owner routes: 404 unless ADMIN_TOKEN is configured, 401 without the bearer token.
-  const requireAdmin = (c: Context<AppEnv>) => {
-    const config = c.get('config');
-    if (!config.adminToken) throw new ApiError(404, 'not_found', 'Not found');
-    const auth = c.req.header('authorization') ?? '';
-    const token = auth.startsWith('Bearer ') ? auth.slice(7) : '';
-    if (!token || !tokensEqual(token, config.adminToken)) throw new ApiError(401, 'unauthorized', 'Unauthorized');
-  };
 
   app.get('/api/candidates', async (c) => {
     requireAdmin(c);
@@ -286,6 +327,8 @@ export function createApp(opts: AppOptions = {}) {
   });
 
   app.onError((err, c) => {
+    for (const [k, v] of Object.entries(SECURITY_HEADERS)) c.header(k, v);
+    c.header('cache-control', 'no-store');
     if (err instanceof ApiError) {
       return c.json<ApiErrorBody>({ error: { code: err.code, message: err.message } }, err.status);
     }
