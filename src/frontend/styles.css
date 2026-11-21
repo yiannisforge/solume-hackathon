@@ -2442,6 +2442,12 @@ html[data-scrolled] .scanner-bar::after {
   font-size: var(--fs-sm);
   color: var(--muted);
 }
+.legal-links {
+  margin-top: var(--sp-4);
+}
+.legal-links a {
+  color: inherit;
+}
 /* Social links (Support page, About footer): X and Telegram open in a new tab, Discord copies the username. Small
    glass rounds in the muted palette, the platform mark in the current colour; the copied state turns the mark mint
    and the live region beside it says so once. */

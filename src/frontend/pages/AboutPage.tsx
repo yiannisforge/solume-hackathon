@@ -3,6 +3,7 @@ import { TIMEFRAMES, TIMEFRAME_LABEL_SHORT } from '../../shared/domain';
 import { dexFamilyName } from '../../shared/eligibility';
 import { familiesText } from '../../shared/venues';
 import { navigate } from '../hooks/useRouter';
+import { LegalLinks } from '../components/LegalLinks';
 import { SocialLinks } from '../components/SocialLinks';
 import { usePageMeta } from '../hooks/usePageMeta';
 import { useDexes, useTokenMarket } from '../lib/dexes';
@@ -1146,6 +1147,7 @@ export function AboutPage() {
               <span className="muted">Find me on</span>
               <SocialLinks compact />
             </div>
+            <LegalLinks />
           </Section>
 
           {/* ---------------------------------------------------------------------------------------- FAQ */}

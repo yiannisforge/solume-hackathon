@@ -11,6 +11,7 @@ export default defineConfig(async () => {
   const styles = (await readFile('./src/frontend/styles.css', 'utf8')).replace(/\r\n/g, '\n');
   // The production config as text, for the feature-flag contract test (which DEXes production switches on).
   const wrangler = await readFile('./wrangler.jsonc', 'utf8');
+  const robots = await readFile('./public/robots.txt', 'utf8');
   return {
     plugins: [
       cloudflareTest({
@@ -25,7 +26,7 @@ export default defineConfig(async () => {
             API_RL_HEAVY: { namespace_id: '1002', simple: { limit: 1_000_000, period: 60 } },
             ADMIN_RL: { namespace_id: '1003', simple: { limit: 1_000_000, period: 60 } },
           },
-          bindings: { TEST_MIGRATIONS: migrations, TEST_STYLES: styles, TEST_WRANGLER: wrangler, ENVIRONMENT: 'test', LOG_LEVEL: 'error', EDGE_CACHE: 'off', ADMIN_TOKEN: '', COINGECKO_API_KEY: '', TOKENS_XYZ_API_KEY: '', JUPITER_API_KEY: '', GMGN_API_KEY: '', TOKEN_MARKET_PROVIDER: 'jupiter', ONCHAIN_WINDOWS: 'off', LIVE_DEX_SCOPE: 'all', DEX_METEORA: 'on', DEX_RAYDIUM: 'on', DEX_ORCA: 'on' },
+          bindings: { TEST_MIGRATIONS: migrations, TEST_STYLES: styles, TEST_WRANGLER: wrangler, TEST_ROBOTS: robots, ENVIRONMENT: 'test', LOG_LEVEL: 'error', EDGE_CACHE: 'off', ADMIN_TOKEN: '', COINGECKO_API_KEY: '', TOKENS_XYZ_API_KEY: '', JUPITER_API_KEY: '', GMGN_API_KEY: '', TOKEN_MARKET_PROVIDER: 'jupiter', ONCHAIN_WINDOWS: 'off', LIVE_DEX_SCOPE: 'all', DEX_METEORA: 'on', DEX_RAYDIUM: 'on', DEX_ORCA: 'on' },
         },
       }),
     ],
