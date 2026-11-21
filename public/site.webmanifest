@@ -1,7 +1,7 @@
 {
   "name": "Solume",
   "short_name": "Solume",
-  "description": "Tokenised stocks and funds on Solana: live on-chain liquidity with Meteora LP opportunity scores.",
+  "description": "Tokenised stocks and funds on Solana: live on-chain liquidity with Meteora LP activity scores.",
   "start_url": "/",
   "scope": "/",
   "display": "standalone",

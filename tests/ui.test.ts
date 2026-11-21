@@ -11,6 +11,7 @@ import { TimeframeSelect } from '../src/frontend/components/TimeframeSelect';
 import { TransferFeeBadge } from '../src/frontend/components/TransferFee';
 import { changeClass, formatPct } from '../src/frontend/lib/format';
 import { liveLabel, windowLabel } from '../src/frontend/lib/live';
+import { tokenVolumeTip } from '../src/frontend/lib/timeframes';
 
 const USDC = 'EPjFWdd5AufqSSqeM2qN1xzybapC8G4wEGGkZwyTDt1v';
 
@@ -157,6 +158,17 @@ describe('Markets UI (cards)', () => {
     expect(m5).toContain('>5M change<');
     expect(m5).toMatch(/>\s*5M token volume\s*</); // explicit: Jupiter token-level volume, not Meteora pool volume
     expect(m5).not.toMatch(/>5M volume</);
+    // The token-volume label carries a tap-friendly explanation naming both windows and both clocks (source vs fetch).
+    const sourceAt = Date.UTC(2026, 10, 21, 21, 27, 40);
+    const withSource = card('5m', asset({ volume: 518, headlineAt: sourceAt + 140_000, headlineSourceAt: sourceAt }));
+    expect(withSource).toContain('role="tooltip"');
+    expect(withSource).toContain('Jupiter last updated this token at 21:27:40 UTC, so its rolling 5M window ends there');
+    expect(withSource).toContain('Solume fetched it 2m 20s later, at 21:30:00 UTC');
+    expect(withSource).toContain('at 5M the last complete 5-minute interval, which ended before the fetch');
+    expect(withSource).toContain('a single pool can show more than the token figure over a short window');
+    expect(card('1h', asset({ volume: 5_000, headlineAt: sourceAt + 1_000, headlineSourceAt: sourceAt }))).toContain('at 1H the DEX&#x27;s own rolling figure at the pool&#x27;s last refresh'); // apostrophes are HTML-escaped
+    expect(withSource).toContain('Neither is adjusted to the other');
+    expect(tokenVolumeTip('1h', { provider: 'jupiter', label: 'Jupiter', timeframes: ['5m', '1h', '6h', '24h'] }, { headlineAt: null, headlineSourceAt: null }, false)).toBe("1H token volume: Jupiter's figure for the last 1H (Jupiter's rolling window).");
     const d24 = card('24h', asset({ volume: 14_250_000, priceChange: 1.2 }));
     expect(d24).toContain('$14.3m');
     expect(d24).toContain('+1.20%');
@@ -454,8 +466,14 @@ describe('About page and site chrome', () => {
     ]) expect(about, q).toContain(`<summary>${q}</summary>`);
   });
 
+  it('data sources carry the Jupiter attribution', () => {
+    expect(about).toContain('Powered by <a href="https://jup.ag/"');
+  });
+
   it('LP Score: a relative ranking with the 45 / 20 / 25 / 10 weights and the 20-pool minimum population, 0–100, no promise of profit, independent SOL / USDC scores, fees outside the score', () => {
-    expect(text).toContain('relative opportunity ranking , not a predicted return');
+    expect(text).toContain('comparison of observed pool activity , not a predicted return or a recommendation');
+    expect(text).toContain('a high score is no guide to future results');
+    expect(text).not.toMatch(/opportunity ranking/i);
     expect(text).toContain('pools that generate more LP fees and trading activity relative to the liquidity competing for those fees generally rank more highly');
     expect(text).toContain('fee efficiency (45 %), trading volume relative to liquidity (20 %), absolute LP fees earned (25 %) and absolute volume (10 %)');
     expect(text).toContain('A score is published only when at least 20 pools of that DEX traded in the selected timeframe');

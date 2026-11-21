@@ -3,7 +3,7 @@
  * families (Meteora DLMM / DAMM v2, Raydium, Orca — each ranked within its own
  * family) of every listed asset, from D1. The
  * live service keeps these pools live in the background while Solume is in use,
- * so LP Opportunity Scores are ranked against all of them rather than whatever
+ * so LP Activity Scores are ranked against all of them rather than whatever
  * page, filter or asset is on screen.
  *
  * Displayable mirrors the pool list rule for pools without a live value

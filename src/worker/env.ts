@@ -8,6 +8,13 @@ export interface Env {
   DB: D1Database;
   /** Live market data (≤ 60 s): one Durable Object holding current values in memory. */
   LIVE: DurableObjectNamespace<LiveMarket>;
+  /**
+   * Workers rate-limit bindings (wrangler.jsonc "ratelimits"), keyed by client IP: public reads, the heavier asset
+   * detail / pools routes, and the owner routes. Optional so local tools and tests without the bindings still run.
+   */
+  API_RL?: RateLimit;
+  API_RL_HEAVY?: RateLimit;
+  ADMIN_RL?: RateLimit;
 
   // Plain vars (wrangler.jsonc "vars")
   ENVIRONMENT?: string;
@@ -33,6 +40,19 @@ export interface Env {
    */
   SUPPORT_STRIPE_URL?: string;
   SUPPORT_SOLANA_ADDRESS?: string;
+  /**
+   * Emergency switch: on (default) | off. Off = every public /api route answers 503 "temporarily unavailable" (the
+   * owner routes keep working with the bearer token); the static site still loads and shows the notice. Changing the
+   * variable in the dashboard takes effect without a code deploy; re-enabling Cloudflare Access on the hostname is the
+   * other, instant, switch.
+   */
+  PUBLIC_ACCESS?: string;
+  /**
+   * Shared edge cache for the public GET routes: on (default) | off. On, identical requests within a few seconds are
+   * answered from the data centre's cache instead of the Durable Object (request coalescing); the values inside keep
+   * their own fetch times and the ≤ 60 s rule. Off in tests.
+   */
+  EDGE_CACHE?: string;
   /** The Helius key in the on-chain RPC pool: on | off. One keyed endpoint ("helius") with its own pace and credit budget. */
   HELIUS_LANE?: string;
   /** The key's credit limits per UTC day / month: one number each (defaults 27000 / 850000). */
@@ -58,6 +78,13 @@ export interface Env {
   ADMIN_TOKEN?: string;
   /** The Helius API key (a secret; exactly one is read; never logged or exposed: the endpoint is named "helius"). */
   HELIUS_API_KEY_1?: string;
+  /**
+   * Underlying market-data layer (Alpaca): on (default) | off. Off = no Alpaca request is made and nothing from the
+   * layer is served (underlying reference, premium / discount, market highs / lows, the New York session from the
+   * Alpaca calendar), while the embedded calendars of the other exchanges keep working. Reversible without touching
+   * the secrets. Public redistribution of Alpaca data is unresolved (see README).
+   */
+  UNDERLYING_MARKET_DATA?: string;
   /** Alpaca Market Data (Basic) credentials: secrets only, server-side only, never logged or exposed. */
   ALPACA_API_KEY_ID?: string;
   ALPACA_API_SECRET_KEY?: string;

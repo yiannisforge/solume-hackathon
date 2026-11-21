@@ -1,0 +1,29 @@
+# Non-deploying checks on every push and pull request: typecheck, lint, the full test suite (workerd + local D1),
+# the production build, the brand-asset check, the client-bundle check (no secret names, no source maps) and the
+# production dependency audit. Nothing here deploys, touches Cloudflare or needs a secret.
+name: check
+on:
+  push:
+  pull_request:
+jobs:
+  check:
+    runs-on: ubuntu-latest
+    timeout-minutes: 25
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+          cache: npm
+      - run: npm ci
+      - run: npm run typecheck
+      - run: npm run lint
+      - run: npm test
+      - run: npm run build
+      - run: npm run check:brand
+      - run: npm run check:bundle
+      - name: production dependency audit
+        run: npm audit --omit=dev --audit-level=moderate
+      - name: full dependency audit (informational)
+        run: npm audit --audit-level=high
+        continue-on-error: true

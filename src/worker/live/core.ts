@@ -121,6 +121,11 @@ export interface LiveRequest {
    * object adds the underlying part for request.underlying. Only the page / detail requests ask (never the ranking pass).
    */
   ranges?: boolean;
+  /**
+   * Take the newly discovered pools of the requested assets out of the service's "to persist" list (the market tick's
+   * structure pass does; a reader's request never does, so a visitor cannot make the cron miss a discovery).
+   */
+  takeDiscovered?: boolean;
 }
 
 export interface LivePool {
@@ -171,7 +176,7 @@ export interface LiveResponse {
   pools: Record<string, LivePool>;
   /** Eligible pools a source listed that the request did not (to store as structure). */
   discovered: NormalizedPool[];
-  /** LP Opportunity Score of the requested pools for request.tf, each ranked within its own DEX family's scoreable live pools. */
+  /** LP Activity Score of the requested pools for request.tf, each ranked within its own DEX family's scoreable live pools. */
   lp: Record<string, LpScore>;
   /**
    * Selected-timeframe LP-attributable fees (USD) of EVERY scoreable pool in the live universe, not just this request's
@@ -773,7 +778,7 @@ export class LiveMarketCore {
     }
     const wanted = new Set(req.assets.map((a) => a.mint));
     const discovered = [...this.discovered.values()].filter((p) => wanted.has(p.base.mint) || wanted.has(p.quote.mint));
-    for (const p of discovered) this.discovered.delete(p.address);
+    if (req.takeDiscovered) for (const p of discovered) this.discovered.delete(p.address);
     // Newly discovered pools are live too.
     for (const p of discovered) {
       const s = this.pools.get(p.address);
@@ -1366,7 +1371,7 @@ export function meteoraLpShare(p: LivePool): number | null {
 }
 
 /**
- * LP Opportunity Score inputs for one live pool and timeframe, using the best
+ * LP Activity Score inputs for one live pool and timeframe, using the best
  * available LP fee figure:
  *   1. Raydium / Orca 5m·1h·6h measured on-chain (complete, verified window): Raydium
  *      trade fees × the pool's LP share (1 − (protocol + fund) / 1e6; a CPMM creator fee

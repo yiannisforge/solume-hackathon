@@ -18,6 +18,8 @@ export async function runResearchJob(env: Env, now = Date.now()): Promise<JobRes
   const config = loadConfig(env);
   const log = createLogger(config.logLevel, { app: 'solume', job: 'underlying-research' });
   const t0 = Date.now();
+  // Switched off or not configured: nothing to capture and nothing to record as a failure.
+  if (!config.alpaca) return { job: 'underlying-research', ok: true, durationMs: 0, stats: { skipped: config.underlyingMarketData ? 'underlying market data not configured' : 'underlying market data switched off' } };
   try {
     await recordAttempt(env.DB, RESEARCH_JOB_ID, 'job', RESEARCH_JOB_LABEL, now);
     const result = await env.LIVE.get(env.LIVE.idFromName(LIVE_OBJECT_NAME)).researchTick();

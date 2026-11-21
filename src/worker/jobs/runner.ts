@@ -60,7 +60,7 @@ export const CRON_JOBS: Record<string, JobName[]> = {
   '40 * * * *': ['housekeeping'],
 };
 
-export function createJobContext(env: Env, opts: { fetchFn?: FetchFn; log?: Logger; now?: () => number } = {}): JobContext {
+export function createJobContext(env: Env, opts: { fetchFn?: FetchFn; log?: Logger; now?: () => number; live?: JobContext['live'] } = {}): JobContext {
   const config = loadConfig(env);
   const log = opts.log ?? createLogger(config.logLevel, { app: 'solume' });
   const http = createHttpClient(log, opts.fetchFn);
@@ -74,6 +74,7 @@ export function createJobContext(env: Env, opts: { fetchFn?: FetchFn; log?: Logg
     rwaSources: createRwaSources(config),
     enrichers: dexEnrichmentProviders,
     poolSources: scheduledPoolSources(config),
+    ...(opts.live ? { live: opts.live } : {}),
     // One-shot Jupiter refresh for maintenance and tests (refreshTokenMarkets); no scheduled job uses it.
     tokenMarket: (maxCalls) =>
       createJupiterMarketProvider({
@@ -150,9 +151,9 @@ export async function runJob(ctx: JobContext, name: JobName): Promise<JobResult>
   }
 }
 
-export async function runScheduled(env: Env, cron: string): Promise<JobResult[]> {
+export async function runScheduled(env: Env, cron: string, opts: { live?: JobContext['live'] } = {}): Promise<JobResult[]> {
   const jobs = CRON_JOBS[cron];
-  const ctx = createJobContext(env);
+  const ctx = createJobContext(env, opts);
   if (!jobs) {
     ctx.log.warn('cron.unknown', { cron });
     return [];

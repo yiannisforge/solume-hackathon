@@ -734,7 +734,7 @@ describe('per-venue score UI', () => {
   it('pool-cell tooltip names the venue the score ranks within and the non-equivalence across DEXes', () => {
     const lp = { score: 91, estimated: false, feeSource: 'onchain' as const, feeYield: 0.001, turnover: 0.4, volumeUsd: 20_000, lpFeesUsd: 20, liquidityUsd: 50_000, percentiles: { feeYield: 95, turnover: 90, fees: 85, volume: 80 }, universe: 61, family: 'raydium', thin: false, window: null };
     const t = lpTitle(lp, '1h');
-    expect(t).toContain('LP Score ranks this pool against other scoreable Raydium pools for the selected timeframe');
+    expect(t).toContain("LP Activity Score: a comparison of this pool's observed activity in the selected timeframe with the other scoreable Raydium pools");
     expect(t).toContain('Percentiles among 61 eligible Raydium pools');
     expect(t).toContain('a Raydium score is not claimed to be equivalent to the same score on another DEX');
   });

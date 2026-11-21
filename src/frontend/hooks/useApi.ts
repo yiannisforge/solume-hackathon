@@ -30,15 +30,19 @@ export function useApi<T>(path: string | null, params: QueryParams = {}, refresh
   const lastKey = useRef<string | null>(null);
   const lastAt = useRef(0);
   const { epoch } = useRefresh();
+  const lastEpoch = useRef(epoch);
 
   useEffect(() => {
     if (!key || !path) return;
     const controller = new AbortController();
     const keyChanged = lastKey.current !== key;
     lastKey.current = key;
+    // A manual refresh (the Live pill) bypasses the server's shared cache; polls and key changes use it.
+    const manual = lastEpoch.current !== epoch;
+    lastEpoch.current = epoch;
     setState((s) => ({ ...s, inFlight: true, ...(keyChanged ? { error: null } : {}) }));
     const done = beginRequest();
-    apiGet<T>(path, params, controller.signal)
+    apiGet<T>(path, params, controller.signal, { manual })
       .then((data) => {
         lastAt.current = Date.now();
         setState({ key, data, error: null, inFlight: false });

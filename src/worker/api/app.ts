@@ -34,18 +34,100 @@ import type { PoolWithStateRow } from '../db/pools';
 import { createRwaSources } from '../providers/rwa/registry';
 import { tokenLinks } from './links';
 import { accessControl, tokensEqual } from './access';
-import { assetItemLive, assetPoolsLive, listAssetsLive, persistLiveStructure, type LiveService } from './live-view';
+import { assetItemLive, assetPoolsLive, listAssetsLive, type LiveService } from './live-view';
 import { getAsset, getEvidence, getFilters, getStatusBase, listCandidates, statusView } from './read-model';
 import { assetListQuery, candidateListQuery, mintParam, timeframeQuery } from './schemas';
 import { ApiError, type AppEnv } from './types';
 
-const SECURITY_HEADERS: Record<string, string> = {
+export const SECURITY_HEADERS: Record<string, string> = {
   'x-content-type-options': 'nosniff',
   'x-frame-options': 'DENY',
   'referrer-policy': 'strict-origin-when-cross-origin',
   'content-security-policy': "default-src 'none'; frame-ancestors 'none'",
   'cross-origin-resource-policy': 'same-origin',
+  // Six months, no subdomains, no preload: the site is only ever served over HTTPS behind Cloudflare.
+  'strict-transport-security': 'max-age=15552000',
+  // API responses are data, never pages to index.
+  'x-robots-tag': 'noindex, nofollow',
 };
+
+/** Longest request URL accepted (every public query fits in a few hundred bytes). */
+export const MAX_URL_LENGTH = 2048;
+
+/** The heavier public routes (asset detail, an asset's pools) get their own, lower ceiling. */
+export const HEAVY_PATH = /^\/api\/assets\/[1-9A-HJ-NP-Za-km-z]{32,44}(\/pools)?$/;
+/** Seconds a limited client is told to wait (the limiter's own window is 60 s; a poll retries after that anyway). */
+export const RATE_LIMIT_RETRY_AFTER = '10';
+
+/**
+ * Shared edge cache TTLs (seconds) for the public GET routes. Live routes: 5 s — many viewers polling the same view
+ * cost one Durable Object read per data centre per 5 s, and every value inside keeps its own fetch time, so the
+ * ≤ 60 s live rule is unchanged. Structural / configuration routes: longer.
+ */
+export const EDGE_TTL = { live: 5, status: 15, filters: 30, config: 60 } as const;
+/** Diagnostic header on public GET responses: hit | miss | bypass | off. */
+export const CACHE_HEADER = 'x-solume-cache';
+const CLIENT_CACHE_HEADER = 'x-solume-client-cache';
+/** Sent by the Live pill's manual refresh: answer from the live service now, and refresh the shared copy for everyone. */
+export const REFRESH_HEADER = 'x-solume-refresh';
+
+/** The query parameters each cached route actually reads (everything else is ignored by its handler). */
+export const CACHE_PARAMS = {
+  assets: ['timeframe', 'sort', 'direction', 'type', 'issuer', 'dex', 'quote', 'status', 'search', 'markets', 'minFees', 'fee', 'new', 'limit', 'offset'],
+  asset: ['timeframe'],
+  pools: ['timeframe', 'dex', 'minFees'],
+  none: [],
+} as const;
+
+/**
+ * Canonical cache key: origin + path + only the parameters the route reads, sorted, empty values dropped. Unknown or
+ * reordered parameters therefore share the cached answer instead of forcing a fresh Durable Object read each
+ * (cache-key fragmentation), and nothing a client sends outside those parameters can select or poison an entry.
+ */
+export function cacheKeyUrl(url: string, allowed: readonly string[]): string {
+  const u = new URL(url);
+  const params = new URLSearchParams();
+  for (const k of [...allowed].sort()) {
+    const v = u.searchParams.get(k);
+    if (v !== null && v !== '') params.set(k, v);
+  }
+  const q = params.toString();
+  return `${u.origin}${u.pathname}${q ? `?${q}` : ''}`;
+}
+
+/** Which ceiling a path falls under: owner routes, heavy public routes, every other public route (health: none). */
+export function rateLimitBucket(path: string, owner: boolean): 'admin' | 'heavy' | 'api' | null {
+  if (path === '/api/health') return null;
+  if (owner) return 'admin';
+  return HEAVY_PATH.test(path) ? 'heavy' : 'api';
+}
+
+/**
+ * Owner-only paths (bearer ADMIN_TOKEN). Matched on the normalised, percent-decoded path in the /api/* middleware as
+ * well as inside each handler, so an encoded, doubled-slash or dot-segment spelling of an owner route can never reach
+ * a handler without the check — and the check fails closed (404 without a configured token, 401 without the bearer).
+ */
+export const OWNER_PATH = /^\/api\/(status|candidates|live\/(onchain|meteora-ohlcv|diagnostics)|underlying\/diagnostics|admin)(\/|$)/;
+
+/** Percent-decode and normalise a pathname (collapsed slashes, resolved "." / ".." segments); null when undecodable. */
+export function normalizePath(pathname: string): string | null {
+  let decoded: string;
+  try {
+    decoded = decodeURIComponent(pathname);
+  } catch {
+    return null;
+  }
+  // Encoded line terminators and other control characters have no place in a path.
+  // eslint-disable-next-line no-control-regex -- the point is to reject control characters
+  if (/[\u0000-\u001f\u007f\u2028\u2029]/.test(decoded)) return null;
+  const out: string[] = [];
+  for (const seg of decoded.split('/')) {
+    if (seg === '' || seg === '.') continue;
+    if (seg === '..') out.pop();
+    else out.push(seg);
+  }
+  return `/${out.join('/')}`;
+}
 
 function parse<T extends z.ZodType>(schema: T, input: unknown): z.infer<T> {
   const result = schema.safeParse(input);
@@ -74,19 +156,45 @@ export function createApp(opts: AppOptions = {}) {
   const liveFor = opts.live ?? durableLive;
   const marketStatusFor = opts.marketStatus ?? (opts.live ? async () => ({ generatedAt: Date.now(), markets: allMarketStatus(null, Date.now()), us: null }) : durableMarketStatus);
 
-  /** Store pools/enrichment the live sources reported (structure only), after the response when possible. */
-  const persister = (c: Context<AppEnv>) => (live: LiveResponse, rows: Map<string, PoolWithStateRow[]>) => {
-    const ctx = createJobContext(c.env);
-    const work = persistLiveStructure(ctx, live, rows).catch((err: unknown) => ctx.log.warn('live.persist_failed', { error: errorMessage(err) }));
-    try {
-      c.executionCtx.waitUntil(work);
-    } catch {
-      // No execution context (tests): the work still runs to completion.
-    }
+  /**
+   * Public requests write nothing to D1: the structure the live sources report is persisted by the market-tick cron
+   * (services/live-persist.ts), not after a visitor's response.
+   */
+  const noPersist = (_live: LiveResponse, _rows: Map<string, PoolWithStateRow[]>) => undefined;
+
+  // Owner routes: 404 unless ADMIN_TOKEN is configured, 401 without the bearer token.
+  const requireAdmin = (c: Context<AppEnv>) => {
+    const config = c.get('config');
+    if (!config.adminToken) throw new ApiError(404, 'not_found', 'Not found');
+    const auth = c.req.header('authorization') ?? '';
+    const token = auth.startsWith('Bearer ') ? auth.slice(7) : '';
+    if (!token || !tokensEqual(token, config.adminToken)) throw new ApiError(401, 'unauthorized', 'Unauthorized');
   };
 
   app.use('/api/*', async (c, next) => {
-    c.set('config', loadConfig(c.env));
+    if (c.req.url.length > MAX_URL_LENGTH) throw new ApiError(414, 'uri_too_long', 'Request URL too long');
+    const config = loadConfig(c.env);
+    c.set('config', config);
+    const path = normalizePath(new URL(c.req.url).pathname);
+    if (path === null) throw new ApiError(400, 'invalid_request', 'Malformed path');
+    const owner = OWNER_PATH.test(path);
+    // Per-IP ceilings before any Durable Object or D1 work (bindings absent → no limiting, e.g. local tests).
+    const bucket = rateLimitBucket(path, owner);
+    const limiter = bucket === 'admin' ? c.env.ADMIN_RL : bucket === 'heavy' ? c.env.API_RL_HEAVY : bucket === 'api' ? c.env.API_RL : undefined;
+    if (limiter) {
+      const { success } = await limiter.limit({ key: c.req.header('cf-connecting-ip') ?? 'unknown' });
+      if (!success) {
+        c.header('retry-after', RATE_LIMIT_RETRY_AFTER);
+        throw new ApiError(429, 'rate_limited', 'Too many requests. Please slow down and try again shortly.');
+      }
+    }
+    // Defence in depth: every spelling of an owner path is authenticated here, before any handler (fail closed).
+    if (owner) requireAdmin(c);
+    // Emergency switch (PUBLIC_ACCESS=off): the public API is paused; the owner routes keep working.
+    else if (!config.publicAccess) {
+      c.header('retry-after', '300');
+      throw new ApiError(503, 'maintenance', 'Solume is temporarily unavailable. Please try again later.');
+    }
     await next();
     for (const [k, v] of Object.entries(SECURITY_HEADERS)) c.header(k, v);
     if (c.req.method === 'GET' && c.res.status === 200 && !c.res.headers.has('cache-control')) {
@@ -96,14 +204,55 @@ export function createApp(opts: AppOptions = {}) {
   });
   app.use('/api/*', accessControl);
 
+  /**
+   * Answer a public GET from the data centre's shared cache when an identical request was answered within `ttl`
+   * seconds; otherwise produce it and store a copy. The client always receives the handler's own cache-control (the
+   * live routes' no-store), so browsers never cache live values; only Cloudflare's edge coalesces identical polls.
+   * Only 200 responses are stored; owner routes never pass through here.
+   */
+  const cached = async (c: Context<AppEnv>, ttl: number, allowed: readonly string[], produce: () => Promise<Response>): Promise<Response> => {
+    if (!c.get('config').edgeCache || c.req.method !== 'GET') {
+      const res = await produce();
+      res.headers.set(CACHE_HEADER, 'off');
+      return res;
+    }
+    const cache = (caches as unknown as { default: Cache }).default;
+    const key = new Request(cacheKeyUrl(c.req.url, allowed), { method: 'GET' });
+    const manual = c.req.header(REFRESH_HEADER) === '1';
+    const hit = manual ? undefined : await cache.match(key);
+    if (hit) {
+      const res = new Response(hit.body, hit);
+      res.headers.set('cache-control', hit.headers.get(CLIENT_CACHE_HEADER) ?? 'no-store');
+      res.headers.delete(CLIENT_CACHE_HEADER);
+      res.headers.set(CACHE_HEADER, 'hit');
+      return res;
+    }
+    const res = await produce();
+    if (res.status === 200) {
+      const copy = new Response(res.clone().body, res);
+      copy.headers.set(CLIENT_CACHE_HEADER, res.headers.get('cache-control') ?? 'no-store');
+      copy.headers.set('cache-control', `public, max-age=0, s-maxage=${ttl}`);
+      const put = cache.put(key, copy);
+      try {
+        c.executionCtx.waitUntil(put);
+      } catch {
+        await put; // no execution context (tests)
+      }
+    }
+    res.headers.set(CACHE_HEADER, manual ? 'bypass' : 'miss');
+    return res;
+  };
+
   app.get('/api/health', (c) => c.json({ ok: true }));
 
-  app.get('/api/assets', async (c) => {
-    const q = parse(assetListQuery, query(c));
-    return c.json(await listAssetsLive(c.env.DB, liveFor(c.env), q, c.get('config'), Date.now(), persister(c)));
-  });
+  app.get('/api/assets', (c) =>
+    cached(c, EDGE_TTL.live, CACHE_PARAMS.assets, async () => {
+      const q = parse(assetListQuery, query(c));
+      return c.json(await listAssetsLive(c.env.DB, liveFor(c.env), q, c.get('config'), Date.now(), noPersist));
+    }),
+  );
 
-  app.get('/api/assets/:mint', async (c) => {
+  app.get('/api/assets/:mint', (c) => cached(c, EDGE_TTL.live, CACHE_PARAMS.asset, async () => {
     const mint = parse(mintParam, c.req.param('mint'));
     const tf = parse(timeframeQuery, c.req.query('timeframe'));
     const config = c.get('config');
@@ -123,17 +272,17 @@ export function createApp(opts: AppOptions = {}) {
       timeframe: tf,
     };
     return c.json(body);
-  });
+  }));
 
-  app.get('/api/assets/:mint/pools', async (c) => {
+  app.get('/api/assets/:mint/pools', (c) => cached(c, EDGE_TTL.live, CACHE_PARAMS.pools, async () => {
     const mint = parse(mintParam, c.req.param('mint'));
     const tf = parse(timeframeQuery, c.req.query('timeframe'));
     const asset = await c.env.DB.prepare(`SELECT symbol FROM assets WHERE mint = ?1`).bind(mint).first<{ symbol: string }>();
     if (!asset) throw new ApiError(404, 'not_found', 'Asset not found');
     const minFees = Math.min(10_000_000, Math.max(0, Number(c.req.query('minFees') ?? 0) || 0));
     const config = c.get('config');
-    return c.json(await assetPoolsLive(c.env.DB, liveFor(c.env), mint, asset.symbol, tf, persister(c), config, parseDexParam(c.req.query('dex'), config.dexes), minFees));
-  });
+    return c.json(await assetPoolsLive(c.env.DB, liveFor(c.env), mint, asset.symbol, tf, noPersist, config, parseDexParam(c.req.query('dex'), config.dexes), minFees));
+  }));
 
   /** Public support configuration: intentionally public values only (Payment Link, receiving address, USDC mint). */
   app.get('/api/support', (c) => {
@@ -142,15 +291,6 @@ export function createApp(opts: AppOptions = {}) {
     c.header('cache-control', 'public, max-age=300');
     return c.json(body);
   });
-
-  // Owner routes: 404 unless ADMIN_TOKEN is configured, 401 without the bearer token.
-  const requireAdmin = (c: Context<AppEnv>) => {
-    const config = c.get('config');
-    if (!config.adminToken) throw new ApiError(404, 'not_found', 'Not found');
-    const auth = c.req.header('authorization') ?? '';
-    const token = auth.startsWith('Bearer ') ? auth.slice(7) : '';
-    if (!token || !tokensEqual(token, config.adminToken)) throw new ApiError(401, 'unauthorized', 'Unauthorized');
-  };
 
   app.get('/api/candidates', async (c) => {
     requireAdmin(c);
@@ -174,15 +314,17 @@ export function createApp(opts: AppOptions = {}) {
     return c.json(await c.env.LIVE.get(c.env.LIVE.idFromName(LIVE_OBJECT_NAME)).onchain(pools, series, watch));
   });
 
-  app.get('/api/filters', async (c) => c.json(await getFilters(c.env.DB, c.get('config'))));
+  app.get('/api/filters', (c) => cached(c, EDGE_TTL.filters, CACHE_PARAMS.none, async () => c.json(await getFilters(c.env.DB, c.get('config')))));
 
   // Product configuration the browser needs before rendering: the DEXes switched on and the token-market provider (public, no secrets).
-  app.get('/api/config', (c) => {
-    const config = c.get('config');
-    const info = TOKEN_MARKET_INFO[config.tokenMarketProvider];
-    const body: AppConfigResponse = { dexes: config.dexes, tokenMarket: { provider: config.tokenMarketProvider, label: info.label, timeframes: [...info.timeframes] } };
-    return c.json(body, 200, { 'cache-control': 'no-store' });
-  });
+  app.get('/api/config', (c) =>
+    cached(c, EDGE_TTL.config, CACHE_PARAMS.none, async () => {
+      const config = c.get('config');
+      const info = TOKEN_MARKET_INFO[config.tokenMarketProvider];
+      const body: AppConfigResponse = { dexes: config.dexes, tokenMarket: { provider: config.tokenMarketProvider, label: info.label, timeframes: [...info.timeframes] } };
+      return c.json(body, 200, { 'cache-control': 'no-store' });
+    }),
+  );
 
   // Owner-only, read-only probe of Meteora's per-pool OHLCV candles (feasibility of genuine on-chain highs / lows):
   // one upstream call per request, rate-limited inside the LiveMarket object, never scheduled, never shown on a card.
@@ -206,11 +348,13 @@ export function createApp(opts: AppOptions = {}) {
   });
 
   /** Global market-status strip: no secrets, no per-user data; a short shared cache keeps it cheap. */
-  app.get('/api/markets/status', async (c) => {
-    const body = await marketStatusFor(c.env);
-    c.header('cache-control', 'public, max-age=15');
-    return c.json(body);
-  });
+  app.get('/api/markets/status', (c) =>
+    cached(c, EDGE_TTL.status, CACHE_PARAMS.none, async () => {
+      const body = await marketStatusFor(c.env);
+      c.header('cache-control', 'public, max-age=15');
+      return c.json(body);
+    }),
+  );
 
   // Provider / job health and counts: owner-only (not part of the public product).
   app.get('/api/status', async (c) => {
@@ -286,6 +430,8 @@ export function createApp(opts: AppOptions = {}) {
   });
 
   app.onError((err, c) => {
+    for (const [k, v] of Object.entries(SECURITY_HEADERS)) c.header(k, v);
+    c.header('cache-control', 'no-store');
     if (err instanceof ApiError) {
       return c.json<ApiErrorBody>({ error: { code: err.code, message: err.message } }, err.status);
     }

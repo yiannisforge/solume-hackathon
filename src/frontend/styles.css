@@ -1721,6 +1721,25 @@ html[data-scrolled] .scanner-bar::after {
   overflow: hidden;
   text-overflow: ellipsis;
 }
+/* A figure label with an explanation glyph: the panel must not be clipped by the label's own overflow. */
+.card-market dt.has-tip {
+  overflow: visible;
+}
+.tip-figure {
+  margin-left: 4px;
+  vertical-align: -2px;
+}
+.tip-figure .tip-glyph {
+  width: 14px;
+  height: 14px;
+}
+/* A value that opens its own explanation on tap (pool volume): plain text, the panel below it. */
+.tip-value .tip-btn {
+  cursor: help;
+  text-decoration: underline dotted;
+  text-decoration-color: var(--muted);
+  text-underline-offset: 3px;
+}
 .card-market dd {
   margin: 2px 0 0;
   font-size: var(--fs-lg);
@@ -2422,6 +2441,12 @@ html[data-scrolled] .scanner-bar::after {
   margin-top: var(--sp-5);
   font-size: var(--fs-sm);
   color: var(--muted);
+}
+.legal-links {
+  margin-top: var(--sp-4);
+}
+.legal-links a {
+  color: inherit;
 }
 /* Social links (Support page, About footer): X and Telegram open in a new tab, Discord copies the username. Small
    glass rounds in the muted palette, the platform mark in the current colour; the copied state turns the mark mint

@@ -3,6 +3,7 @@ import { TIMEFRAMES, TIMEFRAME_LABEL_SHORT } from '../../shared/domain';
 import { dexFamilyName } from '../../shared/eligibility';
 import { familiesText } from '../../shared/venues';
 import { navigate } from '../hooks/useRouter';
+import { LegalLinks } from '../components/LegalLinks';
 import { SocialLinks } from '../components/SocialLinks';
 import { usePageMeta } from '../hooks/usePageMeta';
 import { useDexes, useTokenMarket } from '../lib/dexes';
@@ -25,6 +26,7 @@ const TOC: { id: string; title: string }[] = [
 
 const LINKS = {
   jupiter: 'https://dev.jup.ag/docs/token-api/v2',
+  jupiterSite: 'https://jup.ag/',
   meteoraDlmm: 'https://docs.meteora.ag/overview/products/dlmm/what-is-dlmm',
   meteoraDamm: 'https://docs.meteora.ag/overview/products/damm-v2/what-is-damm-v2',
   meteoraApi: 'https://docs.meteora.ag/',
@@ -740,7 +742,7 @@ export function AboutPage() {
 
             <Sub id="lp" title="LP Score">
               <p>
-                The LP Opportunity Score is a <strong>relative opportunity ranking</strong>, not a predicted return. It compares each eligible pool
+                The LP Activity Score (<strong>LP Score</strong> on the dashboard) is a <strong>comparison of observed pool activity</strong>, not a predicted return or a recommendation. It compares each eligible pool
                 with the other scoreable pools <strong>on the same DEX</strong> that traded in the selected timeframe: pools that generate more LP
                 fees and trading activity relative to the liquidity competing for those fees generally rank more highly.
                 {multi ? (
@@ -768,8 +770,8 @@ export function AboutPage() {
                   a percentile among a handful of pools is not a ranking.
                 </Row>
                 <Row term="0 – 100">
-                  Higher means the pool ranks more attractively within the current comparison universe for that timeframe. 100 does{' '}
-                  <strong>not</strong> mean guaranteed profit — only that the pool ranks at the top right now. The colour tiers are 90 and above,
+                  Higher means more observed activity relative to liquidity within the current comparison universe for that timeframe. 100 does{' '}
+                  <strong>not</strong> mean guaranteed profit — only that the pool ranked at the top over that interval; a high score is no guide to future results. The colour tiers are 90 and above,
                   75–89, 50–74 and below 50.
                 </Row>
                 <Row term="SOL / USDC">
@@ -888,6 +890,10 @@ export function AboutPage() {
                 [
                   <>
                     <Ext href={LINKS.jupiter}>Jupiter Tokens API</Ext>
+                    <br />
+                    <span className="muted small powered-by">
+                      Powered by <Ext href={LINKS.jupiterSite}>Jupiter</Ext>
+                    </span>
                   </>,
                   <>Token price (USD), volume and price change for the 5M, 1H, 6H and 24H windows, the time the token was last updated, and an icon.</>,
                   <>Market-data aggregator (Jupiter indexes Solana venues).</>,
@@ -1141,6 +1147,7 @@ export function AboutPage() {
               <span className="muted">Find me on</span>
               <SocialLinks compact />
             </div>
+            <LegalLinks />
           </Section>
 
           {/* ---------------------------------------------------------------------------------------- FAQ */}

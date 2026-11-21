@@ -6,6 +6,8 @@ import { DexesProvider, TokenMarketProvider, useAppConfig } from './lib/dexes';
 import { liveLabel, useLiveParts, windowLabel, windowParts } from './lib/live';
 import { requestRefresh, useRefresh } from './lib/refresh';
 import { AboutPage } from './pages/AboutPage';
+import { LegalPage } from './pages/LegalPage';
+import { PrivacyPage } from './pages/PrivacyPage';
 import { MarketsPage } from './pages/MarketsPage';
 import { NotFoundPage } from './pages/NotFoundPage';
 import { SupportPage } from './pages/SupportPage';
@@ -152,6 +154,12 @@ export function App() {
       break;
     case '/support':
       page = <SupportPage />;
+      break;
+    case '/privacy':
+      page = <PrivacyPage />;
+      break;
+    case '/legal':
+      page = <LegalPage />;
       break;
     default:
       page = <NotFoundPage />;

@@ -22,8 +22,11 @@ export function buildUrl(path: string, params: QueryParams = {}): string {
   return s ? `${path}?${s}` : path;
 }
 
-export async function apiGet<T>(path: string, params: QueryParams = {}, signal?: AbortSignal): Promise<T> {
-  const res = await fetch(buildUrl(path, params), { signal: signal ?? null, headers: { accept: 'application/json' } });
+/** Sent on a manual refresh (the Live pill): the server answers from the live service now instead of its shared cache. */
+export const REFRESH_HEADER = 'x-solume-refresh';
+
+export async function apiGet<T>(path: string, params: QueryParams = {}, signal?: AbortSignal, opts: { manual?: boolean } = {}): Promise<T> {
+  const res = await fetch(buildUrl(path, params), { signal: signal ?? null, headers: { accept: 'application/json', ...(opts.manual ? { [REFRESH_HEADER]: '1' } : {}) } });
   if (!res.ok) {
     let message = `Request failed (${res.status})`;
     try {

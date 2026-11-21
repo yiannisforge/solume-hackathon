@@ -13,6 +13,7 @@ import { Badge, ServiceLink } from './common';
 import { Icon } from './Icon';
 import { LpScoreCell, formatTurnover } from './LpScore';
 import { StateText, type VenueState } from './LpMatrix';
+import { Tip } from './Underlying';
 
 const hhmm = (unixS: number) => new Date(unixS * 1000).toISOString().slice(11, 16);
 const agoText = (endS: number, nowMs: number) => {
@@ -69,7 +70,7 @@ export function volumeNote(pool: PoolView, tf: Timeframe, nowMs = Date.now()): s
   const src = pool.windowSource?.[tf] ?? null;
   if (src === 'api') return `${label} pool volume as reported by the ${pool.familyName} API at this row's last refresh: the DEX's own rolling 24 h figure, not an on-chain measurement by Solume`;
   if (src === 'onchain') return `${label} pool volume ${note ?? `measured from the pool's on-chain swap events (rolling ${label} to the fetch)`}`;
-  if (note) return `${label} volume traded on Meteora ${note}`;
+  if (note) return `${label} volume traded on Meteora ${note}. The card's token volume is the token-market provider's rolling window ending at its own update time, over every venue it indexes: a different interval and source, never reconciled with this figure.`;
   return `${label} pool volume reported by the DEX (rolling ${label} to the fetch)`;
 }
 
@@ -292,7 +293,7 @@ export function PoolHead({ timeframe, pools = [] }: { timeframe: Timeframe; pool
       <span role="columnheader" className="num" title="Current total liquidity in the pool (TVL): the DEX's current pool state at this row's last refresh, the same for every timeframe — never a 5M / 1H / 6H / 24H figure">
         TVL
       </span>
-      <span role="columnheader" className="num" title={`LP Opportunity Score over the last ${tf}, relative to ${scoreScope}`}>
+      <span role="columnheader" className="num" title={`LP Activity Score over the last ${tf}, relative to ${scoreScope} — a comparison of observed activity, not a prediction`}>
         LP Score
       </span>
       <span role="columnheader" className="num" title={`${tf} volume / current liquidity (TVL)`}>
@@ -359,7 +360,7 @@ export const PoolRow = memo(function PoolRow({ pool, timeframe, now, lpReady = t
       </span>
       <span className="num strong" role="cell" data-label="Vol">
         {p.volumes[timeframe] !== null ? (
-          <span title={volumeNote(p, timeframe, now)}>{formatUsdCompact(p.volumes[timeframe])}</span>
+          <Tip className="tip-value" label={formatUsdCompact(p.volumes[timeframe])} ariaLabel={`How the ${tf} pool volume is measured`} text={volumeNote(p, timeframe, now)} />
         ) : p.warming.includes(timeframe) ? (
           <span className="muted small" title={`Measured on-chain; shown once the whole ${tf} window has been observed (${warmingText(p, timeframe)})`}>
             {warmingText(p, timeframe)}

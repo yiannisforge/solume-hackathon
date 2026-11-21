@@ -1,0 +1,3 @@
+# Solume: the pages are public; the JSON API is not for indexing.
+User-agent: *
+Disallow: /api/

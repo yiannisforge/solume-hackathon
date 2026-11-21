@@ -7,7 +7,7 @@ import { useApi } from '../hooks/useApi';
 import { useLiveExpiry } from '../hooks/useNow';
 import { changeClass, formatDate, formatPct, formatPrice, formatUsdCompact, timeAgo } from '../lib/format';
 import { useDexes, useTokenMarket } from '../lib/dexes';
-import { staleTokenText, tokenWindowText, tokenWindowUnavailable } from '../lib/timeframes';
+import { staleTokenText, tokenVolumeTip, tokenWindowText, tokenWindowUnavailable } from '../lib/timeframes';
 import { Address, Badge, ErrorBanner, Links, TokenIcon } from './common';
 import { Icon } from './Icon';
 import { LpMatrix, type VenueState } from './LpMatrix';
@@ -21,7 +21,7 @@ const VOLUME_ISSUE_TEXT: Record<NonNullable<AssetListItem['volumeIssue']>, (tf: 
   source_inconsistent: (tf) => `${tf} token volume withheld: Jupiter's rolling windows currently contradict each other (a shorter window reports more volume than a longer one that contains it), so no ${tf} figure is shown until they agree.`,
   source_stale: (tf) => `${tf} token volume withheld: Jupiter last updated this token longer ago than ${tf}, so its ${tf} figure no longer describes the last ${tf}.`,
 };
-import { UnderlyingBlock } from './Underlying';
+import { Tip, UnderlyingBlock } from './Underlying';
 import { MarketRangeLine, OnchainRangeLine } from './PriceRange';
 
 const STRENGTH_LABEL: Record<string, string> = {
@@ -293,8 +293,9 @@ export const AssetCard = memo(function AssetCard({ a, timeframe, lpReady, others
               )}
             </div>
             <div>
-              <dt title={unavailable ?? `${tf} token volume${a.headlineWindow ? ` over ${windowText}` : ''}: ${tokenVolumeText(families, tm.label)}`}>
+              <dt className="has-tip" title={unavailable ?? `${tf} token volume${a.headlineWindow ? ` over ${windowText}` : ''}: ${tokenVolumeText(families, tm.label)}`}>
                 {tf} token volume
+                {!unavailable ? <Tip className="tip-figure" ariaLabel={`How the ${tf} token volume is measured`} text={`${tokenVolumeTip(timeframe, tm, a)} ${tokenVolumeText(families, tm.label)}`} /> : null}
               </dt>
               {unavailable ? (
                 <dd className="num strong na" title={unavailable}>
