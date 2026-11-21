@@ -14,12 +14,14 @@ ADMIN_TOKEN=change-me-local-only
 # SOLANA_RPC_URL=
 # tokens.xyz registry API key (enables the tokens.xyz corroboration source).
 # TOKENS_XYZ_API_KEY=
-# Free CoinGecko Demo key: only improves the optional server-side GeckoTerminal path.
-# MARKET_API_TIER=demo
-# COINGECKO_API_KEY=
 
 # --- Public support configuration (NOT secrets; also set as plain vars in wrangler.jsonc) ------
 # Stripe hosted Payment Link for card / Apple Pay / Google Pay support (https://buy.stripe.com/...).
 # SUPPORT_STRIPE_URL=
 # Public Solana wallet address that receives SOL / USDC support (never a private key or seed phrase).
 # SUPPORT_SOLANA_ADDRESS=
+
+# --- Launch switches (plain vars; production values live in wrangler.jsonc) --------
+# PUBLIC_ACCESS=on            # off = public /api routes answer 503 (owner routes keep working)
+# EDGE_CACHE=on               # off = no shared edge cache in front of the public GET routes
+# UNDERLYING_MARKET_DATA=on   # off = no Alpaca request, nothing from the underlying layer served

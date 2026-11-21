@@ -14,7 +14,7 @@ Solume operates within a recurring budget of **no more than $10/month**, targeti
 |---|---|
 | Cloudflare Workers Paid (Worker + Static Assets + D1 + Cron Triggers + one Durable Object) | ~$5/month |
 | On-chain short-window layer (always-on Durable Object + WebSocket messages, measured) | ≈ $0–1/month (see [Usage within the plan](#usage-within-the-plan)) |
-| Jupiter Tokens API (keyless, or free key) | free |
+| Jupiter Tokens API (keyless `lite-api.jup.ag`, deprecated with no fixed date; or a free key on `api.jup.ag` at 1 req/s) | free |
 | Meteora DLMM and DAMM v2 Data APIs | free |
 | Raydium v3 public API | free |
 | Orca public API | free |
@@ -258,8 +258,9 @@ Volume and fees always share the window; the API serves it per pool (`windows[tf
 ```bash
 npm run setup        # npm install + local D1 migrations
 npm run dev:all      # Vite dev server (React + Worker + Durable Object in workerd) + Cron emulator → http://localhost:5173
-npm run typecheck && npm run lint && npm test && npm run build
-npm run validate:live -- --url=https://solume.<subdomain>.workers.dev      # ADMIN_TOKEN=… adds the owner /api/status checks
+npm run check        # typecheck, lint, tests, build, brand assets, client-bundle scan (what CI runs)
+npm run check:release   # before a public launch: the bundle must not carry the operator placeholders
+npm run validate:live -- --url=https://solume.fun      # ADMIN_TOKEN=… adds the owner /api/status checks
 ```
 
 ## Deployment
@@ -271,8 +272,8 @@ npx wrangler d1 create solume                 # paste database_id into wrangler.
 npx wrangler secret put ADMIN_TOKEN           # optional: run jobs on demand
 npx wrangler secret put JUPITER_API_KEY       # optional, free key (portal.jup.ag): 1 req/s per org instead of ~0.5 req/s per shared IP
 npm run deploy                                # = remote D1 migrations → build → wrangler deploy (incl. the LiveMarket Durable Object)
-curl https://solume.<subdomain>.workers.dev/api/health
-curl -H "Authorization: Bearer $ADMIN_TOKEN" https://solume.<subdomain>.workers.dev/api/status   # owner-only
+curl https://solume.fun/api/health
+curl -H "Authorization: Bearer $ADMIN_TOKEN" https://solume.fun/api/status   # owner-only
 ```
 
 `npm run deploy` always applies D1 migrations before uploading code. A deploy restarts the live service; the first view afterwards shows "Refreshing…" for a few seconds.
@@ -307,6 +308,11 @@ Nothing a cron writes is shown as a current market value.
 | `NEW_BADGE_HOURS` | var | optional | NEW ASSET window (NEW POOL is fixed at 24 h) |
 | `SUPPORT_STRIPE_URL` | var (**public**) | set: `https://buy.stripe.com/14A28k5uA4amc0U2NGgbm01` | Stripe hosted Payment Link (`https://buy.stripe.com/…` or `donate.stripe.com`) for card / Apple Pay / Google Pay support; served by `GET /api/support` |
 | `SUPPORT_SOLANA_ADDRESS` | var (**public**) | set: `F6n783LDjKHsCQehb5XRJ7ARGfE9b3oGeDqGBmdjUJor` | Public Solana wallet address that receives SOL / USDC support (Solana Pay); served by `GET /api/support` |
+| `PUBLIC_ACCESS` | var | `on` (default) \| `off` | Emergency switch: `off` makes every public `/api` route answer 503 with `retry-after` while the owner routes keep working. Editable in the dashboard (Settings → Variables) without a code deploy; re-enabling Cloudflare Access on the hostname is the instant alternative |
+| `EDGE_CACHE` | var | `on` (default) \| `off` | Shared per-data-centre cache in front of the public GET routes (5 s live, 15 s market status, 30 s filters, 60 s config) |
+| `UNDERLYING_MARKET_DATA` | var | `on` (default) \| `off` | The Alpaca layer: `off` builds no client (no request, nothing served: underlying reference, premium / discount, market H/L, the New York session) whatever the secrets; the other exchanges' embedded calendars stay |
+| `ALPACA_API_KEY_ID` / `ALPACA_API_SECRET_KEY` | secrets | optional | Alpaca Market Data (Basic). **Public redistribution of Alpaca data is unresolved** (Alpaca's terms limit the Basic plan to personal, non-commercial use; written confirmation requested): flip `UNDERLYING_MARKET_DATA=off` before a public launch unless Alpaca confirms |
+| `API_RL` / `API_RL_HEAVY` / `ADMIN_RL` | rate-limit bindings | configured | Per-IP ceilings: public reads 300/min, asset detail + pools 120/min, owner routes 30/min (see Security) |
 
 **Private vs public configuration.** Private, server-side only (Cloudflare secrets, read inside the Worker / Durable Object, sent to the provider as a header or in the request the Worker makes, never in a client URL or bundle): `JUPITER_API_KEY`, `TOKENS_XYZ_API_KEY`, `HELIUS_API_KEY_1`, `ADMIN_TOKEN`, `SOLANA_RPC_URL` / `SOLANA_WS_URL`. Intentionally public (plain vars; they appear in `GET /api/support` and on the Support page): the Stripe Payment Link URL, the receiving Solana address and the canonical USDC mint. The browser never talks to an authenticated provider: `browser → Solume Worker → provider`. No `VITE_` variable exists, source maps are not emitted, and the test suite asserts that no public or owner response contains a configured secret (`tests/security.test.ts`).
 
@@ -333,6 +339,16 @@ Responses are `cache-control: no-store` (the support configuration is cacheable 
 ## Support (buy me a coffee)
 
 `/support` (linked from the navigation as **♥ Like Solume? Buy me a coffee!** — the heart in the Solume accent — and from the About page) offers a one-off, supporter-chosen amount by **card / Apple Pay / Google Pay** through a Stripe hosted Payment Link, or **SOL / USDC** to the public Solume support wallet as a Solana Pay transfer request (`solana:<address>?amount=&spl-token=<canonical USDC>&label=Solume&message=Support%20Solume`) with a QR code (inline SVG), an "Open in wallet" deep link and a copy-address fallback. No wallet connection is needed to open the page, no payment is tracked, and nothing about support influences rankings, LP Scores, which tokens are shown or any market data. No Meteora referral links are used. Until `SUPPORT_STRIPE_URL` / `SUPPORT_SOLANA_ADDRESS` are configured each option shows "not set up yet".
+
+## Security and abuse protection
+
+- **Owner routes** (`/api/status`, `/api/candidates`, `/api/live/*`, `/api/underlying/*`, `/api/admin/*`) need `Authorization: Bearer <ADMIN_TOKEN>` (constant-time comparison): 404 when no token is configured, 401 without the bearer. The check runs in the `/api/*` middleware on the normalised, percent-decoded path (doubled slashes, `.`/`..` segments and `%73tatus` spellings resolve to the same route; control characters answer 400) **and** inside every handler, for every HTTP method. Recommended in addition: a path-scoped Cloudflare Access application with a service token in front of the same paths (see the launch runbook).
+- **Public routes are read-only**: a visitor's request reads the LiveMarket object's cache and writes nothing to D1 and makes no upstream call; the structure the live service learns is persisted by the market-tick cron (`services/live-persist.ts`). Inputs are zod-validated and size-capped; URLs over 2 KB answer 414; SQL is parameterised; no URL proxy; external links are built only from validated addresses.
+- **Rate limits** (Workers rate-limit bindings, keyed by `cf-connecting-ip`, per data centre, approximate): public reads 300/min, asset detail + pools 120/min, owner routes 30/min; `/api/health` exempt; 429 with `retry-after: 10`. A viewer makes ~15–30 requests a minute (a poll per visible batch of cards every 10 s, filters every 2 min, market status every 30 s, an opened card's pools every 10 s). Zone-level backstop: one WAF rate-limiting rule on `/api/*` and Bot Fight Mode (dashboard).
+- **Edge cache**: identical public GETs within 5 s (live routes) are served from the data centre's cache — one Durable Object read per data centre per interval however many viewers poll — while the client keeps receiving `cache-control: no-store` and every value keeps its own fetch time (`x-solume-cache: hit | miss | off`).
+- **Headers**: API responses carry `X-Content-Type-Options`, `X-Frame-Options: DENY`, `Referrer-Policy`, a `default-src 'none'` CSP, `Cross-Origin-Resource-Policy: same-origin`, `Strict-Transport-Security` (6 months) and `X-Robots-Tag: noindex`; static pages get the same family plus a strict CSP (`script-src 'self' https://static.cloudflareinsights.com`, `connect-src 'self' https://cloudflareinsights.com` for Cloudflare Web Analytics only) from `public/_headers`. `workers.dev` and preview URLs are disabled in `wrangler.jsonc` so the custom domain (and Cloudflare Access on it) cannot be bypassed.
+- **Secrets** never reach the browser or a response: no `VITE_` variable, no source maps (`vite.config.ts`), `npm run check:bundle` scans the built client for secret names, `tests/security.test.ts` asserts no public or owner response contains a configured secret. Logs are structured JSON with query strings redacted; the application logs no IP addresses.
+- **Emergency switches**: `PUBLIC_ACCESS=off` (503 for visitors), or re-enable Cloudflare Access on the hostname.
 
 ## Maintenance
 

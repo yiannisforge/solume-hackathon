@@ -103,7 +103,11 @@
     "SUPPORT_SOLANA_ADDRESS": "F6n783LDjKHsCQehb5XRJ7ARGfE9b3oGeDqGBmdjUJor"
   },
 
+  // Workers Logs: the alarm loop (every 5–10 s) and the minute cron are the bulk of invocations; 25 % head sampling keeps
+  // the volume well inside the plan after the GB-based pricing of 1 Dec 2026 while keeping errors visible (head
+  // sampling is per invocation, so console.error lines in unsampled invocations are dropped too — keep them concise).
   "observability": {
-    "enabled": true
+    "enabled": true,
+    "logs": { "enabled": true, "invocation_logs": true, "head_sampling_rate": 0.25 }
   }
 }
