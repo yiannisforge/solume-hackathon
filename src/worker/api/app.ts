@@ -54,6 +54,18 @@ export const SECURITY_HEADERS: Record<string, string> = {
 /** Longest request URL accepted (every public query fits in a few hundred bytes). */
 export const MAX_URL_LENGTH = 2048;
 
+/** The heavier public routes (asset detail, an asset's pools) get their own, lower ceiling. */
+export const HEAVY_PATH = /^\/api\/assets\/[1-9A-HJ-NP-Za-km-z]{32,44}(\/pools)?$/;
+/** Seconds a limited client is told to wait (the limiter's own window is 60 s; a poll retries after that anyway). */
+export const RATE_LIMIT_RETRY_AFTER = '10';
+
+/** Which ceiling a path falls under: owner routes, heavy public routes, every other public route (health: none). */
+export function rateLimitBucket(path: string, owner: boolean): 'admin' | 'heavy' | 'api' | null {
+  if (path === '/api/health') return null;
+  if (owner) return 'admin';
+  return HEAVY_PATH.test(path) ? 'heavy' : 'api';
+}
+
 /**
  * Owner-only paths (bearer ADMIN_TOKEN). Matched on the normalised, percent-decoded path in the /api/* middleware as
  * well as inside each handler, so an encoded, doubled-slash or dot-segment spelling of an owner route can never reach
@@ -130,6 +142,16 @@ export function createApp(opts: AppOptions = {}) {
     const path = normalizePath(new URL(c.req.url).pathname);
     if (path === null) throw new ApiError(400, 'invalid_request', 'Malformed path');
     const owner = OWNER_PATH.test(path);
+    // Per-IP ceilings before any Durable Object or D1 work (bindings absent → no limiting, e.g. local tests).
+    const bucket = rateLimitBucket(path, owner);
+    const limiter = bucket === 'admin' ? c.env.ADMIN_RL : bucket === 'heavy' ? c.env.API_RL_HEAVY : bucket === 'api' ? c.env.API_RL : undefined;
+    if (limiter) {
+      const { success } = await limiter.limit({ key: c.req.header('cf-connecting-ip') ?? 'unknown' });
+      if (!success) {
+        c.header('retry-after', RATE_LIMIT_RETRY_AFTER);
+        throw new ApiError(429, 'rate_limited', 'Too many requests. Please slow down and try again shortly.');
+      }
+    }
     // Defence in depth: every spelling of an owner path is authenticated here, before any handler (fail closed).
     if (owner) requireAdmin(c);
     // Emergency switch (PUBLIC_ACCESS=off): the public API is paused; the owner routes keep working.

@@ -8,6 +8,13 @@ export interface Env {
   DB: D1Database;
   /** Live market data (≤ 60 s): one Durable Object holding current values in memory. */
   LIVE: DurableObjectNamespace<LiveMarket>;
+  /**
+   * Workers rate-limit bindings (wrangler.jsonc "ratelimits"), keyed by client IP: public reads, the heavier asset
+   * detail / pools routes, and the owner routes. Optional so local tools and tests without the bindings still run.
+   */
+  API_RL?: RateLimit;
+  API_RL_HEAVY?: RateLimit;
+  ADMIN_RL?: RateLimit;
 
   // Plain vars (wrangler.jsonc "vars")
   ENVIRONMENT?: string;
