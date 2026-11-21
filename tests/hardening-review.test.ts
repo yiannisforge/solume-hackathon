@@ -190,6 +190,33 @@ describe('cron persistence: overlap, failure, recovery', () => {
   });
 });
 
+describe('manual-refresh bypass', () => {
+  it('is rate-limited like any other request and causes no upstream provider request (the live service only serves its cache)', async () => {
+    const TTWO = addr('bypass-ttwo');
+    const KNOWN = addr('bypass-known');
+    const ctx = testContext({ sources: [staticSource('rwa:issuer', 'first_party', [rwaAsset(TTWO, 'TTWO')])] });
+    await syncRwaSources(ctx);
+    await ingestPools(ctx, [pool(KNOWN, { mint: TTWO, symbol: 'TTWO' }, { mint: USDC, symbol: 'USDC' }, 'meteora', market({ '24h': 1_000 }))], { via: 'reconciliation', backfill: () => true });
+    await recomputeSummaries(ctx, [TTWO]);
+    const upstream: string[] = [];
+    const core = liveCore({ fetchFn: dexApis({ dlmm: { [TTWO]: [meteoraPoolJson({ address: KNOWN, x: TTWO, xSymbol: 'TTWO', y: USDC, ySymbol: 'USDC', volume: { '1h': 100, '24h': 1_000 }, tvl: 10_000 })] } }, upstream) });
+    await core.runCentralJobs(['meteora']);
+    core.autoRefresh = false; // the harness must not run the central jobs on our behalf during the requests below
+    const app = createApp({ live: () => core });
+    const before = upstream.length;
+    const headers = { [REFRESH_HEADER]: '1', 'cf-connecting-ip': '203.0.113.50' };
+    for (const path of [`/api/assets?timeframe=1h&markets=all`, `/api/assets/${TTWO}?timeframe=1h`, `/api/assets/${TTWO}/pools?timeframe=1h`]) {
+      const res = await app.request(path, { headers }, on);
+      expect(res.status, path).toBe(200);
+      expect(res.headers.get(CACHE_HEADER), path).toBe('bypass');
+    }
+    expect(upstream.length).toBe(before); // Meteora / Jupiter were not called by any request, bypass or not
+    // The limiter runs before the cache: a bypass from a limited client is a 429 like any other request.
+    const limited = { ...on, API_RL: { limit: async () => ({ success: false }) } } as unknown as Env;
+    expect((await app.request('/api/assets?timeframe=1h', { headers }, limited)).status).toBe(429);
+  });
+});
+
 describe('429 shape', () => {
   it('a limited response is small, no-store, carries retry-after and the security headers, and never reaches the live service', async () => {
     const { app, calls } = countingApp();
