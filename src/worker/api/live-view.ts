@@ -504,6 +504,7 @@ function assetItem(
     headlineStatus: stats ? (tokenFresh(tok!, now) ? 'live' : 'stale') : tok ? 'none' : 'refreshing',
     headlineFreshUntil: stats ? (tok!.freshUntil ?? tok!.at + LIVE_MAX_AGE_MS) : null,
     headlineWindow: stats && tokenWindow ? (stats.windows?.[tf] ?? null) : null,
+    headlineSourceAt: stats ? stats.providerUpdatedAt : null,
     priceUsd: stats?.priceUsd ?? null,
     priceChange: stats && tokenWindow ? (stats.priceChange[tf] ?? null) : null,
     volume: stats && tokenWindow ? stats.volume[tf] : null,

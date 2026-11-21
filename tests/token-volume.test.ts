@@ -152,7 +152,11 @@ describe('Token volume through the API: timeframes, caches and freshness', () =>
     const { api } = await seed(tokens);
     for (const [tf, v] of [['5m', 5], ['1h', 60], ['6h', 600], ['24h', 2_400]] as const) {
       const list = await api<AssetListResponse>(`/api/assets?timeframe=${tf}&markets=all`);
-      expect(list.items.find((a) => a.mint === PST)!.volume).toBe(v);
+      const item = list.items.find((a) => a.mint === PST)!;
+      expect(item.volume).toBe(v);
+      // The provider's own update time travels with the figure, apart from Solume's fetch time.
+      expect(item.headlineSourceAt).toBe(tokens.stats.get(PST)!.providerUpdatedAt);
+      expect(item.headlineAt).not.toBeNull();
     }
   });
 

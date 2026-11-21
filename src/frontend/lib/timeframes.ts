@@ -26,6 +26,39 @@ export function tokenWindowText(tf: Timeframe, tm: TokenMarketView, window?: { s
 }
 
 const utc = (s: number) => new Date(s * 1000).toISOString().slice(11, 16);
+const utcMs = (ms: number) => new Date(ms).toISOString().slice(11, 19);
+
+/** "2m 20s" / "45s" / "3h" for the gap between two instants (never negative). */
+function gapText(ms: number): string {
+  const s = Math.max(0, Math.round(ms / 1000));
+  if (s < 60) return `${s}s`;
+  if (s < 3600) return `${Math.floor(s / 60)}m ${s % 60}s`;
+  return `${Math.floor(s / 3600)}h ${Math.floor((s % 3600) / 60)}m`;
+}
+
+/**
+ * The token-volume explanation (tooltip): which window the figure covers, when the provider computed it (its own
+ * update time) and when Solume fetched it — kept apart — and why a pool's figure below can exceed it. Nothing is
+ * reconciled, capped or estimated.
+ */
+export function tokenVolumeTip(tf: Timeframe, tm: TokenMarketView, a: { headlineAt: number | null; headlineSourceAt?: number | null; headlineWindow?: { start: number; end: number; buckets: number } | null }, poolsNote = true): string {
+  const label = TIMEFRAME_LABEL_SHORT[tf];
+  const parts = [`${label} token volume: ${tm.label}'s figure for ${tokenWindowText(tf, tm, a.headlineWindow)}.`];
+  if (a.headlineSourceAt) {
+    parts.push(`${tm.label} last updated this token at ${utcMs(a.headlineSourceAt)} UTC, so its rolling ${label} window ends there`);
+    if (a.headlineAt) parts.push(`— Solume fetched it ${gapText(a.headlineAt - a.headlineSourceAt)} later, at ${utcMs(a.headlineAt)} UTC.`);
+    else parts.push('.');
+  } else if (a.headlineAt) parts.push(`Solume fetched it at ${utcMs(a.headlineAt)} UTC.`);
+  if (poolsNote) {
+    const poolWindow = isBucketWindow(tf)
+      ? `at ${label} ${bucketsText(BUCKET_WINDOWS[tf])}, which ended before the fetch`
+      : tf === '6h'
+        ? 'at 6H the 72 complete 5-minute buckets plus the in-progress one, to the fetch'
+        : `at ${label} the DEX's own rolling figure at the pool's last refresh`;
+    parts.push(`Pool volume (below) is measured by the DEX over its own interval — ${poolWindow} — so the two figures cover different windows and sources, and a single pool can show more than the token figure over a short window. Neither is adjusted to the other.`);
+  }
+  return parts.join(' ');
+}
 
 /** "Stale: last successful GMGN refresh 14:02:10 UTC (3 min ago) …" for a token snapshot whose refresh is late. */
 export function staleTokenText(tm: TokenMarketView, at: number, now: number): string {

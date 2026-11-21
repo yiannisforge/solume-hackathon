@@ -84,6 +84,11 @@ export interface AssetListItem {
   headlineFreshUntil?: number | null;
   /** The interval behind a candle-built figure for the selected timeframe (GMGN 15M / 30M: complete 5-minute candles). */
   headlineWindow?: { start: number; end: number; buckets: number } | null;
+  /**
+   * The provider's own update time for this token (Jupiter `updatedAt`): its rolling windows end there, not at
+   * headlineAt (Solume's fetch) and not at the viewer's clock. Null when the provider reports none.
+   */
+  headlineSourceAt?: number | null;
   /** Headline values for the selected timeframe (null without a snapshot, or when the provider has no such window). */
   priceUsd: number | null;
   priceChange: number | null;
