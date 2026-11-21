@@ -90,6 +90,11 @@
     // never an automatic fallback. GMGN stays implemented but dormant: from Cloudflare Workers its per-IP rate limit
     // is shared with every other Worker and was found banned (edge test, Nov 2026). gmgn would need GMGN_API_KEY.
     "TOKEN_MARKET_PROVIDER": "jupiter",
+    // Underlying market data (Alpaca; secrets ALPACA_API_KEY_ID / ALPACA_API_SECRET_KEY): on | off. Off makes no Alpaca
+    // request and serves nothing from the layer (reference price, premium / discount, market H/L, New York session);
+    // the other exchanges' embedded calendars stay. Flip to "off" before a public launch unless Alpaca has confirmed in
+    // writing that public display is permitted (unresolved as of 2026-11-21); the secrets can stay in place.
+    "UNDERLYING_MARKET_DATA": "on",
     // Support ("Buy me a coffee"): intentionally PUBLIC values served by GET /api/support — a Stripe hosted
     // Payment Link (https://buy.stripe.com/…) and the receiving Solana wallet address. Empty = not configured
     // (the Support page shows a "not set up yet" state). Never put a key or a private wallet here.

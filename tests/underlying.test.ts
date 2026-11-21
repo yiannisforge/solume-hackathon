@@ -835,6 +835,12 @@ describe('API: underlying field, market status and secret handling', () => {
     await syncRwaSources(ctx);
     expect(loadConfig({ DB: env.DB } as unknown as Env).alpaca).toBeNull();
     expect(loadConfig({ DB: env.DB, ALPACA_API_KEY_ID: 'k', ALPACA_API_SECRET_KEY: '' } as unknown as Env).alpaca).toBeNull();
+    // The reversible switch: secrets present but UNDERLYING_MARKET_DATA=off → no client is built (no Alpaca request can be made).
+    expect(loadConfig({ DB: env.DB, ALPACA_API_KEY_ID: 'k', ALPACA_API_SECRET_KEY: 's' } as unknown as Env).alpaca).toEqual({ keyId: 'k', secretKey: 's' });
+    const off = loadConfig({ DB: env.DB, ALPACA_API_KEY_ID: 'k', ALPACA_API_SECRET_KEY: 's', UNDERLYING_MARKET_DATA: 'off' } as unknown as Env);
+    expect(off.alpaca).toBeNull();
+    expect(off.underlyingMarketData).toBe(false);
+    expect(loadConfig({ DB: env.DB, UNDERLYING_MARKET_DATA: 'ON' } as unknown as Env).underlyingMarketData).toBe(true);
     const app = createApp({ live: () => liveCore() });
     const body = (await (await app.request('/api/assets?timeframe=1h&markets=all', {}, env)).json()) as AssetListResponse;
     expect(body.items[0]?.underlying).toMatchObject({ symbol: 'TTWO', reference: null, divergence: null, unavailable: 'provider_unavailable' });

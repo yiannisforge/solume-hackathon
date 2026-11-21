@@ -36,6 +36,8 @@ export interface AppConfig {
   dexes: TrackedFamily[];
   /** Public support configuration (no secrets): null = not configured, the UI shows a "not set up yet" state. */
   support: { stripeUrl: string | null; solanaAddress: string | null };
+  /** UNDERLYING_MARKET_DATA: false = the Alpaca layer is switched off (no requests, nothing served) whatever the secrets. */
+  underlyingMarketData: boolean;
   /** Alpaca Market Data credentials (Basic plan); null = underlying market intelligence unavailable (Markets still work). */
   alpaca: { keyId: string; secretKey: string } | null;
   /** Retention for the 5-minute underlying research snapshots. */
@@ -101,8 +103,9 @@ export function loadConfig(env: Env): AppConfig {
     NEW_BADGE_HOURS: env.NEW_BADGE_HOURS,
     UNDERLYING_RESEARCH_RETENTION_DAYS: env.UNDERLYING_RESEARCH_RETENTION_DAYS,
   });
-  const alpacaKey = nonEmpty(env.ALPACA_API_KEY_ID);
-  const alpacaSecret = nonEmpty(env.ALPACA_API_SECRET_KEY);
+  const underlyingMarketData = (env.UNDERLYING_MARKET_DATA ?? 'on').trim().toLowerCase() !== 'off';
+  const alpacaKey = underlyingMarketData ? nonEmpty(env.ALPACA_API_KEY_ID) : null;
+  const alpacaSecret = underlyingMarketData ? nonEmpty(env.ALPACA_API_SECRET_KEY) : null;
   const liveDexScope: AppConfig['liveDexScope'] = env.LIVE_DEX_SCOPE === 'meteora' ? 'meteora' : env.LIVE_DEX_SCOPE === 'tracked' ? 'tracked' : 'all';
   const dexes = enabledDexes(env, liveDexScope);
   // The on-chain layer serves Raydium / Orca only: with both asleep there is nothing to stream, audit or backfill.
@@ -136,6 +139,7 @@ export function loadConfig(env: Env): AppConfig {
       stripeUrl: STRIPE_PAYMENT_LINK.test(nonEmpty(env.SUPPORT_STRIPE_URL) ?? '') ? nonEmpty(env.SUPPORT_STRIPE_URL) : null,
       solanaAddress: SOLANA_ADDRESS.test(nonEmpty(env.SUPPORT_SOLANA_ADDRESS) ?? '') ? nonEmpty(env.SUPPORT_SOLANA_ADDRESS) : null,
     },
+    underlyingMarketData,
     alpaca: alpacaKey && alpacaSecret ? { keyId: alpacaKey, secretKey: alpacaSecret } : null,
     researchRetentionMs: (vars.UNDERLYING_RESEARCH_RETENTION_DAYS ?? 90) * 86_400_000,
     publicAccess: (env.PUBLIC_ACCESS ?? 'on').trim().toLowerCase() !== 'off',

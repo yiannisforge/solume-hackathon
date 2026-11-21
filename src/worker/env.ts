@@ -78,6 +78,13 @@ export interface Env {
   ADMIN_TOKEN?: string;
   /** The Helius API key (a secret; exactly one is read; never logged or exposed: the endpoint is named "helius"). */
   HELIUS_API_KEY_1?: string;
+  /**
+   * Underlying market-data layer (Alpaca): on (default) | off. Off = no Alpaca request is made and nothing from the
+   * layer is served (underlying reference, premium / discount, market highs / lows, the New York session from the
+   * Alpaca calendar), while the embedded calendars of the other exchanges keep working. Reversible without touching
+   * the secrets. Public redistribution of Alpaca data is unresolved (see README).
+   */
+  UNDERLYING_MARKET_DATA?: string;
   /** Alpaca Market Data (Basic) credentials: secrets only, server-side only, never logged or exposed. */
   ALPACA_API_KEY_ID?: string;
   ALPACA_API_SECRET_KEY?: string;
