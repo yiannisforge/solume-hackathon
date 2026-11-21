@@ -24,8 +24,8 @@ function countingApp() {
 
 const on = { ...env, EDGE_CACHE: 'on' } as unknown as Env;
 const off = { ...env, EDGE_CACHE: 'off' } as unknown as Env;
-/** Unique query strings: the Workers cache persists across tests of one run. */
-const uniq = () => `u=${Date.now()}-${Math.random().toString(36).slice(2)}`;
+/** Unique values of a parameter the route reads (keys are canonical: unknown parameters do not separate entries); the Workers cache persists across tests of one run. */
+const uniq = () => `search=${Date.now()}-${Math.random().toString(36).slice(2)}`;
 
 describe('edge cache', () => {
   it('identical public GETs within the TTL are served once from the live service; the client still gets no-store', async () => {
@@ -51,12 +51,14 @@ describe('edge cache', () => {
 
   it('structural routes cache too, with their own client cache headers preserved', async () => {
     const { app } = countingApp();
-    const status = `/api/markets/status?${uniq()}`;
+    // Parameter-less routes have one key each; another test may already have warmed it, so only the second request is asserted.
+    const status = '/api/markets/status';
     const a = await app.request(status, {}, on);
     const b = await app.request(status, {}, on);
-    expect([a.headers.get(CACHE_HEADER), b.headers.get(CACHE_HEADER)]).toEqual(['miss', 'hit']);
+    expect(['miss', 'hit']).toContain(a.headers.get(CACHE_HEADER));
+    expect(b.headers.get(CACHE_HEADER)).toBe('hit');
     expect(b.headers.get('cache-control')).toBe('public, max-age=15');
-    const config = `/api/config?${uniq()}`;
+    const config = '/api/config';
     await app.request(config, {}, on);
     const c2 = await app.request(config, {}, on);
     expect(c2.headers.get(CACHE_HEADER)).toBe('hit');
@@ -65,7 +67,7 @@ describe('edge cache', () => {
 
   it('errors are not cached; owner routes never pass through the cache; EDGE_CACHE=off bypasses it', async () => {
     const { app, calls } = countingApp();
-    const missing = `/api/assets/${addr('nobody')}?timeframe=1h&${uniq()}`;
+    const missing = `/api/assets/${addr('nobody')}?timeframe=1h`;
     expect((await app.request(missing, {}, on)).status).toBe(404);
     const again = await app.request(missing, {}, on);
     expect(again.status).toBe(404);
@@ -75,7 +77,7 @@ describe('edge cache', () => {
     await syncRwaSources(ctx);
     const owner = { ...on, ADMIN_TOKEN: 'tok' } as unknown as Env;
     const deltas: number[] = [];
-    const statusPath = `/api/status?${uniq()}`;
+    const statusPath = '/api/status';
     for (let i = 0; i < 2; i++) {
       const before = calls();
       const res = await app.request(statusPath, { headers: { authorization: 'Bearer tok' } }, owner);

@@ -65,9 +65,35 @@ export const RATE_LIMIT_RETRY_AFTER = '10';
  * ≤ 60 s live rule is unchanged. Structural / configuration routes: longer.
  */
 export const EDGE_TTL = { live: 5, status: 15, filters: 30, config: 60 } as const;
-/** Diagnostic header on public GET responses: hit | miss | off. */
+/** Diagnostic header on public GET responses: hit | miss | bypass | off. */
 export const CACHE_HEADER = 'x-solume-cache';
 const CLIENT_CACHE_HEADER = 'x-solume-client-cache';
+/** Sent by the Live pill's manual refresh: answer from the live service now, and refresh the shared copy for everyone. */
+export const REFRESH_HEADER = 'x-solume-refresh';
+
+/** The query parameters each cached route actually reads (everything else is ignored by its handler). */
+export const CACHE_PARAMS = {
+  assets: ['timeframe', 'sort', 'direction', 'type', 'issuer', 'dex', 'quote', 'status', 'search', 'markets', 'minFees', 'fee', 'new', 'limit', 'offset'],
+  asset: ['timeframe'],
+  pools: ['timeframe', 'dex', 'minFees'],
+  none: [],
+} as const;
+
+/**
+ * Canonical cache key: origin + path + only the parameters the route reads, sorted, empty values dropped. Unknown or
+ * reordered parameters therefore share the cached answer instead of forcing a fresh Durable Object read each
+ * (cache-key fragmentation), and nothing a client sends outside those parameters can select or poison an entry.
+ */
+export function cacheKeyUrl(url: string, allowed: readonly string[]): string {
+  const u = new URL(url);
+  const params = new URLSearchParams();
+  for (const k of [...allowed].sort()) {
+    const v = u.searchParams.get(k);
+    if (v !== null && v !== '') params.set(k, v);
+  }
+  const q = params.toString();
+  return `${u.origin}${u.pathname}${q ? `?${q}` : ''}`;
+}
 
 /** Which ceiling a path falls under: owner routes, heavy public routes, every other public route (health: none). */
 export function rateLimitBucket(path: string, owner: boolean): 'admin' | 'heavy' | 'api' | null {
@@ -184,15 +210,16 @@ export function createApp(opts: AppOptions = {}) {
    * live routes' no-store), so browsers never cache live values; only Cloudflare's edge coalesces identical polls.
    * Only 200 responses are stored; owner routes never pass through here.
    */
-  const cached = async (c: Context<AppEnv>, ttl: number, produce: () => Promise<Response>): Promise<Response> => {
+  const cached = async (c: Context<AppEnv>, ttl: number, allowed: readonly string[], produce: () => Promise<Response>): Promise<Response> => {
     if (!c.get('config').edgeCache || c.req.method !== 'GET') {
       const res = await produce();
       res.headers.set(CACHE_HEADER, 'off');
       return res;
     }
     const cache = (caches as unknown as { default: Cache }).default;
-    const key = new Request(c.req.url, { method: 'GET' });
-    const hit = await cache.match(key);
+    const key = new Request(cacheKeyUrl(c.req.url, allowed), { method: 'GET' });
+    const manual = c.req.header(REFRESH_HEADER) === '1';
+    const hit = manual ? undefined : await cache.match(key);
     if (hit) {
       const res = new Response(hit.body, hit);
       res.headers.set('cache-control', hit.headers.get(CLIENT_CACHE_HEADER) ?? 'no-store');
@@ -212,20 +239,20 @@ export function createApp(opts: AppOptions = {}) {
         await put; // no execution context (tests)
       }
     }
-    res.headers.set(CACHE_HEADER, 'miss');
+    res.headers.set(CACHE_HEADER, manual ? 'bypass' : 'miss');
     return res;
   };
 
   app.get('/api/health', (c) => c.json({ ok: true }));
 
   app.get('/api/assets', (c) =>
-    cached(c, EDGE_TTL.live, async () => {
+    cached(c, EDGE_TTL.live, CACHE_PARAMS.assets, async () => {
       const q = parse(assetListQuery, query(c));
       return c.json(await listAssetsLive(c.env.DB, liveFor(c.env), q, c.get('config'), Date.now(), noPersist));
     }),
   );
 
-  app.get('/api/assets/:mint', (c) => cached(c, EDGE_TTL.live, async () => {
+  app.get('/api/assets/:mint', (c) => cached(c, EDGE_TTL.live, CACHE_PARAMS.asset, async () => {
     const mint = parse(mintParam, c.req.param('mint'));
     const tf = parse(timeframeQuery, c.req.query('timeframe'));
     const config = c.get('config');
@@ -247,7 +274,7 @@ export function createApp(opts: AppOptions = {}) {
     return c.json(body);
   }));
 
-  app.get('/api/assets/:mint/pools', (c) => cached(c, EDGE_TTL.live, async () => {
+  app.get('/api/assets/:mint/pools', (c) => cached(c, EDGE_TTL.live, CACHE_PARAMS.pools, async () => {
     const mint = parse(mintParam, c.req.param('mint'));
     const tf = parse(timeframeQuery, c.req.query('timeframe'));
     const asset = await c.env.DB.prepare(`SELECT symbol FROM assets WHERE mint = ?1`).bind(mint).first<{ symbol: string }>();
@@ -287,11 +314,11 @@ export function createApp(opts: AppOptions = {}) {
     return c.json(await c.env.LIVE.get(c.env.LIVE.idFromName(LIVE_OBJECT_NAME)).onchain(pools, series, watch));
   });
 
-  app.get('/api/filters', (c) => cached(c, EDGE_TTL.filters, async () => c.json(await getFilters(c.env.DB, c.get('config')))));
+  app.get('/api/filters', (c) => cached(c, EDGE_TTL.filters, CACHE_PARAMS.none, async () => c.json(await getFilters(c.env.DB, c.get('config')))));
 
   // Product configuration the browser needs before rendering: the DEXes switched on and the token-market provider (public, no secrets).
   app.get('/api/config', (c) =>
-    cached(c, EDGE_TTL.config, async () => {
+    cached(c, EDGE_TTL.config, CACHE_PARAMS.none, async () => {
       const config = c.get('config');
       const info = TOKEN_MARKET_INFO[config.tokenMarketProvider];
       const body: AppConfigResponse = { dexes: config.dexes, tokenMarket: { provider: config.tokenMarketProvider, label: info.label, timeframes: [...info.timeframes] } };
@@ -322,7 +349,7 @@ export function createApp(opts: AppOptions = {}) {
 
   /** Global market-status strip: no secrets, no per-user data; a short shared cache keeps it cheap. */
   app.get('/api/markets/status', (c) =>
-    cached(c, EDGE_TTL.status, async () => {
+    cached(c, EDGE_TTL.status, CACHE_PARAMS.none, async () => {
       const body = await marketStatusFor(c.env);
       c.header('cache-control', 'public, max-age=15');
       return c.json(body);
