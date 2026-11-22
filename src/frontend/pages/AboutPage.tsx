@@ -1131,6 +1131,17 @@ export function AboutPage() {
               the regulatory status of any token, and makes no claim about its own regulatory status. Do your own research and consider your own
               situation before acting.
             </Note>
+            <div className="about-note about-note-warn about-disclaimer" role="note" aria-label="Disclaimer">
+              <p>
+                Solume is an independent analytics tool providing market data and liquidity pool information for informational and educational
+                purposes only.
+              </p>
+              <p>
+                Nothing displayed on Solume constitutes financial or investment advice, a recommendation to trade, or a guarantee of returns.
+                Cryptocurrency and liquidity provision involve significant risks, including potential loss of capital.
+              </p>
+              <p>Always conduct your own research. You are solely responsible for your investment decisions.</p>
+            </div>
             <p className="about-support">
               Solume is free to use.{' '}
               <a

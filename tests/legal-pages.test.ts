@@ -1,6 +1,7 @@
 /**
- * The policy pages: render, say what the implementation does, name the operator placeholders (to be replaced before
- * launch), and are reachable from the About and Support pages. robots.txt keeps crawlers out of the API.
+ * The policy pages: render, say what the implementation does, describe (never name) the operator while the site is
+ * private and give the contact channels, and are reachable from the About and Support pages. robots.txt keeps
+ * crawlers out of the API.
  */
 import { createElement } from 'react';
 import { renderToStaticMarkup } from 'react-dom/server';
@@ -10,7 +11,7 @@ import { AboutPage } from '../src/frontend/pages/AboutPage';
 import { LegalPage } from '../src/frontend/pages/LegalPage';
 import { PrivacyPage } from '../src/frontend/pages/PrivacyPage';
 import { SupportPage } from '../src/frontend/pages/SupportPage';
-import { OPERATOR, PLACEHOLDERS } from '../src/frontend/lib/operator';
+import { OPERATOR } from '../src/frontend/lib/operator';
 
 const privacy = renderToStaticMarkup(createElement(PrivacyPage));
 const legal = renderToStaticMarkup(createElement(LegalPage));
@@ -30,10 +31,32 @@ describe('policy pages', () => {
     }
   });
 
-  it('operator details are placeholders until confirmed (bundle-check --strict refuses a build that still has them)', () => {
-    for (const p of PLACEHOLDERS) expect(Object.values(OPERATOR)).toContain(p);
-    expect(privacy).toContain('OPERATOR_NAME');
-    expect(legal).toContain('CONTACT_EMAIL');
+  it('the operator is described, not named, while private: no placeholder, name, address or e-mail; the contact channels on both pages', () => {
+    expect(OPERATOR.identityPublished).toBe(false);
+    for (const html of [privacy, legal]) {
+      expect(html).not.toMatch(/OPERATOR_|CONTACT_EMAIL|COMPANY_DETAILS|Forge|@[a-z0-9.-]+\.[a-z]{2,}/i);
+      expect(html).toContain('independent analytics tool');
+      expect(html).toContain('href="https://x.com/yiannisonchain"');
+      expect(html).toContain('href="https://t.me/yiannisonchain"');
+      expect(html).toContain('aria-label="Copy the Discord username .yiannis"');
+    }
+    expect(legal.replace(/<[^>]+>/g, ' ').replace(/\s+/g, ' ')).toContain('contact the operator on');
+    expect(privacy.replace(/<[^>]+>/g, ' ').replace(/\s+/g, ' ')).toContain('Controller: the operator of Solume');
+  });
+
+  it('the About page carries the disclaimer verbatim, after the risk note', () => {
+    const about = renderToStaticMarkup(createElement(AboutPage));
+    const text = about.replace(/<[^>]+>/g, ' ').replace(/\s+/g, ' ');
+    for (const s of [
+      'Solume is an independent analytics tool providing market data and liquidity pool information for informational and educational purposes only.',
+      'Nothing displayed on Solume constitutes financial or investment advice, a recommendation to trade, or a guarantee of returns. Cryptocurrency and liquidity provision involve significant risks, including potential loss of capital.',
+      'Always conduct your own research. You are solely responsible for your investment decisions.',
+    ]) {
+      expect(text).toContain(s);
+    }
+    expect(about).toContain('<div class="about-note about-note-warn about-disclaimer" role="note" aria-label="Disclaimer">');
+    expect(about.indexOf('about-disclaimer')).toBeGreaterThan(about.indexOf('Solume is an information service'));
+    expect(about.indexOf('about-disclaimer')).toBeLessThan(about.indexOf('about-support'));
   });
 
   it('About and Support link to both pages; robots.txt disallows the API', () => {

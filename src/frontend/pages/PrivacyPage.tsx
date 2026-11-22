@@ -1,5 +1,6 @@
 import { usePageMeta } from '../hooks/usePageMeta';
 import { navigate } from '../hooks/useRouter';
+import { SocialLinks } from '../components/SocialLinks';
 import { OPERATOR } from '../lib/operator';
 
 /** What Solume processes and why, stated from the implementation: no accounts, no cookies, no client-side storage. */
@@ -10,7 +11,11 @@ export function PrivacyPage() {
       <article className="prose">
         <div className="page-head">
           <h1>Privacy</h1>
-          <p className="muted small">Last updated {OPERATOR.updated}. Controller: {OPERATOR.name}, {OPERATOR.address}. Contact: {OPERATOR.email}.</p>
+          <p className="muted small">Last updated {OPERATOR.updated}. Controller: the operator of Solume, an independent analytics tool.</p>
+        </div>
+        <div className="about-social">
+          <span className="muted">Data-protection requests and questions: contact the operator on</span>
+          <SocialLinks compact />
         </div>
 
         <h2>What Solume is</h2>
@@ -63,7 +68,7 @@ export function PrivacyPage() {
         <p>
           Under the UK GDPR you can ask what personal data is held about you, ask for it to be corrected or erased, object to processing based on
           legitimate interests, and complain to the Information Commissioner’s Office (ico.org.uk). Because Solume holds no account data, in practice the
-          only personal data it could hold about you is a transient request log. Write to {OPERATOR.email}.
+          only personal data it could hold about you is a transient request log. Contact the operator through the channels at the top of this page.
         </p>
 
         <h2>Changes</h2>

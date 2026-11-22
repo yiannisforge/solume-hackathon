@@ -259,7 +259,7 @@ Volume and fees always share the window; the API serves it per pool (`windows[tf
 npm run setup        # npm install + local D1 migrations
 npm run dev:all      # Vite dev server (React + Worker + Durable Object in workerd) + Cron emulator → http://localhost:5173
 npm run check        # typecheck, lint, tests, build, brand assets, client-bundle scan (what CI runs)
-npm run check:release   # before a public launch: the bundle must not carry the operator placeholders
+npm run check:release   # public-launch gate: check:bundle plus the operator identity published on the policy pages
 npm run validate:live -- --url=https://solume.fun      # ADMIN_TOKEN=… adds the owner /api/status checks
 ```
 
@@ -349,6 +349,35 @@ Responses are `cache-control: no-store` (the support configuration is cacheable 
 - **Headers**: API responses carry `X-Content-Type-Options`, `X-Frame-Options: DENY`, `Referrer-Policy`, a `default-src 'none'` CSP, `Cross-Origin-Resource-Policy: same-origin`, `Strict-Transport-Security` (6 months) and `X-Robots-Tag: noindex`; static pages get the same family plus a strict CSP (`script-src 'self' https://static.cloudflareinsights.com`, `connect-src 'self' https://cloudflareinsights.com` for Cloudflare Web Analytics only) from `public/_headers`. `workers.dev` and preview URLs are disabled in `wrangler.jsonc` so the custom domain (and Cloudflare Access on it) cannot be bypassed.
 - **Secrets** never reach the browser or a response: no `VITE_` variable, no source maps (`vite.config.ts`), `npm run check:bundle` scans the built client for secret names, `tests/security.test.ts` asserts no public or owner response contains a configured secret. Logs are structured JSON with query strings redacted; the application logs no IP addresses.
 - **Emergency switches**: `PUBLIC_ACCESS=off` (503 for visitors), or re-enable Cloudflare Access on the hostname.
+
+## Before a public launch
+
+Solume currently runs privately behind Cloudflare Access. The release is deployable in that state; the items below are
+compliance and licensing questions that remain open for a **public** launch and are tracked here, apart from technical
+readiness. `npm run check:release` refuses a public-launch build while the first is open.
+
+- **Operator identity.** The Privacy and Terms pages describe the operator as "an independent analytics tool" and give
+  the X / Telegram / Discord channels for contact; no name, address or e-mail is published. A UK service made available
+  to the public is expected to state the operator's name, geographic address and an e-mail address (Electronic Commerce
+  (EC Directive) Regulations 2002 reg. 6; Companies Act 2006 trading disclosures if a company) and a privacy notice is
+  expected to identify the controller and give contact details (UK GDPR art. 13). Decide who the legal operator is,
+  state those details on both pages (`src/frontend/lib/operator.ts`, `identityPublished: true`), and take advice if
+  unsure which regime applies.
+- **Financial-promotion and cryptoasset rules.** The pages state that nothing on Solume is advice and that the operator
+  is not FCA-authorised; whether any content or the tips page is caught by the UK financial-promotion regime for
+  cryptoassets has not been assessed by a professional. Obtain advice before public launch.
+- **Alpaca market data.** Public redistribution of Alpaca Basic-plan data is unresolved (personal, non-commercial use
+  in Alpaca's terms; written confirmation requested). Set `UNDERLYING_MARKET_DATA=off` for a public launch unless
+  Alpaca confirms in writing.
+- **Jupiter.** The keyless `lite-api.jup.ag` endpoint is deprecated without a fixed date; a free key on `api.jup.ag`
+  carries Jupiter's API terms, and the About page shows "Powered by Jupiter" as the Tokens API terms ask.
+- **Meteora, DEX Screener, GMGN, Solscan.** Solume reads free public APIs and links to these services; none of the
+  links is a referral, and their marks appear only as link icons. Their terms have not been reviewed by a professional.
+- **Platform marks.** The X, Telegram and Discord icons on the Support, About and policy pages are the platforms' own
+  marks (simple-icons outlines) used to identify the channels, under those platforms' brand guidelines.
+- **Analytics.** The Privacy page describes Cloudflare Web Analytics as deployed; if Web Analytics is not enabled on
+  the zone, the page's statement that no analytics are collected is the accurate one. Keep the page and the dashboard
+  setting in step.
 
 ## Maintenance
 

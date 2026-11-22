@@ -1,8 +1,9 @@
 import { usePageMeta } from '../hooks/usePageMeta';
 import { navigate } from '../hooks/useRouter';
+import { SocialLinks } from '../components/SocialLinks';
 import { OPERATOR } from '../lib/operator';
 
-/** Terms of use and the risk disclosures, in factual wording. Operator details are placeholders until confirmed. */
+/** Terms of use and the risk disclosures, in factual wording. The operator is described, not named, while the site is private (lib/operator.ts). */
 export function LegalPage() {
   usePageMeta('Terms and risk disclosures — Solume', 'Who operates Solume, what the site is and is not, the risks of tokenised stocks and liquidity provision, and the terms that apply to using it.');
   return (
@@ -15,9 +16,13 @@ export function LegalPage() {
 
         <h2>Who operates Solume</h2>
         <p>
-          Solume is operated by {OPERATOR.name}, {OPERATOR.address}. {OPERATOR.company} Contact: {OPERATOR.email}. The operator is not authorised or
-          regulated by the Financial Conduct Authority or any other financial regulator.
+          Solume is an independent analytics tool. Its operator is not authorised or regulated by the Financial Conduct Authority or any other
+          financial regulator.
         </p>
+        <div className="about-social">
+          <span className="muted">Questions or complaints: contact the operator on</span>
+          <SocialLinks compact />
+        </div>
 
         <h2>What Solume is, and is not</h2>
         <p>

@@ -2553,6 +2553,12 @@ html[data-scrolled] .scanner-bar::after {
 .about-note-warn {
   border-left-color: var(--warn);
 }
+.about-disclaimer p {
+  margin: 0;
+}
+.about-disclaimer p + p {
+  margin-top: var(--sp-3);
+}
 .about-table-wrap {
   margin: var(--sp-4) 0 var(--sp-5);
   overflow-x: auto;
