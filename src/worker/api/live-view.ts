@@ -15,7 +15,7 @@ import { LP_MIN_UNIVERSE_POOLS, LP_VENUES, MIN_SCORE_LIQUIDITY_USD, bestAmongVen
 import { NOT_MONITORED_REASON } from '../../shared/venues';
 import type { UnderlyingUnavailable, UnderlyingView } from '../../shared/underlying';
 import { mapUnderlying, type UnderlyingMapping } from '../underlying/mapping';
-import { LIVE_MAX_AGE_MS, LP_SORT_ALIASES, POOL_STALE_MAX_MS, TIMEFRAMES, TIMEFRAME_LABEL_SHORT, TOKEN_MARKET_INFO, hasTokenMarket, type Timeframe, type TokenMarketProviderId, parsePoolSort, parseVenueSort, type AssetSortField } from '../../shared/domain';
+import { LIVE_MAX_AGE_MS, LP_SORT_ALIASES, POOL_STALE_MAX_MS, TIMEFRAMES, TIMEFRAME_LABEL_SHORT, TOKEN_MARKET_INFO, hasTokenChange, hasTokenMarket, isSampledChange, type Timeframe, type TokenMarketProviderId, parsePoolSort, parseVenueSort, type AssetSortField } from '../../shared/domain';
 import { dexDisplayName, dexFamily, dexFamilyName, displayPair, isEligiblePool } from '../../shared/eligibility';
 import { computeVolumeSplit, selectMeteoraPools, type SplitPoolInput } from '../../shared/markets';
 import { TRACKED_FAMILIES, isTrackedFamily, selectVenuePools, parseDexParam, parseQuoteParam } from '../../shared/venues';
@@ -324,7 +324,8 @@ function rankValue(r: AssetWithRanking, live: LiveResponse, q: AssetListQuery, d
       if (!hasTokenMarket(tf, provider)) return null;
       return t ? t.volume[tf] : stored && r.t_at !== null && live.now - r.t_at <= STORED_VOLUME_MAX_AGE_MS[tf] ? r[`t_vol_${tf}` as const] : null;
     case 'change':
-      if (!hasTokenMarket(tf, provider)) return null;
+      // The provider's own window, or (Jupiter 15M / 30M) the change Solume computed from its price samples.
+      if (!hasTokenChange(tf, provider)) return null;
       return t ? t.priceChange[tf] : stored ? r[`t_chg_${tf}` as const] : null;
     case 'price':
       return t ? t.priceUsd : stored ? r.t_price : null;
@@ -486,6 +487,7 @@ function assetItem(
   const tok = activeToken(live, r.mint, provider);
   const stats = tok?.stats ?? null;
   const tokenWindow = hasTokenMarket(tf, provider);
+  const changeWindow = hasTokenChange(tf, provider);
   const mapping = mapUnderlying(r);
   const lpVenues = lpVenuesFor(r, live, rows, config);
   return {
@@ -505,8 +507,9 @@ function assetItem(
     headlineFreshUntil: stats ? (tok!.freshUntil ?? tok!.at + LIVE_MAX_AGE_MS) : null,
     headlineWindow: stats && tokenWindow ? (stats.windows?.[tf] ?? null) : null,
     headlineSourceAt: stats ? stats.providerUpdatedAt : null,
+    headlineChangeWindow: stats && isSampledChange(tf, provider) ? (stats.changeWindows?.[tf] ?? null) : null,
     priceUsd: stats?.priceUsd ?? null,
-    priceChange: stats && tokenWindow ? (stats.priceChange[tf] ?? null) : null,
+    priceChange: stats && changeWindow ? (stats.priceChange[tf] ?? null) : null,
     volume: stats && tokenWindow ? stats.volume[tf] : null,
     volumeIssue: stats?.volumeStale?.includes(tf) ? 'source_stale' : stats?.volumeInconsistent?.includes(tf) ? 'source_inconsistent' : null,
     poolCount: r.pool_count ?? 0,

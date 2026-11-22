@@ -1,4 +1,4 @@
-import { BUCKET_WINDOWS, TIMEFRAME_LABEL_SHORT, isBucketWindow, type Timeframe } from '../../shared/domain';
+import { BUCKET_WINDOWS, TIMEFRAME_LABEL_SHORT, TIMEFRAME_MS, isBucketWindow, type Timeframe } from '../../shared/domain';
 import type { TokenMarketView } from './dexes';
 
 /** "5 minutes" / "15 minutes" / "30 minutes": the span of n complete 5-minute buckets. */
@@ -11,11 +11,32 @@ const listText = (tfs: readonly Timeframe[]) => {
 };
 
 /**
- * Why token volume and token price change show — at a timeframe the token-market provider has no window for (Jupiter:
- * 15M / 30M): nothing is estimated, interpolated or taken from another window or provider.
+ * Why token VOLUME shows — at a timeframe the token-market provider has no window for (Jupiter: 15M / 30M): no permitted
+ * source measures it, and adding up the provider's overlapping 5M windows or substituting pool volume would not.
  */
-export function tokenWindowUnavailable(tf: Timeframe, tm: TokenMarketView): string {
-  return `Not available at ${TIMEFRAME_LABEL_SHORT[tf]}: Solume's token-market source (${tm.label}) reports ${listText(tm.timeframes)} only, so there is no ${TIMEFRAME_LABEL_SHORT[tf]} token volume or price change. Nothing is estimated from another window.`;
+export function tokenVolumeUnavailable(tf: Timeframe, tm: TokenMarketView): string {
+  const label = TIMEFRAME_LABEL_SHORT[tf];
+  return `Not available at ${label}: ${tm.label}, Solume's token-market source, reports token volume for ${listText(tm.timeframes)} only. Solume does not estimate a ${label} figure from overlapping ${tm.label} windows or from Meteora pool volume, because neither measures the token's ${label} volume accurately. Each pool's own ${label} volume is shown in the pool rows.`;
+}
+
+/** Why a token PRICE CHANGE shows — (a timeframe with neither a provider window nor a computed change). */
+export function tokenChangeUnavailable(tf: Timeframe, tm: TokenMarketView): string {
+  return `Not available at ${TIMEFRAME_LABEL_SHORT[tf]}: ${tm.label} reports no ${TIMEFRAME_LABEL_SHORT[tf]} price change and nothing is estimated from another window.`;
+}
+
+/**
+ * A price change Solume computed from its own samples of the provider's price (Jupiter 15M / 30M): which two observed
+ * prices it compares, with their times — a change between two samples, never interpolated, never a provider window.
+ */
+export function sampledChangeText(tf: Timeframe, tm: TokenMarketView, w: { start: number; end: number }): string {
+  const label = TIMEFRAME_LABEL_SHORT[tf];
+  return `${label} price change: ${tm.label}'s price at ${utcMs(w.end)} UTC against its price at ${utcMs(w.start)} UTC, ${gapText(w.end - w.start)} earlier. ${tm.label} reports no ${label} window, so Solume computes this change from its own samples of ${tm.label}'s price, taken about once a minute. It compares two observed prices and is never interpolated.`;
+}
+
+/** No sampled change yet: the reference sample (about one window ago) is missing — cold start, or a gap in the samples. */
+export function sampledChangePending(tf: Timeframe, tm: TokenMarketView): string {
+  const label = TIMEFRAME_LABEL_SHORT[tf];
+  return `${label} price change not available yet: Solume computes it from its own samples of ${tm.label}'s price and needs one from ${Math.round(TIMEFRAME_MS[tf] / 60_000)} minutes ago, within 90 seconds. It appears once that much price history has been observed, and is never interpolated across a gap.`;
 }
 
 /** How a token figure for the timeframe is built by the provider (the change / volume tooltips). */

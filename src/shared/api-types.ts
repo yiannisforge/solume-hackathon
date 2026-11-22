@@ -89,6 +89,12 @@ export interface AssetListItem {
    * headlineAt (Solume's fetch) and not at the viewer's clock. Null when the provider reports none.
    */
   headlineSourceAt?: number | null;
+  /**
+   * A price change Solume computed from its own samples of the provider's price (Jupiter 15M / 30M): the two sample times
+   * it compares (unix ms; start = the reference price, end = the current snapshot). Null for the provider's own windows,
+   * and when no figure could be computed (not enough history yet, or a gap in the samples).
+   */
+  headlineChangeWindow?: { start: number; end: number } | null;
   /** Headline values for the selected timeframe (null without a snapshot, or when the provider has no such window). */
   priceUsd: number | null;
   priceChange: number | null;
@@ -151,8 +157,11 @@ export interface AssetListItem {
 export interface AppConfigResponse {
   /** Tracked DEX families switched on (feature flags), in Meteora, Raydium, Orca order. */
   dexes: TrackedFamily[];
-  /** The token-market provider (TOKEN_MARKET_PROVIDER) and the timeframes it reports token volume / price change for. */
-  tokenMarket?: { provider: TokenMarketProviderId; label: string; timeframes: Timeframe[] };
+  /**
+   * The token-market provider (TOKEN_MARKET_PROVIDER): the timeframes it reports token volume for (`timeframes`) and
+   * those with a token price change (`changeTimeframes`: its own windows plus the ones Solume computes from its samples).
+   */
+  tokenMarket?: { provider: TokenMarketProviderId; label: string; timeframes: Timeframe[]; changeTimeframes?: Timeframe[] };
 }
 
 export interface AssetListResponse {

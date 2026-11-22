@@ -4,15 +4,19 @@ import { DEFAULT_TOKEN_MARKET_PROVIDER, TIMEFRAMES, TOKEN_MARKET_INFO, TOKEN_MAR
 import { TRACKED_FAMILIES, type TrackedFamily } from '../../shared/venues';
 import { apiGet } from './api';
 
-/** The token-market provider (server TOKEN_MARKET_PROVIDER, from GET /api/config): its name and the timeframes it reports. */
+/**
+ * The token-market provider (server TOKEN_MARKET_PROVIDER, from GET /api/config): its name, the timeframes it reports
+ * token volume for, and those with a token price change (its own windows plus any Solume computes from its samples).
+ */
 export interface TokenMarketView {
   provider: TokenMarketProviderId;
   label: string;
   timeframes: readonly Timeframe[];
+  changeTimeframes: readonly Timeframe[];
 }
 
 export function tokenMarketView(provider: TokenMarketProviderId): TokenMarketView {
-  return { provider, label: TOKEN_MARKET_INFO[provider].label, timeframes: TOKEN_MARKET_INFO[provider].timeframes };
+  return { provider, label: TOKEN_MARKET_INFO[provider].label, timeframes: TOKEN_MARKET_INFO[provider].timeframes, changeTimeframes: TOKEN_MARKET_INFO[provider].changeTimeframes };
 }
 
 /** Outside a provider (component tests): the default provider. */
@@ -27,7 +31,10 @@ function readTokenMarket(r: AppConfigResponse): TokenMarketView {
   const p = r.tokenMarket?.provider;
   if (!p || !(TOKEN_MARKET_PROVIDERS as readonly string[]).includes(p)) return tokenMarketView(DEFAULT_TOKEN_MARKET_PROVIDER);
   const timeframes = TIMEFRAMES.filter((tf) => r.tokenMarket!.timeframes.includes(tf));
-  return { provider: p, label: r.tokenMarket!.label || TOKEN_MARKET_INFO[p].label, timeframes };
+  // A server without the field (the previous version, during a deploy) is read as this build's provider definition.
+  const change = r.tokenMarket!.changeTimeframes ?? TOKEN_MARKET_INFO[p].changeTimeframes;
+  const changeTimeframes = TIMEFRAMES.filter((tf) => change.includes(tf));
+  return { provider: p, label: r.tokenMarket!.label || TOKEN_MARKET_INFO[p].label, timeframes, changeTimeframes };
 }
 
 /**

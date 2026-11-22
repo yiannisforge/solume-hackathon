@@ -30,18 +30,29 @@ export type TokenTimeframe = (typeof TOKEN_MARKET_TIMEFRAMES)[number];
  * Token-market providers (token price, token-wide volume, token price change). Exactly one is active
  * (TOKEN_MARKET_PROVIDER); the other stays in the code, makes no requests and is never blended in or used as a fallback.
  *   gmgn    — GMGN OpenAPI: 5M / 1H / 6H / 24H from the token's rolling windows, 15M / 30M from its 5-minute candles
- *   jupiter — Jupiter Tokens API: 5M / 1H / 6H / 24H only
+ *   jupiter — Jupiter Tokens API: volume and price change for 5M / 1H / 6H / 24H; at 15M / 30M the price change is
+ *             computed by Solume from its own samples of Jupiter's price (two observed prices, real timestamps) and the
+ *             token volume is unavailable (no permitted source; never estimated from overlapping 5M windows)
  */
 export const TOKEN_MARKET_PROVIDERS = ['gmgn', 'jupiter'] as const;
 export type TokenMarketProviderId = (typeof TOKEN_MARKET_PROVIDERS)[number];
 /** Unset TOKEN_MARKET_PROVIDER = Jupiter (works from Cloudflare Workers; GMGN is implemented but dormant: Nov 2026). */
 export const DEFAULT_TOKEN_MARKET_PROVIDER: TokenMarketProviderId = 'jupiter';
-export const TOKEN_MARKET_INFO: Record<TokenMarketProviderId, { label: string; source: string; timeframes: readonly Timeframe[] }> = {
-  gmgn: { label: 'GMGN', source: 'market:gmgn', timeframes: TIMEFRAMES },
-  jupiter: { label: 'Jupiter', source: 'market:jupiter', timeframes: TOKEN_MARKET_TIMEFRAMES },
+/**
+ * Per provider: `timeframes` = the windows the provider itself reports (token volume, and the price change it reports);
+ * `changeTimeframes` = where a token price change is shown — the provider's own windows plus, for Jupiter, 15M / 30M
+ * computed from Solume's price samples (see priceChangeFromSamples).
+ */
+export const TOKEN_MARKET_INFO: Record<TokenMarketProviderId, { label: string; source: string; timeframes: readonly Timeframe[]; changeTimeframes: readonly Timeframe[] }> = {
+  gmgn: { label: 'GMGN', source: 'market:gmgn', timeframes: TIMEFRAMES, changeTimeframes: TIMEFRAMES },
+  jupiter: { label: 'Jupiter', source: 'market:jupiter', timeframes: TOKEN_MARKET_TIMEFRAMES, changeTimeframes: TIMEFRAMES },
 };
-/** Does the token-market provider report token volume / price change for this timeframe? */
+/** Does the token-market provider report token VOLUME for this timeframe (its own window)? */
 export const hasTokenMarket = (tf: Timeframe, provider: TokenMarketProviderId): boolean => TOKEN_MARKET_INFO[provider].timeframes.includes(tf);
+/** Is a token PRICE CHANGE shown for this timeframe (the provider's own window, or one computed from Solume's samples)? */
+export const hasTokenChange = (tf: Timeframe, provider: TokenMarketProviderId): boolean => TOKEN_MARKET_INFO[provider].changeTimeframes.includes(tf);
+/** A price change Solume computes from its own samples of the provider's price (Jupiter 15M / 30M), not one the provider reports. */
+export const isSampledChange = (tf: Timeframe, provider: TokenMarketProviderId): boolean => hasTokenChange(tf, provider) && !hasTokenMarket(tf, provider);
 
 /**
  * Meteora short windows built from complete 5-minute history buckets ending at the last bucket boundary: 5M = 1,

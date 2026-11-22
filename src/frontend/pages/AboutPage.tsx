@@ -237,9 +237,10 @@ function faqGroups(dexes: readonly string[], tmLabel: string): FaqGroup[] {
           q: 'Why are some values missing on the 15-minute and 30-minute timeframes?',
           a: (
             <>
-              Token volume and token price change come from {tmLabel}, which reports 5-minute, 1-hour, 6-hour and 24-hour windows only. Solume never
-              estimates a 15M or 30M token figure from another window, so those two cells show —. Pool volume, fees, LP Score, highs/lows and the price
-              trend are available at 15M and 30M because Solume builds them itself. See the{' '}
+              Token volume comes from {tmLabel}, which reports 5-minute, 1-hour, 6-hour and 24-hour windows only. Solume does not estimate a 15M or
+              30M token volume from overlapping windows or from pool volume, so that cell shows —. The 15M and 30M price change is Solume’s own: the
+              current {tmLabel} price against Solume’s sample of it from 15 or 30 minutes earlier (the two times are in its tooltip). Pool volume, fees,
+              LP Score, highs/lows and the price trend are available at 15M and 30M because Solume builds them itself. See the{' '}
               <Jump to="timeframes">availability table</Jump>.
             </>
           ),
@@ -676,8 +677,10 @@ export function AboutPage() {
                   every 55 seconds for assets with pools or active trading; see <Jump to="freshness">Freshness</Jump>) and is not tied to the timeframe.
                 </Row>
                 <Row term="Change">
-                  The token’s price change over the selected timeframe, as reported by {tm.label} for that window ({tokenWindows}). At 15M and 30M it
-                  shows — because the source has no such window and nothing is derived from another one.
+                  The token’s price change over the selected timeframe, as reported by {tm.label} for that window ({tokenWindows}). At 15M and 30M,
+                  where {tm.label} has no window, Solume compares the current {tm.label} price with its own sample of that price from 15 or 30 minutes
+                  earlier (within 90 seconds); the tooltip names both times. With no such sample yet, or after a gap, it shows — rather than an
+                  interpolated figure.
                 </Row>
                 <Row term="Token volume">
                   Trading activity for the <em>token</em> across every Solana venue {tm.label} indexes — aggregators and DEXes Solume does not measure
@@ -867,7 +870,7 @@ export function AboutPage() {
                 <Row term="Pool quote">SOL, USDC or both: which quote’s pools the cards and scores show. At least one stays selected.</Row>
                 <Row term="Sort">
                   By token volume, change, price, liquidity, newest or symbol; or by a pool metric for the selected quote — LP Score, LP fees, pool
-                  volume or Vol/TVL. Token volume and change cannot sort at 15M or 30M (no source window) and are replaced, visibly, by pool volume.
+                  volume or Vol/TVL. Token volume cannot sort at 15M or 30M (no source window) and is replaced, visibly, by pool volume.
                   Assets without a figure sort last.
                 </Row>
                 <Row term="Filters">
@@ -899,7 +902,8 @@ export function AboutPage() {
                   <>Market-data aggregator (Jupiter indexes Solana venues).</>,
                   <>Price, Change, Token volume, Price trend, On-chain H/L (from Solume’s samples of the price), the token side of the premium.</>,
                   <>
-                    No 15M or 30M window. Updated asynchronously per window, so Solume withholds inconsistent or outdated windows. Requested in batches
+                    No 15M or 30M window (Solume computes those price changes from its own samples of the price; no 15M or 30M volume). Updated
+                    asynchronously per window, so Solume withholds inconsistent or outdated windows. Requested in batches
                     of up to 100 tokens at Solume’s rate, not in real time.
                   </>,
                 ],
@@ -994,7 +998,7 @@ export function AboutPage() {
               head={['Figure', ...TIMEFRAMES.map((t) => TIMEFRAME_LABEL_SHORT[t])]}
               rows={[
                 ['Token price', <>Current</>, <>Current</>, <>Current</>, <>Current</>, <>Current</>, <>Current</>],
-                ['Token price change', yes, no, no, yes, yes, yes],
+                ['Token price change', yes, <>Sampled</>, <>Sampled</>, yes, yes, yes],
                 ['Token volume', yes, no, no, yes, yes, yes],
                 ['Pool volume', <>1 bucket</>, <>3 buckets</>, <>6 buckets</>, <>Rolling</>, <>72 + current</>, <>Rolling</>],
                 ['Pool fees', <>1 bucket</>, <>3 buckets</>, <>6 buckets</>, <>Rolling</>, <>72 + current</>, <>Rolling</>],
@@ -1008,7 +1012,8 @@ export function AboutPage() {
             <dl className="about-rows">
               <Row term="Yes / —">
                 <em>Yes</em>: available for that window. <em>—</em>: not available, because {tm.label} reports 5M, 1H, 6H and 24H windows only and Solume
-                never estimates a figure from another window. A dash never means zero.
+                never estimates a figure from another window. <em>Sampled</em>: the current {tm.label} price against Solume’s own sample of it from 15
+                or 30 minutes earlier, with both times in the tooltip. A dash never means zero.
               </Row>
               <Row term="Bucket">
                 Meteora publishes pool history in fixed 5-minute buckets, so 5M, 15M and 30M are the last 1, 3 and 6 <strong>complete</strong> buckets —
@@ -1066,8 +1071,8 @@ export function AboutPage() {
                 expected when nothing upstream changed. A second press while one is in flight is ignored.
               </Row>
               <Row term="Changing timeframe">
-                Changes which window every activity figure describes and therefore which sources can supply it: token volume and change vanish at 15M
-                and 30M, pool figures switch between Meteora’s rolling values and its 5-minute buckets, LP Scores come from that timeframe’s own
+                Changes which window every activity figure describes and therefore which sources can supply it: token volume vanishes at 15M and
+                30M and the token change there is Solume’s own, pool figures switch between Meteora’s rolling values and its 5-minute buckets, LP Scores come from that timeframe’s own
                 ranking. Values are not interpolated between timeframes.
               </Row>
               <Row term="When a value lags">

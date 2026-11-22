@@ -7,7 +7,7 @@ import { Icon, type IconName } from './Icon';
 import { useDexes, useTokenMarket } from '../lib/dexes';
 import { formatUsdCompact } from '../lib/format';
 import { localClock } from '../lib/time';
-import { tokenWindowUnavailable } from '../lib/timeframes';
+import { tokenVolumeUnavailable } from '../lib/timeframes';
 
 export interface SummaryStats {
   total: number;
@@ -78,7 +78,7 @@ export function SummaryCards({
         label={`${tf} token volume`}
         value={stats && tokenWindow ? formatUsdCompact(stats.totalVolume) : '—'}
         sub={stats && tokenWindow ? `${tm.label} · ${stats.liveCount} live` : tokenWindow ? 'loading' : 'not available at this window'}
-        title={tokenWindow ? `Sum of the current ${tm.label} token-level volume for the selected timeframe over ${stats?.liveCount ?? 0} assets whose figures are within their scheduled refresh. ${tokenVolumeText(families, tm.label)}` : tokenWindowUnavailable(timeframe, tm)}
+        title={tokenWindow ? `Sum of the current ${tm.label} token-level volume for the selected timeframe over ${stats?.liveCount ?? 0} assets whose figures are within their scheduled refresh. ${tokenVolumeText(families, tm.label)}` : tokenVolumeUnavailable(timeframe, tm)}
       />
       <Card
         icon="pulse"

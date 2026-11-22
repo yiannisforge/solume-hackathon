@@ -90,6 +90,11 @@ export interface TokenMarketStats {
    * complete 5-minute candles), unix seconds [start, end). Rolling windows (5M / 1H / 6H / 24H) have none.
    */
   windows?: Partial<Record<Timeframe, WindowBounds>> | null;
+  /**
+   * The two sample times (unix ms) behind a price change Solume computed from its own samples of the provider's price
+   * (Jupiter 15M / 30M: start = the reference sample, end = this snapshot's fetch). Absent for the provider's own windows.
+   */
+  changeWindows?: Partial<Record<Timeframe, { start: number; end: number }>> | null;
   /** Token icon the provider lists (https only); a logo fallback for assets whose catalogue has none. */
   iconUrl?: string | null;
   /** Windows withheld (volume null) because the provider's nested figures contradict each other (Jupiter). */

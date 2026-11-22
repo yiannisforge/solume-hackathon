@@ -23,6 +23,18 @@ export const SAMPLE_SPARSE_SHARE = 0.25;
 const STALE_AFTER_MS = 3 * 60_000;
 /** Hard bound per token (24 h at the fastest cadence is ≈ 1,600). */
 const MAX_SAMPLES = 2_400;
+/**
+ * A sampled price change (Jupiter 15M / 30M) uses the held sample nearest to (fetch time − window) only if it lies within
+ * this much of that instant (samples arrive about once a minute): otherwise there is a gap and no figure is shown.
+ */
+export const CHANGE_TOLERANCE_MS = 90_000;
+
+/** A price change between two observed prices: percent, and the two sample times (unix ms) it compares. */
+export interface SampledChange {
+  pct: number;
+  start: number;
+  end: number;
+}
 
 export class PriceSampleStore {
   private readonly series = new Map<string, [number, number][]>();
@@ -74,6 +86,34 @@ export class PriceSampleStore {
     let n = 0;
     for (const s of this.series.values()) n += s.length;
     return n;
+  }
+
+  /**
+   * Price change over `windowMs` ending at `end` (the current snapshot's fetch time, with its price `price`): against the
+   * held sample nearest to end − windowMs, which must lie within CHANGE_TOLERANCE_MS of it — never interpolated, never
+   * a sample from another window. ((price / reference) − 1) × 100, with both actual sample times. Null on a gap, before
+   * enough history has been observed (or seeded after a restart), or without a valid current price.
+   */
+  change(mint: string, end: number, price: number | null | undefined, windowMs: number, toleranceMs = CHANGE_TOLERANCE_MS): SampledChange | null {
+    if (price === null || price === undefined || !Number.isFinite(price) || price <= 0 || !Number.isFinite(end)) return null;
+    const s = this.series.get(mint);
+    if (!s || s.length === 0) return null;
+    const target = end - windowMs;
+    // Binary search for the first sample at or after the target, then compare it with its predecessor.
+    let lo = 0;
+    let hi = s.length;
+    while (lo < hi) {
+      const mid = (lo + hi) >> 1;
+      if (s[mid]![0] < target) lo = mid + 1;
+      else hi = mid;
+    }
+    let ref: [number, number] | undefined;
+    for (const c of [s[lo - 1], s[lo]]) {
+      if (!c || c[0] >= end) continue;
+      if (!ref || Math.abs(c[0] - target) < Math.abs(ref[0] - target)) ref = c;
+    }
+    if (!ref || Math.abs(ref[0] - target) > toleranceMs) return null;
+    return { pct: (price / ref[1] - 1) * 100, start: ref[0], end };
   }
 
   /** Oldest sample held per token (diagnostics / coverage reporting). */

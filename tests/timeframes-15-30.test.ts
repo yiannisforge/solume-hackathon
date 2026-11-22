@@ -1,7 +1,7 @@
 /**
  * 15M and 30M: Meteora windows from complete 5-minute history buckets (5M = 1, 15M = 3, 30M = 6), the same construction
- * as 5M; token-market volume and price change unavailable (the source has no such window) and never borrowed from
- * another window — in values, totals or sorting.
+ * as 5M; token-market volume unavailable (the source has no such window) and never borrowed from another window — in
+ * values, totals or sorting; the token price change computed by Solume from its own price samples (sampled-change.test.ts).
  */
 import { env } from 'cloudflare:workers';
 import { createElement } from 'react';
@@ -9,14 +9,14 @@ import { renderToStaticMarkup } from 'react-dom/server';
 import { describe, expect, it } from 'vitest';
 import { SortMenu, resolveSort, sortOptions } from '../src/frontend/components/SortMenu';
 import { DexesProvider } from '../src/frontend/lib/dexes';
-import { tokenWindowUnavailable } from '../src/frontend/lib/timeframes';
+import { tokenVolumeUnavailable } from '../src/frontend/lib/timeframes';
 import { TokenMarketProvider, tokenMarketView } from '../src/frontend/lib/dexes';
 
 /** These suites describe Jupiter as the token-market provider (5M / 1H / 6H / 24H only). */
 const JUP = tokenMarketView('jupiter');
 import { effectiveSort } from '../src/frontend/pages/MarketsPage';
 import { SummaryCards } from '../src/frontend/components/SummaryCards';
-import { BUCKET_WINDOWS, TIMEFRAMES, TOKEN_MARKET_TIMEFRAMES, hasTokenMarket } from '../src/shared/domain';
+import { BUCKET_WINDOWS, TIMEFRAMES, TOKEN_MARKET_TIMEFRAMES, hasTokenChange, hasTokenMarket, isSampledChange } from '../src/shared/domain';
 import { sparklinesFor } from '../src/worker/api/read-model';
 import { allSparklines } from '../src/worker/services/price-series';
 import { normalizeJupiterStats } from '../src/worker/providers/market/jupiter-tokens';
@@ -100,11 +100,15 @@ describe('price trend at 15M / 30M: the stored price samples of the window', () 
   });
 });
 
-describe('token-market volume and price change at 15M / 30M: unavailable, never estimated', () => {
-  it('Jupiter has 5M / 1H / 6H / 24H windows only: 15M and 30M are null; the four existing windows are unchanged', () => {
+describe('token-market volume at 15M / 30M: unavailable, never estimated (the price change there is sampled by Solume)', () => {
+  it('Jupiter has 5M / 1H / 6H / 24H windows only: its 15M and 30M are null; the four existing windows are unchanged', () => {
     expect(TOKEN_MARKET_TIMEFRAMES).toEqual(['5m', '1h', '6h', '24h']);
     expect(TIMEFRAMES.filter((tf) => !hasTokenMarket(tf, 'jupiter'))).toEqual(['15m', '30m']);
     expect(TIMEFRAMES.filter((tf) => !hasTokenMarket(tf, 'gmgn'))).toEqual([]);
+    // A price change exists at every timeframe: Jupiter's own windows, and 15M / 30M computed from Solume's samples.
+    expect(TIMEFRAMES.filter((tf) => !hasTokenChange(tf, 'jupiter'))).toEqual([]);
+    expect(TIMEFRAMES.filter((tf) => isSampledChange(tf, 'jupiter'))).toEqual(['15m', '30m']);
+    expect(TIMEFRAMES.filter((tf) => isSampledChange(tf, 'gmgn'))).toEqual([]);
     const raw = (jupiter as unknown[])[0] as Record<string, { buyVolume?: number; sellVolume?: number; priceChange?: number }>;
     const s = normalizeJupiterStats(raw, Date.parse(String((raw as { updatedAt?: string }).updatedAt ?? '2026-01-01T00:00:00Z')) || NOW)!;
     for (const tf of ['15m', '30m'] as const) {
@@ -124,7 +128,7 @@ describe('token-market volume and price change at 15M / 30M: unavailable, never 
     for (const tf of ['15m', '30m'] as const) {
       const html = stats(tf, null);
       expect(html).toContain('<span class="summary-value">—</span><span class="summary-sub">not available at this window</span>');
-      expect(html).toContain(tokenWindowUnavailable(tf, JUP).replace(/'/g, '&#x27;'));
+      expect(html).toContain(tokenVolumeUnavailable(tf, JUP).replace(/'/g, '&#x27;'));
       expect(html).toContain(`${tf.toUpperCase()} token volume`);
     }
     expect(stats('1h', 1_234_567)).toContain('<span class="summary-value">$1.23m</span>');
@@ -132,14 +136,13 @@ describe('token-market volume and price change at 15M / 30M: unavailable, never 
 });
 
 describe('sorting at 15M / 30M: an unavailable token sort is never ranked from another window', () => {
-  it('token volume and token change are listed but unavailable at 15M / 30M (with the reason); available at 5M / 1H / 6H / 24H', () => {
+  it('token volume is listed but unavailable at 15M / 30M (with the reason); token change is available at every timeframe', () => {
     for (const tf of TIMEFRAMES) {
       const opts = sortOptions(tf, ['meteora'], ['SOL', 'USDC'], JUP);
-      for (const key of ['volume', 'change']) {
-        const o = opts.find((x) => x.key === key)!;
-        if (hasTokenMarket(tf, 'jupiter')) expect(o.unavailable).toBeUndefined();
-        else expect(o.unavailable).toBe(tokenWindowUnavailable(tf, JUP));
-      }
+      const volume = opts.find((x) => x.key === 'volume')!;
+      if (hasTokenMarket(tf, 'jupiter')) expect(volume.unavailable).toBeUndefined();
+      else expect(volume.unavailable).toBe(tokenVolumeUnavailable(tf, JUP));
+      expect(opts.find((x) => x.key === 'change')!.unavailable).toBeUndefined();
       // Pool metrics are available at every timeframe.
       for (const o of opts.filter((x) => x.group !== 'Asset')) expect(o.unavailable).toBeUndefined();
     }
@@ -147,10 +150,10 @@ describe('sorting at 15M / 30M: an unavailable token sort is never ranked from a
 
   it('the requested token sort is replaced, explicitly, by the same timeframe’s pool volume — never by 5M / 1H token volume', () => {
     for (const tf of ['15m', '30m'] as const) {
-      for (const requested of ['volume', 'change']) {
-        expect(effectiveSort(requested, tf, ['meteora'], ['SOL', 'USDC'], JUP)).toBe('pool_volume:usdc');
-        expect(effectiveSort(requested, tf, ['meteora'], ['SOL'], JUP)).toBe('pool_volume:sol');
-      }
+      expect(effectiveSort('volume', tf, ['meteora'], ['SOL', 'USDC'], JUP)).toBe('pool_volume:usdc');
+      expect(effectiveSort('volume', tf, ['meteora'], ['SOL'], JUP)).toBe('pool_volume:sol');
+      // The token change is Solume's sampled figure at 15M / 30M: it sorts as itself.
+      expect(effectiveSort('change', tf, ['meteora'], ['SOL', 'USDC'], JUP)).toBe('change');
       // A pool sort is kept as it is.
       expect(effectiveSort('lp_fees:usdc', tf, ['meteora'], ['SOL', 'USDC'], JUP)).toBe('lp_fees:usdc');
     }
@@ -167,8 +170,8 @@ describe('sorting at 15M / 30M: an unavailable token sort is never ranked from a
       createElement(TokenMarketProvider, { value: JUP }, createElement(SortMenu, { timeframe: '15m', dexes: ['meteora'], quotes: ['SOL', 'USDC'], sort: 'pool_volume:usdc', requested: 'volume', direction: 'desc', onChange: () => undefined, initialOpen: true })),
     );
     expect(html).toContain('15M USDC Pool volume'); // the trigger names the sort actually applied
-    expect(html.match(/n\/a at 15M/g)).toHaveLength(2);
-    expect(html.match(/aria-disabled="true"/g)).toHaveLength(2);
+    expect(html.match(/n\/a at 15M/g)).toHaveLength(1); // token volume only; the token change is available
+    expect(html.match(/aria-disabled="true"/g)).toHaveLength(1);
     expect(html).toContain('15M token volume is not available at 15M (the token-market source has no such window), so the list is sorted by 15M USDC Pool volume.');
     // 1H: nothing unavailable, no note.
     const h1 = renderToStaticMarkup(createElement(SortMenu, { timeframe: '1h', dexes: ['meteora'], quotes: ['SOL', 'USDC'], sort: 'volume', requested: 'volume', direction: 'desc', onChange: () => undefined, initialOpen: true }));

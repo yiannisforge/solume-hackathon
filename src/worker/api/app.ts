@@ -321,7 +321,7 @@ export function createApp(opts: AppOptions = {}) {
     cached(c, EDGE_TTL.config, CACHE_PARAMS.none, async () => {
       const config = c.get('config');
       const info = TOKEN_MARKET_INFO[config.tokenMarketProvider];
-      const body: AppConfigResponse = { dexes: config.dexes, tokenMarket: { provider: config.tokenMarketProvider, label: info.label, timeframes: [...info.timeframes] } };
+      const body: AppConfigResponse = { dexes: config.dexes, tokenMarket: { provider: config.tokenMarketProvider, label: info.label, timeframes: [...info.timeframes], changeTimeframes: [...info.changeTimeframes] } };
       return c.json(body, 200, { 'cache-control': 'no-store' });
     }),
   );

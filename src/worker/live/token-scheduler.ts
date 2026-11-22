@@ -16,7 +16,7 @@
  * closes (one kline response serves both). A refresh that fails leaves the previous snapshot in place (never blanked,
  * never zeroed) and is retried with backoff; a 429 pauses the provider until its reset time (ProviderLimiter).
  */
-import type { TokenMarketProviderId } from '../../shared/domain';
+import { TIMEFRAMES, TIMEFRAME_MS, isSampledChange, type TokenMarketProviderId } from '../../shared/domain';
 import type { AppConfig } from '../config';
 import { RateLimitedError, type HttpClient } from '../lib/http';
 import { errorMessage, type Logger } from '../lib/log';
@@ -261,7 +261,7 @@ export class TokenScheduler {
       this.put(r.mint, r.at, r.stats);
       // Restored from D1: the row already holds this snapshot, so nothing is written back.
       this.dirty.delete(r.mint);
-      this.persisted.set(r.mint, { fp: snapshotFingerprint(r.stats), at: r.at });
+      this.persisted.set(r.mint, { fp: snapshotFingerprint(this.persistable(r.stats)), at: r.at });
       const e = this.entries.get(r.mint);
       if (e) e.nextAt = r.at + this.deps.schedule.every[this.tier(r.mint, e)];
       n++;
@@ -510,10 +510,44 @@ export class TokenScheduler {
   private put(mint: string, at: number, stats: TokenMarketStats | null) {
     const e = this.entries.get(mint);
     const every = this.deps.schedule.every[this.tier(mint, e)];
-    this.deps.store.set(mint, { at, stats: this.merge(mint, stats, this.deps.now()), source: this.deps.provider.id, freshUntil: at + every + TOKEN_FRESH_GRACE_MS });
     // The observed price at its fetch time (restored snapshots included: their fetch time is their sample time).
     this.deps.samples?.add(mint, at, stats?.priceUsd ?? null);
+    this.deps.store.set(mint, { at, stats: this.withSampledChanges(mint, at, this.merge(mint, stats, this.deps.now())), source: this.deps.provider.id, freshUntil: at + every + TOKEN_FRESH_GRACE_MS });
     this.dirty.add(mint);
+  }
+
+  /**
+   * Timeframes the provider reports no price change for (Jupiter: 15M / 30M) get one computed from Solume's own samples of
+   * the provider's price: this snapshot's price against the sample nearest to (fetch time − window), within
+   * CHANGE_TOLERANCE_MS, with both sample times (changeWindows). No such sample (cold start, gap): null, never
+   * interpolated. Token volume is never derived here.
+   */
+  private withSampledChanges(mint: string, at: number, stats: TokenMarketStats | null): TokenMarketStats | null {
+    const tfs = TIMEFRAMES.filter((tf) => isSampledChange(tf, this.deps.providerKey));
+    if (!stats || tfs.length === 0 || !this.deps.samples) return stats;
+    const priceChange = { ...stats.priceChange };
+    const changeWindows: NonNullable<TokenMarketStats['changeWindows']> = {};
+    for (const tf of tfs) {
+      const c = this.deps.samples.change(mint, at, stats.priceUsd, TIMEFRAME_MS[tf]);
+      priceChange[tf] = c ? c.pct : null;
+      if (c) changeWindows[tf] = { start: c.start, end: c.end };
+    }
+    return { ...stats, priceChange, changeWindows };
+  }
+
+  /**
+   * What D1 stores of a snapshot: the provider's own figures only. A sampled change (Jupiter 15M / 30M) is recomputed at
+   * every fetch (and after a restart, from the seeded samples), so it is never written — a quiet token's sampled value
+   * moving between none and 0 % must not cost a row rewrite (the idle-row skip stays intact).
+   */
+  private persistable(stats: TokenMarketStats | null): TokenMarketStats | null {
+    const tfs = TIMEFRAMES.filter((tf) => isSampledChange(tf, this.deps.providerKey));
+    if (!stats || tfs.length === 0) return stats;
+    const priceChange = { ...stats.priceChange };
+    for (const tf of tfs) priceChange[tf] = null;
+    const { changeWindows: _omit, ...rest } = stats;
+    void _omit;
+    return { ...rest, priceChange };
   }
 
   /**
@@ -527,14 +561,15 @@ export class TokenScheduler {
       const t = this.deps.store.get(mint);
       if (!t || t.source !== this.deps.provider.id) continue;
       const e = this.entries.get(mint);
-      const fp = snapshotFingerprint(t.stats);
+      const stats = this.persistable(t.stats);
+      const fp = snapshotFingerprint(stats);
       const prev = this.persisted.get(mint);
       const state = !persistSkippable(this.tier(mint, e)) || !prev || prev.fp !== fp || t.at - prev.at >= IDLE_PERSIST_HEARTBEAT_MS;
       if (state) {
         this.persisted.set(mint, { fp, at: t.at });
         this.counters.persistWritten++;
       } else this.counters.persistSkipped++;
-      out.push({ mint, stats: t.stats, at: t.at, nextAt: e?.nextAt ?? t.at, state });
+      out.push({ mint, stats, at: t.at, nextAt: e?.nextAt ?? t.at, state });
     }
     this.dirty.clear();
     return out;

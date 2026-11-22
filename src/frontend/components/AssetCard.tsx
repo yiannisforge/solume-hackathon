@@ -1,13 +1,13 @@
 import { memo, useEffect, useState } from 'react';
 import type { AssetDetailResponse, AssetListItem, AssetPoolsResponse, LpVenueView, PoolView } from '../../shared/api-types';
-import { ASSET_TYPE_LABELS, TIMEFRAME_LABEL_SHORT, hasTokenMarket, type Timeframe } from '../../shared/domain';
+import { ASSET_TYPE_LABELS, TIMEFRAME_LABEL_SHORT, hasTokenChange, hasTokenMarket, type Timeframe } from '../../shared/domain';
 import { QUOTE_KINDS, TRACKED_FAMILIES, dexParam, type QuoteKind, type TrackedFamily } from '../../shared/venues';
 import { dexFamilyName } from '../../shared/eligibility';
 import { useApi } from '../hooks/useApi';
 import { useLiveExpiry } from '../hooks/useNow';
 import { changeClass, formatDate, formatPct, formatPrice, formatUsdCompact, timeAgo } from '../lib/format';
 import { useDexes, useTokenMarket } from '../lib/dexes';
-import { staleTokenText, tokenVolumeTip, tokenWindowText, tokenWindowUnavailable } from '../lib/timeframes';
+import { sampledChangePending, sampledChangeText, staleTokenText, tokenChangeUnavailable, tokenVolumeTip, tokenVolumeUnavailable, tokenWindowText } from '../lib/timeframes';
 import { Address, Badge, ErrorBanner, Links, TokenIcon } from './common';
 import { Icon } from './Icon';
 import { LpMatrix, type VenueState } from './LpMatrix';
@@ -219,11 +219,17 @@ export const AssetCard = memo(function AssetCard({ a, timeframe, lpReady, others
   const stale = live && (a.headlineStatus === 'stale' || (a.headlineFreshUntil !== undefined && a.headlineFreshUntil !== null && now > a.headlineFreshUntil));
   const staleText = stale ? staleTokenText(tm, a.headlineAt!, now) : null;
   const staleCls = stale ? ' is-stale' : '';
-  // A timeframe the provider has no window for (Jupiter: 15M / 30M) — token volume and price change are unavailable (—).
+  // A timeframe the provider has no window for (Jupiter: 15M / 30M): token volume is unavailable (—, with the reason);
+  // the price change is Solume's own, from its samples of the provider's price (the two sample times in the title).
   const tokenWindow = hasTokenMarket(timeframe, tm.provider);
-  const unavailable = tokenWindow ? null : tokenWindowUnavailable(timeframe, tm);
+  const changeWindow = hasTokenChange(timeframe, tm.provider);
+  const sampled = changeWindow && !tokenWindow;
+  const unavailable = tokenWindow ? null : tokenVolumeUnavailable(timeframe, tm);
+  // Not available at all, or (sampled) not computable yet: a muted dash with the reason, like every missing figure.
+  const changeUnavailable = !changeWindow ? tokenChangeUnavailable(timeframe, tm) : sampled && live && a.priceChange === null ? sampledChangePending(timeframe, tm) : null;
   const windowText = tokenWindowText(timeframe, tm, a.headlineWindow);
-  const change = live && tokenWindow ? changeClass(a.priceChange) : 'flat';
+  const changeTitle = sampled ? (a.headlineChangeWindow ? sampledChangeText(timeframe, tm, a.headlineChangeWindow) : sampledChangePending(timeframe, tm)) : `Price change over ${windowText}`;
+  const change = live && changeWindow ? changeClass(a.priceChange) : 'flat';
   const scores = venueScores(a, dexes, lpReady);
   // BEST: with two or three DEXes selected, each quote's highest venue score among them (a real pool, shown in the top
   // rows). One DEX: its venue row says it all. Only for exactly this selection (never an earlier selection's response).
@@ -281,13 +287,13 @@ export const AssetCard = memo(function AssetCard({ a, timeframe, lpReady, others
               </dd>
             </div>
             <div>
-              <dt title={unavailable ?? `Price change over ${windowText}`}>{tf} change</dt>
-              {unavailable ? (
-                <dd className="num na" title={unavailable}>
+              <dt title={changeUnavailable ?? changeTitle}>{tf} change</dt>
+              {changeUnavailable ? (
+                <dd className="num na" title={changeUnavailable}>
                   —
                 </dd>
               ) : (
-                <dd className={`num ${change}${staleCls}`} title={staleText ?? undefined}>
+                <dd className={`num ${change}${staleCls}`} title={staleText ?? (sampled ? changeTitle : undefined)}>
                   {live ? formatPct(a.priceChange) : '—'}
                 </dd>
               )}
@@ -295,7 +301,11 @@ export const AssetCard = memo(function AssetCard({ a, timeframe, lpReady, others
             <div>
               <dt className="has-tip" title={unavailable ?? `${tf} token volume${a.headlineWindow ? ` over ${windowText}` : ''}: ${tokenVolumeText(families, tm.label)}`}>
                 {tf} token volume
-                {!unavailable ? <Tip className="tip-figure" ariaLabel={`How the ${tf} token volume is measured`} text={`${tokenVolumeTip(timeframe, tm, a)} ${tokenVolumeText(families, tm.label)}`} /> : null}
+                {unavailable ? (
+                  <Tip className="tip-figure" ariaLabel={`Why there is no ${tf} token volume`} text={unavailable} />
+                ) : (
+                  <Tip className="tip-figure" ariaLabel={`How the ${tf} token volume is measured`} text={`${tokenVolumeTip(timeframe, tm, a)} ${tokenVolumeText(families, tm.label)}`} />
+                )}
               </dt>
               {unavailable ? (
                 <dd className="num strong na" title={unavailable}>

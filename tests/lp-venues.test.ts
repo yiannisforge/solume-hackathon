@@ -1581,7 +1581,7 @@ describe('DEX feature flags: Raydium and Orca asleep (Meteora-only product)', ()
       expect(Object.keys(pools.lpReadyByVenue)).toEqual(['meteora']);
       for (const addr of SLEEPING) expect(JSON.stringify(pools)).not.toContain(addr);
     }
-    expect(await api<{ dexes: string[] }>('/api/config')).toEqual({ dexes: ['meteora'], tokenMarket: { provider: 'jupiter', label: 'Jupiter', timeframes: ['5m', '1h', '6h', '24h'] } });
+    expect(await api<{ dexes: string[] }>('/api/config')).toEqual({ dexes: ['meteora'], tokenMarket: { provider: 'jupiter', label: 'Jupiter', timeframes: ['5m', '1h', '6h', '24h'], changeTimeframes: ['5m', '15m', '30m', '1h', '6h', '24h'] } });
     const filters = await api<FiltersResponse>('/api/filters');
     expect(filters.dexes.map((d) => d.id).filter((id) => /raydium|orca/.test(id))).toEqual([]);
     // No refresh, discovery or listing call ever went to a sleeping DEX's API.
@@ -1679,26 +1679,29 @@ describe('15M / 30M through the API: Meteora from complete history buckets; toke
     expect((await pools('24h')).get(M_USDC)!.volumes['24h']).toBe(300_000);
   });
 
-  it('token volume, token price change and their total are null at 15M / 30M (never another window); present at 5M / 1H', async () => {
+  it('token volume and its total are null at 15M / 30M (never another window); the price change there is sampled (none yet without history); present at 5M / 1H', async () => {
     const { api } = await seed({ windows: complete(ALL_WINDOWS) });
     for (const tf of ['15m', '30m']) {
       const list = await api<AssetListResponse>(`/api/assets?timeframe=${tf}`);
       expect(list.totalVolume).toBeNull();
       for (const a of list.items) {
         expect(a.volume).toBeNull();
+        // Solume's own sampled change needs a price sample from 15 / 30 minutes earlier: none in a fresh test universe.
         expect(a.priceChange).toBeNull();
+        expect(a.headlineChangeWindow).toBeNull();
         expect(a.priceUsd).not.toBeNull(); // the price itself is still current
       }
       // The card: — with the reason, no number from another window.
       const nv = list.items.find((a) => a.mint === NVDAX)!;
       const html = renderToStaticMarkup(createElement(TokenMarketProvider, { value: tokenMarketView('jupiter') }, createElement(AssetCard, { a: nv, timeframe: tf as '15m', lpReady: true, othersOpen: false, onToggleOthers: () => undefined })));
-      const reason = 'Not available at ' + tf.toUpperCase() + ': Solume&#x27;s token-market source (Jupiter) reports 5M, 1H, 6H and 24H only';
+      const reason = 'Not available at ' + tf.toUpperCase() + ': Jupiter, Solume&#x27;s token-market source, reports token volume for 5M, 1H, 6H and 24H only';
+      const pending = tf.toUpperCase() + ' price change not available yet: Solume computes it from its own samples of Jupiter&#x27;s price';
       // The token volume and change cells hold a dash (with the reason), never NVDAx's 5M $5,000 or 1H $100k.
       const cell = (cls: string) => html.slice(html.indexOf(`<dd class="${cls}"`), html.indexOf('</dd>', html.indexOf(`<dd class="${cls}"`)) + 5);
-      for (const cls of ['num strong na', 'num na']) {
-        expect(cell(cls)).toContain(`title="${reason}`);
-        expect(cell(cls)).toMatch(/>—<\/dd>$/);
-      }
+      expect(cell('num strong na')).toContain(`title="${reason}`);
+      expect(cell('num strong na')).toMatch(/>—<\/dd>$/);
+      expect(cell('num na')).toContain(`title="${pending}`);
+      expect(cell('num na')).toMatch(/>—<\/dd>$/);
     }
     const h1 = await api<AssetListResponse>('/api/assets?timeframe=1h');
     expect(h1.totalVolume).toBeGreaterThan(0);

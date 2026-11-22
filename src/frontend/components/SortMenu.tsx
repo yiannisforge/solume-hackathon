@@ -1,9 +1,9 @@
 import { useCallback, useEffect, useRef, useState, type KeyboardEvent } from 'react';
-import { TIMEFRAME_LABEL_SHORT, hasTokenMarket, poolSortKey, poolSortOf, type SortDirection, type Timeframe, type VenueSortKind } from '../../shared/domain';
+import { TIMEFRAME_LABEL_SHORT, hasTokenChange, hasTokenMarket, poolSortKey, poolSortOf, type SortDirection, type Timeframe, type VenueSortKind } from '../../shared/domain';
 import { dexFamilyName } from '../../shared/eligibility';
 import { QUOTE_KINDS, TRACKED_FAMILIES, type QuoteKind, type TrackedFamily } from '../../shared/venues';
 import { useTokenMarket, type TokenMarketView } from '../lib/dexes';
-import { tokenWindowUnavailable } from '../lib/timeframes';
+import { tokenChangeUnavailable, tokenVolumeUnavailable } from '../lib/timeframes';
 import { Icon } from './Icon';
 import { Popover } from './Popover';
 
@@ -19,7 +19,6 @@ export interface SortOption {
 }
 
 /** Sorts on token-market figures: only at the windows the token-market source exposes. */
-const TOKEN_SORTS: ReadonlySet<string> = new Set(['volume', 'change']);
 
 const ASSET_SORTS: readonly { key: string; label: (tf: string) => string; naturalDirection: SortDirection }[] = [
   { key: 'volume', label: (tf) => `${tf} token volume`, naturalDirection: 'desc' },
@@ -56,7 +55,9 @@ export function sortOptions(timeframe: Timeframe, dexes: readonly TrackedFamily[
     label: s.label(tf),
     group: 'Asset',
     naturalDirection: s.naturalDirection,
-    ...(TOKEN_SORTS.has(s.key) && !hasTokenMarket(timeframe, tm.provider) ? { unavailable: tokenWindowUnavailable(timeframe, tm) } : {}),
+    // Token volume needs the provider's own window; token change also exists where Solume computes it (Jupiter 15M / 30M).
+    ...(s.key === 'volume' && !hasTokenMarket(timeframe, tm.provider) ? { unavailable: tokenVolumeUnavailable(timeframe, tm) } : {}),
+    ...(s.key === 'change' && !hasTokenChange(timeframe, tm.provider) ? { unavailable: tokenChangeUnavailable(timeframe, tm) } : {}),
   }));
   const group = `Pool metrics · ${tf} · ${scopeText(dexes)}`;
   for (const quote of QUOTE_KINDS.filter((q) => quotes.includes(q))) {

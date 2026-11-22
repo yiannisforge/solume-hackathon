@@ -168,7 +168,7 @@ describe('Markets UI (cards)', () => {
     expect(withSource).toContain('a single pool can show more than the token figure over a short window');
     expect(card('1h', asset({ volume: 5_000, headlineAt: sourceAt + 1_000, headlineSourceAt: sourceAt }))).toContain('at 1H the DEX&#x27;s own rolling figure at the pool&#x27;s last refresh'); // apostrophes are HTML-escaped
     expect(withSource).toContain('Neither is adjusted to the other');
-    expect(tokenVolumeTip('1h', { provider: 'jupiter', label: 'Jupiter', timeframes: ['5m', '1h', '6h', '24h'] }, { headlineAt: null, headlineSourceAt: null }, false)).toBe("1H token volume: Jupiter's figure for the last 1H (Jupiter's rolling window).");
+    expect(tokenVolumeTip('1h', { provider: 'jupiter', label: 'Jupiter', timeframes: ['5m', '1h', '6h', '24h'], changeTimeframes: ['5m', '15m', '30m', '1h', '6h', '24h'] }, { headlineAt: null, headlineSourceAt: null }, false)).toBe("1H token volume: Jupiter's figure for the last 1H (Jupiter's rolling window).");
     const d24 = card('24h', asset({ volume: 14_250_000, priceChange: 1.2 }));
     expect(d24).toContain('$14.3m');
     expect(d24).toContain('+1.20%');
