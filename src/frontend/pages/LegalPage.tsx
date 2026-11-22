@@ -68,6 +68,17 @@ export function LegalPage() {
           terms, and the display of data on Solume grants you no licence to redistribute it.
         </p>
 
+        <h2>Data sources and attribution</h2>
+        <p>
+          Token prices, volume and price changes are provided by Jupiter (
+          <a href="https://jup.ag/" target="_blank" rel="noopener noreferrer">
+            Powered by Jupiter
+          </a>
+          ). Liquidity-pool data comes from Meteora’s public data API. Where shown, US stock reference prices, sessions and bars come from Alpaca
+          Markets. Token settings such as transfer fees are read from public Solana RPC endpoints, and the list of genuine tokens from issuer
+          catalogues and independent registries. Each figure’s source and measurement window are described on the About page.
+        </p>
+
         <h2>Tips</h2>
         <p>
           The Support page offers a way to tip the operator. Tips are voluntary gifts, are not payments for goods or services, buy nothing and are not

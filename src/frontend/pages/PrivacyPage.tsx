@@ -20,9 +20,9 @@ export function PrivacyPage() {
 
         <h2>What Solume is</h2>
         <p>
-          Solume is a free, read-only market-analytics website. It has no accounts, no sign-in, no wallet connection and no forms. It sets no cookies and
-          stores nothing in your browser. Your browser talks only to Solume’s own server for market data; it never calls Jupiter, Meteora, Alpaca or a
-          Solana RPC node directly.
+          Solume is a free, read-only market-analytics website. It has no accounts, no sign-in, no wallet connection and no forms. Solume itself sets no
+          cookies and stores nothing in your browser. Your browser talks only to Solume’s own server for market data; it never calls Jupiter, Meteora,
+          Alpaca or a Solana RPC node directly.
         </p>
 
         <h2>What is processed</h2>
@@ -30,9 +30,14 @@ export function PrivacyPage() {
           <li>
             <strong>Server logs.</strong> Solume runs on Cloudflare. Each request to the site or its API is logged by Cloudflare with the usual request
             metadata (IP address, user agent, the address requested, time, response status). Solume’s own application code does not log IP addresses.
-            These logs are used to keep the service running, to protect it from abuse (per-address request limits) and to diagnose faults. They are
-            retained by Cloudflare for its Workers Logs retention period (currently a matter of days) and then deleted. Legal basis: legitimate
-            interests (security and operation of the service).
+            These logs are used to keep the service running, to protect it from abuse (per-address request limits, counted by Cloudflare in
+            one-minute windows) and to diagnose faults. They are retained by Cloudflare for its Workers Logs retention period (up to 7 days on
+            Solume’s plan) and then deleted. Legal basis: legitimate interests (security and operation of the service).
+          </li>
+          <li>
+            <strong>Security cookies.</strong> Cloudflare, which protects the site, may set a short-lived, strictly necessary security cookie when its
+            bot protection is active or after you complete a check (for example <code>__cf_bm</code> or <code>cf_clearance</code>). It is used only
+            to tell people from automated traffic; Solume does not read it. Legal basis: legitimate interests (security of the service).
           </li>
           <li>
             <strong>Visitor analytics.</strong> Solume uses Cloudflare Web Analytics to see how many people use it, which pages they view, where traffic
