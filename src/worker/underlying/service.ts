@@ -15,8 +15,8 @@
  */
 import { TIMEFRAME_MS, type Timeframe } from '../../shared/domain';
 import type { RangeSession, UnderlyingRangeView } from '../../shared/ranges';
-import type { MarketStatusResponse, UnderlyingUnavailable, UnderlyingView, UsSession } from '../../shared/underlying';
-import { divergenceKind, divergencePct, marketLabel, sessionLabel } from '../../shared/underlying';
+import type { DivergenceBasis, MarketStatusResponse, UnderlyingUnavailable, UnderlyingView, UsSession } from '../../shared/underlying';
+import { DIVERGENCE_MAX_GAP_MS, divergenceKind, divergencePct, marketLabel, sessionLabel } from '../../shared/underlying';
 import type { Logger } from '../lib/log';
 import { errorMessage } from '../lib/log';
 import { ProviderError, RateLimitedError } from '../lib/http';
@@ -756,8 +756,13 @@ export class UnderlyingService {
     return { result, session: sess };
   }
 
-  /** The public view for one asset: mapping + current state + the live token price. */
-  view(m: UnderlyingMapping, token: { price: number | null; at: number | null } | null, now = this.deps.now()): UnderlyingView {
+  /**
+   * The public view for one asset: mapping + current state + the token price. A premium / discount is shown only
+   * when it describes one moment: the token price must be current (`freshUntil`), and a live reference must have been
+   * observed within DIVERGENCE_MAX_GAP_MS of it. A 15-minute-delayed SIP reference is compared as "delayed" (no risk
+   * grade); a closed market's last close as "last close" (weekends and holidays included).
+   */
+  view(m: UnderlyingMapping, token: { price: number | null; at: number | null; freshUntil?: number } | null, now = this.deps.now()): UnderlyingView {
     const base: UnderlyingView = {
       symbol: m.symbol,
       name: m.name,
@@ -793,7 +798,11 @@ export class UnderlyingService {
     const at = token?.at ?? null;
     const pct = price !== null && at !== null ? divergencePct(price, r.reference.price) : null;
     if (pct === null) return { ...view, unavailable: 'no_token_price' };
-    return { ...view, divergence: { pct, kind: divergenceKind(pct), comparison: r.reference.isClose ? 'TOKEN / LAST CLOSE' : 'TOKEN / UNDERLYING', tokenPrice: price!, tokenAt: at! } };
+    if (token?.freshUntil !== undefined && token.freshUntil < now) return { ...view, unavailable: 'stale_token_price' };
+    const basis: DivergenceBasis = r.reference.isClose ? 'close' : r.reference.kind === 'delayed_sip_quote' ? 'delayed' : 'live';
+    if (basis === 'live' && Math.abs(at! - r.reference.at) > DIVERGENCE_MAX_GAP_MS) return { ...view, unavailable: 'unaligned_times' };
+    const comparison = basis === 'close' ? 'TOKEN / LAST CLOSE' : basis === 'delayed' ? 'TOKEN / DELAYED UNDERLYING' : 'TOKEN / UNDERLYING';
+    return { ...view, divergence: { pct, kind: divergenceKind(pct), comparison, basis, tokenPrice: price!, tokenAt: at!, referenceAt: r.reference.at } };
   }
 
   marketStatus(now = this.deps.now()): MarketStatusResponse {

@@ -172,7 +172,7 @@ export function buildResearchRows(input: CaptureInput): { rows: ResearchRow[]; m
     if (!m.priced || !m.providerSymbol) continue;
     const tok = input.live.tokens[a.mint];
     const tokenPrice = tok?.stats?.priceUsd ?? null;
-    const view = input.underlying.view(m, tokenPrice !== null && tok ? { price: tokenPrice, at: tok.at } : null, input.now);
+    const view = input.underlying.view(m, tokenPrice !== null && tok ? { price: tokenPrice, at: tok.at, ...(tok.freshUntil !== undefined ? { freshUntil: tok.freshUntil } : {}) } : null, input.now);
     const pools = input.poolsByMint.get(a.mint) ?? [];
     const sol = bestPool(input.live, a.mint, 'SOL', pools);
     const usdc = bestPool(input.live, a.mint, 'USDC', pools);

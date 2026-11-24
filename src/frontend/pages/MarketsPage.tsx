@@ -178,7 +178,7 @@ export function MarketsPage() {
     : quotes.join(' + ');
   const setDexes = (next: TrackedFamily[]) => setFilter({ dex: dexParam(next, families) });
 
-  const stats = first?.status === 'ok' && first.stats ? { total: first.total, totalVolume: first.stats.totalVolume, liveCount: first.stats.liveCount } : null;
+  const stats = first?.status === 'ok' && first.stats ? { total: first.total, totalVolume: first.stats.totalVolume, ...(first.stats.volumeCount !== undefined ? { volumeCount: first.stats.volumeCount } : {}), liveCount: first.stats.liveCount } : null;
 
   return (
     <div className="page markets">

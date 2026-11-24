@@ -43,7 +43,11 @@ export type UnderlyingUnavailable =
   | 'symbol_unverified'
   | 'corporate_action'
   | 'price_jump'
-  | 'no_token_price';
+  | 'no_token_price'
+  /** The token price is past its scheduled freshness: no current comparison is possible. */
+  | 'stale_token_price'
+  /** The token price and a live underlying reference were observed more than DIVERGENCE_MAX_GAP_MS apart. */
+  | 'unaligned_times';
 
 export interface UnderlyingReferenceView {
   price: number;
@@ -61,16 +65,30 @@ export interface UnderlyingReferenceView {
 
 export type DivergenceKind = 'premium' | 'discount' | 'parity';
 
+/**
+ * What the token price is compared with: a live reference observed within DIVERGENCE_MAX_GAP_MS of the token price;
+ * a delayed one (SIP, 15 minutes behind by construction: shown, never graded with live risk bands); or the last
+ * close while the exchange is not in a live session (weekends and holidays included).
+ */
+export type DivergenceBasis = 'live' | 'delayed' | 'close';
+
 export interface DivergenceView {
   /** ((tokenPrice / referencePrice) − 1) × 100. */
   pct: number;
   kind: DivergenceKind;
-  /** "TOKEN / UNDERLYING" during a live session, "TOKEN / LAST CLOSE" against a carried-over close. */
-  comparison: 'TOKEN / UNDERLYING' | 'TOKEN / LAST CLOSE';
-  /** Token price used (live Jupiter headline) and when it was fetched. */
+  /** "TOKEN / UNDERLYING" (live), "TOKEN / DELAYED UNDERLYING" (15-min delayed SIP), "TOKEN / LAST CLOSE" (closed market). */
+  comparison: 'TOKEN / UNDERLYING' | 'TOKEN / DELAYED UNDERLYING' | 'TOKEN / LAST CLOSE';
+  /** Absent in responses of earlier versions (read as live / close from `comparison`). */
+  basis?: DivergenceBasis;
+  /** Token price used (live headline) and when it was fetched. */
   tokenPrice: number;
   tokenAt: number;
+  /** When the reference it was compared with was observed (same as reference.at). */
+  referenceAt?: number;
 }
+
+/** A live comparison needs the token price and the reference observed at most this far apart. */
+export const DIVERGENCE_MAX_GAP_MS = 5 * 60_000;
 
 export interface UnderlyingView {
   /** Underlying ticker (provider symbol) or null when nothing listed is tracked. */
@@ -183,6 +201,8 @@ export const UNAVAILABLE_TEXT: Record<UnderlyingUnavailable, string> = {
   corporate_action: 'Corporate action in effect (split): divergence withheld until a safe comparison is possible',
   price_jump: 'The underlying moved implausibly versus its previous close: divergence withheld pending verification',
   no_token_price: 'No live token price to compare',
+  stale_token_price: 'The token price is not current (its scheduled refresh is overdue): no premium or discount is shown until it is',
+  unaligned_times: 'The token price and the underlying reference were observed more than 5 minutes apart: comparing them would not describe one moment',
 };
 
 // ---- Divergence-risk classification (provisional heuristics) -----------------------------
@@ -202,8 +222,8 @@ export interface DivergenceRisk {
   /** Badge text (null for level none). */
   label: string | null;
   tone: DivergenceRiskTone;
-  /** live = a current reference for the session; close = the last close while the market is closed. */
-  basis: 'live' | 'close';
+  /** live = a current reference for the session; delayed = a 15-minute-delayed reference (never graded); close = the last close while the market is closed. */
+  basis: DivergenceBasis;
   /** Absolute divergence in percent. */
   magnitude: number;
 }
@@ -225,16 +245,28 @@ export const CLOSE_RISK_BANDS: { from: number; level: DivergenceRiskLevel; label
   { from: 0, level: 'none', label: null, tone: 'muted' },
 ];
 
-/** Classify a divergence by its ABSOLUTE size and the kind of reference it was measured against. */
-export function divergenceRisk(pct: number, againstClose: boolean): DivergenceRisk {
+/**
+ * Classify a divergence by its ABSOLUTE size and the kind of reference it was measured against. A delayed reference is
+ * never graded: a gap against a price 15 minutes old says nothing about current convergence risk.
+ */
+export function divergenceRisk(pct: number, basis: DivergenceBasis | boolean): DivergenceRisk {
+  const b: DivergenceBasis = basis === true ? 'close' : basis === false ? 'live' : basis;
   const magnitude = Math.abs(pct);
-  const bands = againstClose ? CLOSE_RISK_BANDS : LIVE_RISK_BANDS;
-  const band = bands.find((b) => magnitude >= b.from) ?? bands[bands.length - 1]!;
-  return { level: band.level, label: band.label, tone: band.tone, basis: againstClose ? 'close' : 'live', magnitude };
+  if (b === 'delayed') return { level: 'none', label: null, tone: 'muted', basis: b, magnitude };
+  const bands = b === 'close' ? CLOSE_RISK_BANDS : LIVE_RISK_BANDS;
+  const band = bands.find((x) => magnitude >= x.from) ?? bands[bands.length - 1]!;
+  return { level: band.level, label: band.label, tone: band.tone, basis: b, magnitude };
+}
+
+/** The basis of a divergence (responses of earlier versions carry no `basis`). */
+export function divergenceBasis(d: Pick<DivergenceView, 'basis' | 'comparison'>): DivergenceBasis {
+  return d.basis ?? (d.comparison === 'TOKEN / LAST CLOSE' ? 'close' : d.comparison === 'TOKEN / DELAYED UNDERLYING' ? 'delayed' : 'live');
 }
 
 export const DIVERGENCE_TOOLTIP = {
   live: 'Premium means the token is trading above the underlying reference price. Discount means it is trading below. This does not predict which price will move — the token, the underlying, or both may adjust as prices converge.',
+  delayed:
+    'Premium means the token is trading above the underlying reference price. Discount means it is trading below. The reference here is a SIP quote delayed by 15 minutes, so the gap compares the current token price with the underlying as it was 15 minutes ago: shown for context, without a convergence-risk grade.',
   close:
     'Premium means the token is trading above the underlying reference price. Discount means it is trading below. This does not predict which price will move — the token, the underlying, or both may adjust as prices converge. When the underlying market is closed, the comparison uses its last available closing price. New information may cause the underlying itself to move when trading resumes.',
 } as const;

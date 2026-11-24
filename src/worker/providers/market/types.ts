@@ -101,6 +101,8 @@ export interface TokenMarketStats {
   volumeInconsistent?: Timeframe[];
   /** Windows withheld because the provider last updated the token longer ago than the window (Jupiter). */
   volumeStale?: Timeframe[];
+  /** Price changes withheld for the same reason: the provider's figure describes an interval that has already ended (Jupiter). */
+  changeStale?: Timeframe[];
 }
 
 /** A token-market provider adapter: maps one vendor into TokenMarketStats; nothing vendor-specific leaves it. */

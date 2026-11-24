@@ -4,11 +4,15 @@ import { changeClass } from '../lib/format';
 
 interface Props {
   points: SparkPoint[];
+  /** The time window to draw on: each point at its real time (a series that stops early leaves the gap visible). */
+  window?: { start: number; end: number };
   width?: number;
   height?: number;
   /** Colour by the overall movement shown elsewhere on the card (the displayed change); derived from the series when absent. */
   trend?: 'up' | 'down' | 'flat';
 }
+
+const hms = (ms: number) => new Date(ms).toISOString().slice(11, 19);
 
 /** Overall movement of a series by the same rounding rule as the displayed change (first → last, in %). */
 export function seriesTrend(points: SparkPoint[]): 'up' | 'down' | 'flat' {
@@ -22,7 +26,8 @@ export function seriesTrend(points: SparkPoint[]): 'up' | 'down' | 'flat' {
  * Tiny SVG trend line — direction only, no axes. The drawing stretches to its box (the trend
  * box is wider on phones) while the stroke and the endpoint keep their size.
  */
-export function Sparkline({ points, width = 96, height = 28, trend }: Props) {
+export function Sparkline({ points: all, width = 96, height = 28, trend, window }: Props) {
+  const points = window ? all.filter((p) => p[0] >= window.start && p[0] <= window.end + 60_000) : all;
   if (points.length < 2) {
     return (
       <span className="spark-empty" title="Collecting price history">
@@ -32,8 +37,9 @@ export function Sparkline({ points, width = 96, height = 28, trend }: Props) {
   }
   const xs = points.map((p) => p[0]);
   const ys = points.map((p) => p[1]);
-  const minX = Math.min(...xs);
-  const spanX = Math.max(...xs) - minX || 1;
+  // On a time window the x axis is the window itself (never stretched to the samples); without one, first → last sample.
+  const minX = window ? window.start : Math.min(...xs);
+  const spanX = (window ? Math.max(window.end, Math.max(...xs)) : Math.max(...xs)) - minX || 1;
   const minY = Math.min(...ys);
   const rangeY = Math.max(...ys) - minY;
   // A minimum vertical span (0.2% of price) keeps near-flat series visually flat.
@@ -64,15 +70,17 @@ export function Sparkline({ points, width = 96, height = 28, trend }: Props) {
  * The card's price-trend chart: a small labelled box, coloured by the selected
  * timeframe's movement (green up, red down, amber flat), tied to that timeframe.
  */
-export function TrendBox({ points, timeframeLabel, trend }: { points: SparkPoint[]; timeframeLabel: string; trend?: 'up' | 'down' | 'flat' }) {
+export function TrendBox({ points, timeframeLabel, trend, window }: { points: SparkPoint[]; timeframeLabel: string; trend?: 'up' | 'down' | 'flat'; window?: { start: number; end: number } }) {
   const cls = trend ?? seriesTrend(points);
   const tm = useTokenMarket();
+  const span = points.length > 0 ? `
+${points.length} samples, ${hms(points[0]![0])}–${hms(points[points.length - 1]![0])} UTC (each at the time ${tm.label}'s price was fetched; nothing is drawn where there is no sample)` : '';
   return (
-    <div className={`trend-box trend-${cls}`} title={`Price over the last ${timeframeLabel} (${tm.label} price samples); colour follows ${trend ? `the ${timeframeLabel} change` : 'the samples drawn'}`}>
+    <div className={`trend-box trend-${cls}`} title={`Price over the last ${timeframeLabel} (${tm.label} price samples); colour follows ${trend ? `the ${timeframeLabel} change` : 'the samples drawn'}${span}`}>
       <span className="trend-label">
         Price trend <span className="trend-tf">{timeframeLabel}</span>
       </span>
-      <Sparkline points={points} width={120} height={26} trend={cls} />
+      <Sparkline points={points} width={120} height={26} trend={cls} {...(window ? { window } : {})} />
     </div>
   );
 }

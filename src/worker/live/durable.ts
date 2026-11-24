@@ -251,7 +251,7 @@ export class LiveMarket extends DurableObject<Env> {
     const out: Record<string, UnderlyingView> = {};
     for (const m of mappings) {
       const t = res.tokens[m.mint];
-      out[m.mint] = this.underlying.view(m, t?.stats?.priceUsd ? { price: t.stats.priceUsd, at: t.at } : null, now);
+      out[m.mint] = this.underlying.view(m, t?.stats?.priceUsd ? { price: t.stats.priceUsd, at: t.at, ...(t.freshUntil !== undefined ? { freshUntil: t.freshUntil } : {}) } : null, now);
     }
     return out;
   }

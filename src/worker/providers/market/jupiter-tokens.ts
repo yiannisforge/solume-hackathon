@@ -91,6 +91,12 @@ export function staleWindows(volume: Readonly<Record<Timeframe, number | null>>,
   return NESTED.filter((tf) => (volume[tf] ?? 0) > 0 && capturedAt - providerUpdatedAt > WINDOW_MS[tf]);
 }
 
+/** Price-change windows Jupiter's last update no longer reaches (update older than the window). */
+export function staleChanges(change: Readonly<Record<Timeframe, number | null>>, providerUpdatedAt: number | null, capturedAt: number): Timeframe[] {
+  if (providerUpdatedAt === null) return [];
+  return NESTED.filter((tf) => change[tf] !== null && capturedAt - providerUpdatedAt > WINDOW_MS[tf]);
+}
+
 export function normalizeJupiterStats(raw: unknown, capturedAt: number): TokenMarketStats | null {
   const parsed = tokenSchema.safeParse(raw);
   if (!parsed.success || !isSolanaAddress(parsed.data.id)) return null;
@@ -110,6 +116,10 @@ export function normalizeJupiterStats(raw: unknown, capturedAt: number): TokenMa
   const providerUpdatedAt = parseTime(t.updatedAt);
   const stale = staleWindows(volume, providerUpdatedAt, capturedAt);
   for (const tf of stale) volume[tf] = null;
+  // A price change whose window ended before the provider's last update describes an earlier interval, not the last
+  // 5M / 1H / …: withheld like the volume (never shown as the current window's change, never replaced by another).
+  const changeStale = staleChanges(priceChange, providerUpdatedAt, capturedAt);
+  for (const tf of changeStale) priceChange[tf] = null;
   const inconsistent = inconsistentWindows(volume);
   for (const tf of inconsistent) volume[tf] = null;
   return {
@@ -124,6 +134,7 @@ export function normalizeJupiterStats(raw: unknown, capturedAt: number): TokenMa
     iconUrl: t.icon && /^https:\/\/\S+$/.test(t.icon) ? t.icon : null,
     ...(inconsistent.length > 0 ? { volumeInconsistent: inconsistent } : {}),
     ...(stale.length > 0 ? { volumeStale: stale } : {}),
+    ...(changeStale.length > 0 ? { changeStale } : {}),
   };
 }
 

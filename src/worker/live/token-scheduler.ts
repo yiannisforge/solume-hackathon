@@ -117,6 +117,11 @@ const CANDLE_ATTEMPTS = 3;
 const CANDLE_RETRY_MS = 30_000;
 
 /** What the live service serves per token: the latest snapshot of the active provider, with its fetch time. */
+/** Is a token snapshot current (within its scheduled refresh + grace; 60 s when it carries no schedule)? */
+export function tokenFresh(t: Pick<LiveToken, 'at' | 'freshUntil'>, now: number): boolean {
+  return (t.freshUntil ?? t.at + 60_000) >= now;
+}
+
 export interface LiveToken {
   /** When Solume fetched it. */
   at: number;

@@ -104,12 +104,16 @@ export interface AssetListItem {
    * figure for the window came from an update older than the window (withheld, never corrected).
    */
   volumeIssue?: 'source_inconsistent' | 'source_stale' | null;
+  /** Why the selected timeframe's price change is withheld: the provider's figure describes an interval that has ended. */
+  changeIssue?: 'source_stale' | null;
   /** Number of eligible SOL/USDC pools (structural). */
   poolCount: number;
   dexes: DexPresence[];
   /** Live volume split for the selected timeframe; null when not requested (beyond the visible page). */
   split: VolumeSplitView | null;
   sparkline: SparkPoint[];
+  /** The time window the sparkline is drawn on ([now − timeframe, now], ms): points sit at their real times, a gap stays a gap. */
+  sparklineWindow?: { start: number; end: number };
   transferFee: TransferFeeView | null;
   /** Best LP Activity Score among the asset's SOL-quoted Meteora pools for the selected timeframe; null = none scoreable. */
   bestLpSol: BestLpView | null;
@@ -174,6 +178,11 @@ export interface AssetListResponse {
   /** Σ live headline volume for the timeframe over matching assets (only those with live data). */
   /** null at a timeframe the token-market source has no window for (15M / 30M): unavailable, never estimated. */
   totalVolume: number | null;
+  /**
+   * How many assets totalVolume sums: matching assets with a current snapshot AND a figure for the window. A withheld or
+   * unavailable figure is left out (never counted as $0). Absent in responses of earlier versions.
+   */
+  volumeCount?: number;
   /** Matching assets whose headline is live. */
   liveCount: number;
   /** LP scores are ranked (false while the scoring universe is warming up: every score is —). */

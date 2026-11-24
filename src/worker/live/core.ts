@@ -37,6 +37,8 @@ import { BUCKET_S, DAMM_V2, DLMM, MINTS_PER_LIST_CALL, applyMeteoraWindows, fetc
 import type { LiveToken } from './token-scheduler';
 import { PriceSampleStore } from './price-samples';
 import type { PriceRangesView } from '../../shared/ranges';
+import type { SparkPoint } from '../../shared/api-types';
+import { sparklineFor } from '../services/price-series';
 import { orcaPoolSource } from '../providers/pools/orca-pools';
 import { raydiumPoolSource } from '../providers/pools/raydium-pools';
 import type { KnownPool } from '../providers/pools/types';
@@ -184,6 +186,8 @@ export interface LiveResponse {
   pools: Record<string, LivePool>;
   /** Eligible pools a source listed that the request did not (to store as structure). */
   discovered: NormalizedPool[];
+  /** With `ranges`: each requested token's price trend for request.tf from the in-memory samples (absent: none held). */
+  trends?: Record<string, SparkPoint[]>;
   /** LP Activity Score of the requested pools for request.tf, each ranked within its own DEX family's scoreable live pools. */
   lp: Record<string, LpScore>;
   /**
@@ -531,6 +535,24 @@ export class LiveMarketCore {
     this.lastPublish = { at: now, generation: this.generation, reason, rankMs: Date.now() - t0 };
     this.rankingPass = { at: now, ms: this.lastPublish.rankMs, tfs: [...TIMEFRAMES], refreshed: this.poolPass?.refreshed ?? {} };
   }
+
+  /**
+   * A token's price trend for a timeframe from its samples (≤ 36 points, each at its fetch time). Cached until a new
+   * sample arrives or the window moves into the next downsampling bucket (timeframe / 36), so page reads do not
+   * re-downsample a day of samples per token; the points themselves are never altered or extended.
+   */
+  private trendOf(mint: string, tf: Timeframe, now: number): SparkPoint[] | null {
+    const s = this.samples.samples(mint);
+    if (s.length === 0) return null;
+    const key = `${s[s.length - 1]![0]}:${s.length}:${Math.floor(now / (TIMEFRAME_MS[tf] / 36))}`;
+    const hit = this.trendCache.get(`${mint}:${tf}`);
+    if (hit && hit.key === key) return hit.points;
+    const points = sparklineFor(windowSlice(s, now - TIMEFRAME_MS[tf], now + 60_000) as SparkPoint[], tf, now);
+    this.trendCache.set(`${mint}:${tf}`, { key, points });
+    return points;
+  }
+
+  private readonly trendCache = new Map<string, { key: string; points: SparkPoint[] }>();
 
   /** A pool as requests and rankings see it: the state published last, on-chain windows as overlaid at that publish. */
   private viewOf(p: LivePool): LivePool {
@@ -1005,9 +1027,17 @@ export class LiveMarketCore {
     const bestLp = minFees > 0 ? Object.fromEntries(Object.entries(bestByVenue).flatMap(([mint, byFamily]) => (byFamily[LP_UNIVERSE_FAMILY] ? [[mint, byFamily[LP_UNIVERSE_FAMILY]]] : []))) : universe.best;
     // Timeframe highs / lows of the requested tokens from the observed price samples (the rolling window ends now).
     let ranges: Record<string, PriceRangesView> | undefined;
+    // …and their price trends from the SAME samples (each at the time its token snapshot was fetched; the newest one is
+    // the headline price), downsampled to ≤ 36 points, never extended to "now" or padded with a synthetic point.
+    let trends: Record<string, SparkPoint[]> | undefined;
     if (req.ranges) {
       ranges = {};
-      for (const m of req.tokens) ranges[m] = { onchain: this.samples.range(m, now - TIMEFRAME_MS[req.tf], now, now), underlying: null };
+      trends = {};
+      for (const m of req.tokens) {
+        ranges[m] = { onchain: this.samples.range(m, now - TIMEFRAME_MS[req.tf], now, now), underlying: null };
+        const tr = this.trendOf(m, req.tf, now);
+        if (tr) trends[m] = tr;
+      }
     }
     return {
       now,
@@ -1015,6 +1045,7 @@ export class LiveMarketCore {
       tokens,
       pools,
       ...(ranges ? { ranges } : {}),
+      ...(trends ? { trends } : {}),
       discovered,
       lp,
       feesByPool,
@@ -1571,6 +1602,20 @@ interface MetricEntry {
 }
 
 const QUOTES = new Set([USDC_MINT, WSOL_MINT]);
+
+/** The time-ordered samples within [start, end] (binary search: a page's trends never scan 24 h of samples per token). */
+export function windowSlice<T extends readonly [number, number]>(s: readonly T[], start: number, end: number): readonly T[] {
+  let lo = 0;
+  let hi = s.length;
+  while (lo < hi) {
+    const mid = (lo + hi) >>> 1;
+    if (s[mid]![0] < start) lo = mid + 1;
+    else hi = mid;
+  }
+  let j = lo;
+  while (j < s.length && s[j]![0] <= end) j++;
+  return s.slice(lo, j);
+}
 /** Timeframes built from Meteora's 5-minute history (one call serves all four). */
 const HISTORY_TFS = TIMEFRAMES.filter((tf) => HISTORY_WINDOW[tf] !== undefined);
 const numOr = (v: unknown): number | null => (typeof v === 'number' && Number.isFinite(v) ? v : null);

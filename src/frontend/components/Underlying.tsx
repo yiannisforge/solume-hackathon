@@ -1,6 +1,6 @@
 import { useEffect, useId, useRef, useState, type ReactNode } from 'react';
 import type { UnderlyingView } from '../../shared/underlying';
-import { DIVERGENCE_TOOLTIP, RISK_TOOLTIP, UNAVAILABLE_TEXT, US_SESSION_LABEL, divergenceRisk } from '../../shared/underlying';
+import { DIVERGENCE_TOOLTIP, RISK_TOOLTIP, UNAVAILABLE_TEXT, US_SESSION_LABEL, divergenceBasis, divergenceRisk } from '../../shared/underlying';
 import { useSecond } from '../hooks/useNow';
 import { formatPct, formatPrice } from '../lib/format';
 import { compactAge, etStamp, localClock } from '../lib/time';
@@ -20,6 +20,8 @@ const SHORT_REASON: Record<NonNullable<UnderlyingView['unavailable']>, string> =
   corporate_action: 'Corporate action: withheld',
   price_jump: 'Implausible move: withheld',
   no_token_price: 'No live token price',
+  stale_token_price: 'Token price not current',
+  unaligned_times: 'Prices from different moments',
 };
 
 const DIVERGENCE_WORD = { premium: 'PREMIUM', discount: 'DISCOUNT', parity: 'PARITY' } as const;
@@ -84,8 +86,10 @@ export function UnderlyingBlock({ u, tokenLive }: { u: UnderlyingView; tokenLive
   ]
     .filter(Boolean)
     .join('\n');
-  const risk = div ? divergenceRisk(div.pct, closeRef) : null;
-  const comparison = closeRef ? 'Token / last close' : 'Token / underlying';
+  // Live, 15-minute-delayed (shown, never graded) or the last close of a closed market (weekends included).
+  const basis = div ? divergenceBasis(div) : closeRef ? 'close' : ref?.kind === 'delayed_sip_quote' ? 'delayed' : 'live';
+  const risk = div ? divergenceRisk(div.pct, basis) : null;
+  const comparison = basis === 'close' ? 'Token / last close' : basis === 'delayed' ? 'Token / delayed' : 'Token / underlying';
   return (
     <dl className={`card-under ${ref ? '' : 'is-empty'}`}>
       <div>
@@ -100,9 +104,9 @@ export function UnderlyingBlock({ u, tokenLive }: { u: UnderlyingView; tokenLive
       <div className="under-div">
         <dt>
           {comparison}
-          <Tip text={closeRef ? DIVERGENCE_TOOLTIP.close : DIVERGENCE_TOOLTIP.live} ariaLabel={`About ${comparison}`} />
+          <Tip text={DIVERGENCE_TOOLTIP[basis]} ariaLabel={`About ${comparison}`} />
         </dt>
-        <dd className={`num ${div ? 'neutral' : 'muted'}`} title={div ? `((token ${formatPrice(div.tokenPrice)} ÷ reference ${formatPrice(ref!.price)}) − 1) × 100 = ${formatPct(div.pct)}` : undefined}>
+        <dd className={`num ${div ? 'neutral' : 'muted'}`} title={div ? `((token ${formatPrice(div.tokenPrice)} at ${utcStamp(div.tokenAt)} ÷ reference ${formatPrice(ref!.price)} at ${utcStamp(div.referenceAt ?? ref!.at)}) − 1) × 100 = ${formatPct(div.pct)}` : reason ?? undefined}>
           {div ? (
             <>
               {formatPct(div.pct)} <span className="under-kind">{DIVERGENCE_WORD[div.kind]}</span>
@@ -122,6 +126,8 @@ export function UnderlyingBlock({ u, tokenLive }: { u: UnderlyingView; tokenLive
     </dl>
   );
 }
+
+const utcStamp = (ms: number) => `${new Date(ms).toISOString().slice(11, 19)} UTC`;
 
 /** "OPEN · 10:13 ET" / "PRE-MARKET · 08:12 ET" / "ACTIVE · 22:13 ET" (overnight) / "CLOSED". */
 function sessionPhrase(u: UnderlyingView, now: number): string {

@@ -226,7 +226,13 @@ export const AssetCard = memo(function AssetCard({ a, timeframe, lpReady, others
   const sampled = changeWindow && !tokenWindow;
   const unavailable = tokenWindow ? null : tokenVolumeUnavailable(timeframe, tm);
   // Not available at all, or (sampled) not computable yet: a muted dash with the reason, like every missing figure.
-  const changeUnavailable = !changeWindow ? tokenChangeUnavailable(timeframe, tm) : sampled && live && a.priceChange === null ? sampledChangePending(timeframe, tm) : null;
+  const changeUnavailable = !changeWindow
+    ? tokenChangeUnavailable(timeframe, tm)
+    : sampled && live && a.priceChange === null
+      ? sampledChangePending(timeframe, tm)
+      : live && a.changeIssue === 'source_stale'
+        ? `${tf} price change withheld: ${tm.label} last updated this token longer ago than ${tf}, so its ${tf} change describes an earlier interval, not the last ${tf}.`
+        : null;
   const windowText = tokenWindowText(timeframe, tm, a.headlineWindow);
   const changeTitle = sampled ? (a.headlineChangeWindow ? sampledChangeText(timeframe, tm, a.headlineChangeWindow) : sampledChangePending(timeframe, tm)) : `Price change over ${windowText}`;
   const change = live && changeWindow ? changeClass(a.priceChange) : 'flat';
@@ -334,7 +340,7 @@ export const AssetCard = memo(function AssetCard({ a, timeframe, lpReady, others
           <MarketRangeLine range={a.ranges?.underlying} timeframe={timeframe} underlying={a.underlying} now={now} />
         </dl>
         <div className="card-spark">
-          <TrendBox points={a.sparkline} timeframeLabel={tf} {...(live && tokenWindow ? { trend: change } : {})} />
+          <TrendBox points={a.sparkline} timeframeLabel={tf} {...(live && tokenWindow ? { trend: change } : {})} {...(a.sparklineWindow ? { window: a.sparklineWindow } : {})} />
         </div>
         <div className="card-meta">
           <dl className="card-details">

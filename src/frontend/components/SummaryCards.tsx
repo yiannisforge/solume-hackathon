@@ -12,7 +12,25 @@ import { tokenVolumeUnavailable } from '../lib/timeframes';
 export interface SummaryStats {
   total: number;
   totalVolume: number | null;
+  /** Assets the total sums (a current snapshot with a figure for the window); absent from older responses. */
+  volumeCount?: number;
   liveCount: number;
+}
+
+/** What the volume total covers: only current figures; unavailable ones are left out, never counted as $0. */
+function volumeTileText(label: string, stats: SummaryStats | null, about: string): string {
+  if (!stats) return about;
+  const counted = stats.volumeCount ?? stats.liveCount;
+  const withheld = stats.volumeCount !== undefined ? stats.liveCount - stats.volumeCount : 0;
+  const notLive = stats.total - stats.liveCount;
+  return [
+    `Sum of the current ${label} token-level volume for the selected timeframe over ${counted} assets with a current figure.`,
+    withheld > 0 ? `${withheld} live ${withheld === 1 ? 'asset has' : 'assets have'} no figure for this window (withheld or unavailable): left out, not counted as $0.` : null,
+    notLive > 0 ? `${notLive} ${notLive === 1 ? 'asset has' : 'assets have'} no current token snapshot and ${notLive === 1 ? 'is' : 'are'} not included.` : null,
+    about,
+  ]
+    .filter(Boolean)
+    .join(' ');
 }
 
 function Card({ icon, label, value, sub, title, tone, valueClass }: { icon: IconName; label: string; value: string; sub?: React.ReactNode; title: string; tone?: 'violet' | 'cyan'; valueClass?: string }) {
@@ -77,8 +95,8 @@ export function SummaryCards({
         icon="chart"
         label={`${tf} token volume`}
         value={stats && tokenWindow ? formatUsdCompact(stats.totalVolume) : '—'}
-        sub={stats && tokenWindow ? `${tm.label} · ${stats.liveCount} live` : tokenWindow ? 'loading' : 'not available at this window'}
-        title={tokenWindow ? `Sum of the current ${tm.label} token-level volume for the selected timeframe over ${stats?.liveCount ?? 0} assets whose figures are within their scheduled refresh. ${tokenVolumeText(families, tm.label)}` : tokenVolumeUnavailable(timeframe, tm)}
+        sub={stats && tokenWindow ? `${tm.label} · ${stats.volumeCount ?? stats.liveCount} assets` : tokenWindow ? 'loading' : 'not available at this window'}
+        title={tokenWindow ? volumeTileText(tm.label, stats, tokenVolumeText(families, tm.label)) : tokenVolumeUnavailable(timeframe, tm)}
       />
       <Card
         icon="pulse"

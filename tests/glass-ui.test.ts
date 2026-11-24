@@ -64,7 +64,7 @@ describe('summary tiles: four glass cards from the list response and the market 
     const html = render();
     expect(html.match(/class="summary-card/g)).toHaveLength(4);
     expect(html).toContain('<span class="summary-label">Assets</span><span class="summary-value">199</span><span class="summary-sub">all tracked pools</span>');
-    expect(html).toContain('<span class="summary-label">5M token volume</span><span class="summary-value">$348k</span><span class="summary-sub">Jupiter · 150 live</span>');
+    expect(html).toContain('<span class="summary-label">5M token volume</span><span class="summary-value">$348k</span><span class="summary-sub">Jupiter · 150 assets</span>');
     expect(html).toContain('<span class="summary-label">Live now</span><span class="summary-value">150</span><span class="summary-sub">of 199 assets refreshed</span>');
     expect(html).toContain('<span class="summary-label">US markets</span><span class="summary-value is-up">OPEN</span>');
     expect(html).toMatch(/<span class="summary-sub"><span class="mkt-dot is-open" aria-hidden="true"><\/span>NYSE \/ NASDAQ · \d\d:\d\d ET<\/span>/);

@@ -7,7 +7,10 @@
 import { env } from 'cloudflare:workers';
 import { beforeEach, describe, expect, it } from 'vitest';
 import type { AssetListResponse } from '../src/shared/api-types';
-import { CLOSE_RISK_BANDS, DIVERGENCE_TOOLTIP, LIVE_RISK_BANDS, RISK_TOOLTIP, divergenceKind, divergencePct, divergenceRisk, sessionLabel } from '../src/shared/underlying';
+import { CLOSE_RISK_BANDS, DIVERGENCE_MAX_GAP_MS, DIVERGENCE_TOOLTIP, LIVE_RISK_BANDS, RISK_TOOLTIP, divergenceBasis, divergenceKind, divergencePct, divergenceRisk, sessionLabel, type UnderlyingView } from '../src/shared/underlying';
+import { createElement } from 'react';
+import { renderToStaticMarkup } from 'react-dom/server';
+import { UnderlyingBlock } from '../src/frontend/components/Underlying';
 import { createApp } from '../src/worker/api/app';
 import { underlyingFallback, type LiveService } from '../src/worker/api/live-view';
 import { loadConfig } from '../src/worker/config';
@@ -338,6 +341,8 @@ interface Script {
   calendar?: CalendarDay[];
   snapshots?: Record<string, unknown>;
   overnight?: Record<string, unknown>;
+  /** Latest 15-minute-delayed SIP quotes (absent: the feed answers 403, as on the Basic plan). */
+  delayed?: Record<string, unknown>;
   bars?: Record<string, unknown[]>;
   barsSipStatus?: number;
   assets?: Record<string, unknown>;
@@ -369,7 +374,7 @@ function scriptedAlpaca(script: Script, calls: string[] = [], now = () => Date.n
     }
     if (u.pathname === '/v2/stocks/quotes/latest') {
       if (u.searchParams.get('feed') === 'overnight') return script.overnight ? Response.json({ quotes: script.overnight }) : new Response('{"message":"forbidden"}', { status: 403 });
-      if (u.searchParams.get('feed') === 'delayed_sip') return new Response('{"message":"forbidden"}', { status: 403 });
+      if (u.searchParams.get('feed') === 'delayed_sip') return script.delayed ? Response.json({ quotes: script.delayed }) : new Response('{"message":"forbidden"}', { status: 403 });
       return Response.json({ quotes: {} });
     }
     if (u.pathname === '/v2/stocks/trades/latest') return Response.json({ trades: {} });
@@ -874,5 +879,86 @@ describe('API: underlying field, market status and secret handling', () => {
     }
     expect(logged.length).toBeGreaterThan(0);
     expect(logged.join('\n')).not.toContain('SECRET');
+  });
+});
+
+// ---- Premium / discount describes one moment (24 Nov 2026 audit, item 7) ---------------------------------------------
+
+describe('premium / discount: only from a current token price and a reference of the same moment', () => {
+  const TT = mapUnderlying(base());
+  const coreSvc = async (t: number, quoteAt: number, extra: Partial<Script> = {}) => {
+    const script: Script = {
+      snapshots: { TTWO: { latestQuote: { t: iso(quoteAt), bp: 203.8, ap: 203.88, bs: 1, as: 1, z: 'B' }, latestTrade: null, minuteBar: null, dailyBar: bar('2026-10-27', 203.9), prevDailyBar: bar('2026-10-26', 203.69) } },
+      ...extra,
+    };
+    const svc = new UnderlyingService({ client: scriptedAlpaca(script, [], () => t), log: silentLogger, now: () => t, skipProbe: true });
+    await svc.request([TT], { wait: true });
+    await svc.refreshNow();
+    return svc;
+  };
+
+  it('a live reference and a current token price: compared as live, with both times', async () => {
+    const t = et('2026-10-27', '10:13');
+    const svc = await coreSvc(t, t - 8_000);
+    const v = svc.view(TT, { price: 204.41, at: t - 5_000, freshUntil: t + 60_000 }, t);
+    expect(v.divergence).toMatchObject({ basis: 'live', comparison: 'TOKEN / UNDERLYING', tokenAt: t - 5_000, referenceAt: t - 8_000 });
+    expect(v.unavailable).toBeNull();
+  });
+
+  it('a stale token price (its scheduled refresh overdue) is never compared: — with the reason, the reference still shown', async () => {
+    const t = et('2026-10-27', '10:13');
+    const svc = await coreSvc(t, t - 8_000);
+    const v = svc.view(TT, { price: 204.41, at: t - 10 * 60_000, freshUntil: t - 1 }, t);
+    expect(v).toMatchObject({ divergence: null, unavailable: 'stale_token_price', reference: { price: 203.84 } });
+  });
+
+  it('a live reference observed more than 5 minutes from the token price is not compared (different moments)', async () => {
+    const t = et('2026-10-27', '22:13'); // overnight: an indicative quote up to 20 minutes old is a valid reference…
+    const svc = await coreSvc(t, t, { snapshots: { TTWO: { latestQuote: null, latestTrade: null, minuteBar: null, dailyBar: bar('2026-10-27', 203.9), prevDailyBar: bar('2026-10-26', 203.69) } }, overnight: { TTWO: { t: iso(t - 12 * 60_000), bp: 204.5, ap: 204.7, bs: 1, as: 1, z: 'N' } }, bars: { TTWO: [bar('2026-10-27', 203.9)] } });
+    const v = svc.view(TT, { price: 205, at: t, freshUntil: t + 60_000 }, t);
+    expect(v.reference).toMatchObject({ kind: 'overnight_quote' });
+    expect(v).toMatchObject({ divergence: null, unavailable: 'unaligned_times' }); // …but not 12 minutes from the token price
+    expect(DIVERGENCE_MAX_GAP_MS).toBe(5 * 60_000);
+  });
+
+  it('a 15-minute-delayed SIP reference is compared as DELAYED and never graded with live convergence-risk bands', async () => {
+    const t = et('2026-10-27', '10:13');
+    // IEX has nothing current (quote 10 minutes old); the delayed SIP quote carries the reference.
+    const svc = await coreSvc(t, t - 10 * 60_000, { delayed: { TTWO: { t: iso(t - 17 * 60_000), bp: 194, ap: 194.2, bs: 1, as: 1, z: 'C' } } });
+    const v = svc.view(TT, { price: 204.41, at: t, freshUntil: t + 60_000 }, t);
+    expect(v.reference).toMatchObject({ kind: 'delayed_sip_quote' });
+    expect(v.divergence).toMatchObject({ basis: 'delayed', comparison: 'TOKEN / DELAYED UNDERLYING' });
+    expect(Math.abs(v.divergence!.pct)).toBeGreaterThan(4); // a gap that would read EXTREME against a live reference…
+    expect(divergenceRisk(v.divergence!.pct, 'delayed')).toMatchObject({ level: 'none', label: null, basis: 'delayed' }); // …is not graded
+    const html = renderToStaticMarkup(createElement(UnderlyingBlock, { u: v, tokenLive: true }));
+    expect(html).toContain('Token / delayed<');
+    expect(html).not.toMatch(/CONVERGENCE RISK|EXTREME DIVERGENCE/);
+  });
+
+  it('a closed market (weekend) keeps the useful comparison against the last close, labelled, with the last-close bands — never the live warning', async () => {
+    const t = et('2026-10-31', '12:00'); // Saturday
+    const script: Script = { snapshots: { TTWO: { latestQuote: { t: iso(et('2026-10-30', '15:59')), bp: 203.5, ap: 203.6, bs: 1, as: 1, z: 'B' }, latestTrade: null, minuteBar: null, dailyBar: bar('2026-10-30', 203.55), prevDailyBar: bar('2026-10-29', 201) } }, bars: { TTWO: [bar('2026-10-29', 201), bar('2026-10-30', 203.69)] } };
+    const svc = new UnderlyingService({ client: scriptedAlpaca(script, [], () => t), log: silentLogger, now: () => t, skipProbe: true });
+    await svc.request([TT], { wait: true });
+    await svc.refreshNow();
+    const v = svc.view(TT, { price: 214, at: t, freshUntil: t + 60_000 }, t); // +5.1 %
+    expect(v.divergence).toMatchObject({ basis: 'close', comparison: 'TOKEN / LAST CLOSE' });
+    expect(divergenceRisk(v.divergence!.pct, divergenceBasis(v.divergence!))).toMatchObject({ basis: 'close', label: 'HIGH REPRICING RISK' });
+    const html = renderToStaticMarkup(createElement(UnderlyingBlock, { u: v, tokenLive: true }));
+    expect(html).toContain('Token / last close');
+    expect(html).not.toMatch(/CONVERGENCE RISK|EXTREME DIVERGENCE/);
+  });
+
+  it('the card says why there is no premium: a stale token price, or prices from different moments', () => {
+    const u = (unavailable: UnderlyingView['unavailable']): UnderlyingView =>
+      ({ symbol: 'TTWO', name: null, type: null, market: 'XNAS', marketLabel: 'NASDAQ', currency: 'USD', session: 'core', sessionLabel: 'NASDAQ · CORE', sessionDate: '2026-10-27', reference: { price: 203.84, at: Date.now() - 8_000, kind: 'quote_mid', feed: 'iex', sourceLabel: 'IEX reference', sessionDate: '2026-10-27', isClose: false }, divergence: null, unavailable, provenance: null }) as unknown as UnderlyingView;
+    expect(renderToStaticMarkup(createElement(UnderlyingBlock, { u: u('stale_token_price'), tokenLive: true }))).toContain('The token price is not current');
+    expect(renderToStaticMarkup(createElement(UnderlyingBlock, { u: u('unaligned_times'), tokenLive: true }))).toContain('more than 5 minutes apart');
+  });
+
+  it('divergenceBasis reads responses of earlier versions (no basis field) from their comparison label', () => {
+    expect(divergenceBasis({ comparison: 'TOKEN / LAST CLOSE' })).toBe('close');
+    expect(divergenceBasis({ comparison: 'TOKEN / UNDERLYING' })).toBe('live');
+    expect(divergenceRisk(3, false).basis).toBe('live'); // the boolean form still works
   });
 });

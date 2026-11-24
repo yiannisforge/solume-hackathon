@@ -743,7 +743,8 @@ export function AboutPage() {
                   The token’s price change over the selected timeframe, as reported by {tm.label} for that window ({tokenWindows}). At 15M and 30M,
                   where {tm.label} has no window, Solume compares the current {tm.label} price with its own sample of that price from 15 or 30 minutes
                   earlier (within 90 seconds); the tooltip names both times. With no such sample yet, or after a gap, it shows — rather than an
-                  interpolated figure.
+                  interpolated figure. A {tm.label} change is also withheld (—) when {tm.label} last updated the token longer ago than the window:
+                  its figure would describe an earlier interval, not the last 5 minutes or hour.
                 </Row>
                 <Row term="Token volume">
                   Trading activity for the <em>token</em> across every Solana venue {tm.label} indexes — aggregators and DEXes Solume does not measure
@@ -763,8 +764,12 @@ export function AboutPage() {
                 </Row>
                 <Row term="Token / underlying" >
                   <span id="about-premium" /> ((token price ÷ underlying reference) − 1) × 100. A positive value is a <strong>premium</strong>, a negative
-                  value a <strong>discount</strong>; the direction is shown in neutral text because neither is inherently good or bad. Against a
-                  carried-over close the label reads <em>Token / last close</em>. A badge classifies the <em>absolute</em> gap: against a live reference
+                  value a <strong>discount</strong>; the direction is shown in neutral text because neither is inherently good or bad. It is shown only
+                  when it describes one moment: the token price must be current (not past its scheduled refresh), and a live reference must have been
+                  observed within 5 minutes of it — otherwise it reads — with the reason. Against a carried-over close (a closed market, weekends and
+                  holidays included) the label reads <em>Token / last close</em>; against the 15-minute-delayed SIP quote it reads{' '}
+                  <em>Token / delayed</em> and carries no risk badge, because a gap against a price 15 minutes old says nothing about current
+                  convergence. A badge classifies the <em>absolute</em> gap: against a live reference
                   0.5–1 % is noted, 1–2 % <em>elevated convergence risk</em>, 2–4 % <em>high convergence risk</em>, 4 % or more <em>extreme divergence</em>;
                   against a last close the bands are wider (1–2 % noted, 2–4 % elevated, 4 % or more high <em>repricing</em> risk) because the gap may
                   reflect news released while the market was closed. These bands are provisional heuristics, not statistically derived findings, and the
@@ -781,10 +786,12 @@ export function AboutPage() {
                   are doing.
                 </Row>
                 <Row term="Price trend">
-                  A small line of the token’s price over the selected timeframe, drawn from the price samples Solume keeps (about one a minute for
-                  listed assets, full resolution for 6 hours, then one point per 15 minutes up to 24 hours), downsampled to at most 36 points. Direction
-                  only, no axes; it colours by the timeframe’s price change where the source has that window, otherwise by first-to-last of the drawn
-                  samples. It reads <em>Collecting price history</em> until two samples fall inside the window.
+                  A small line of the token’s price over the selected timeframe, drawn from the same price samples as the headline price and the
+                  on-chain highs and lows (one per {tm.label} refresh, about one a minute for listed assets, kept 24 hours), downsampled to at most 36
+                  points. Each point sits at the time its price was fetched and the line spans the whole window up to now, so a gap stays a gap: the
+                  line is never stretched or extended to the present, and the newest point is the headline price. Direction only, no axes; it colours
+                  by the timeframe’s price change where the source has that window, otherwise by first-to-last of the drawn samples. Its tooltip gives
+                  the number of samples and their time span. It reads <em>Collecting price history</em> until two samples fall inside the window.
                 </Row>
                 <Row term="LP Score panel">
                   For each tracked DEX, the asset’s best SOL-quoted and best USDC-quoted pool for the selected timeframe: its LP Score, and under it that
@@ -960,7 +967,8 @@ export function AboutPage() {
                 <Row term="Sort">
                   By token volume, change, price, liquidity, newest or symbol; or by a pool metric for the selected quote — LP Score, LP fees, pool
                   volume or Vol/TVL. Token volume cannot sort at 15M or 30M (no source window) and is replaced, visibly, by pool volume.
-                  Assets without a figure sort last.
+                  Current figures sort first; a token figure whose scheduled refresh is overdue (marked stale on the card) sorts after every
+                  current one; assets without a figure sort last.
                 </Row>
                 <Row term="Filters">
                   Verification (issuer / independent), transfer fee (none / fee-bearing), minimum LP fees in the timeframe ($1–$100), asset type,

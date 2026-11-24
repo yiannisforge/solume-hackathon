@@ -15,7 +15,7 @@ import { LP_MIN_UNIVERSE_POOLS, LP_VENUES, MIN_SCORE_LIQUIDITY_USD, bestAmongVen
 import { NOT_MONITORED_REASON } from '../../shared/venues';
 import type { UnderlyingUnavailable, UnderlyingView } from '../../shared/underlying';
 import { mapUnderlying, type UnderlyingMapping } from '../underlying/mapping';
-import { LIVE_MAX_AGE_MS, LP_SORT_ALIASES, POOL_STALE_MAX_MS, TIMEFRAMES, TIMEFRAME_LABEL_SHORT, TOKEN_MARKET_INFO, hasTokenChange, hasTokenMarket, isSampledChange, type Timeframe, type TokenMarketProviderId, parsePoolSort, parseVenueSort, type AssetSortField } from '../../shared/domain';
+import { LIVE_MAX_AGE_MS, LP_SORT_ALIASES, POOL_STALE_MAX_MS, TIMEFRAMES, TIMEFRAME_MS, TIMEFRAME_LABEL_SHORT, TOKEN_MARKET_INFO, hasTokenChange, hasTokenMarket, isSampledChange, type Timeframe, type TokenMarketProviderId, parsePoolSort, parseVenueSort, type AssetSortField } from '../../shared/domain';
 import { dexDisplayName, dexFamily, dexFamilyName, displayPair, isEligiblePool } from '../../shared/eligibility';
 import { computeVolumeSplit, selectMeteoraPools, type SplitPoolInput } from '../../shared/markets';
 import { TRACKED_FAMILIES, isTrackedFamily, selectVenuePools, parseDexParam, parseQuoteParam } from '../../shared/venues';
@@ -26,6 +26,7 @@ import type { PoolWithStateRow } from '../db/pools';
 import { eligiblePoolsByAsset } from '../services/live-persist';
 import { safeJsonParse } from '../lib/util';
 import { liveSourceFor, meteoraLpShare, type LiveAssetRequest, type LivePool, type LiveRequest, type LiveResponse, type LiveToken, type PoolWinner } from '../live/core';
+import { tokenFresh } from '../live/token-scheduler';
 import { isLiveMarket } from '../services/aggregation';
 export { persistLiveStructure } from '../services/live-persist';
 import { rowToPoolWithState } from '../services/summaries';
@@ -70,7 +71,6 @@ function activeToken(live: LiveResponse, mint: string, provider: TokenMarketProv
 }
 
 /** Is a token snapshot within its scheduled freshness (else it is served as stale)? */
-const tokenFresh = (t: LiveToken, now: number) => (t.freshUntil ?? t.at + LIVE_MAX_AGE_MS) >= now;
 
 // ---- Structure ------------------------------------------------------------------
 
@@ -325,9 +325,10 @@ function rankValue(r: AssetWithRanking, live: LiveResponse, q: AssetListQuery, d
       if (!hasTokenMarket(tf, provider)) return null;
       return t ? t.volume[tf] : stored && r.t_at !== null && live.now - r.t_at <= STORED_VOLUME_MAX_AGE_MS[tf] ? r[`t_vol_${tf}` as const] : null;
     case 'change':
-      // The provider's own window, or (Jupiter 15M / 30M) the change Solume computed from its price samples.
+      // The provider's own window, or (Jupiter 15M / 30M) the change Solume computed from its price samples. A stored
+      // change orders the asset only while it still describes its window (as the stored volume above).
       if (!hasTokenChange(tf, provider)) return null;
-      return t ? t.priceChange[tf] : stored ? r[`t_chg_${tf}` as const] : null;
+      return t ? t.priceChange[tf] : stored && r.t_at !== null && live.now - r.t_at <= STORED_VOLUME_MAX_AGE_MS[tf] ? r[`t_chg_${tf}` as const] : null;
     case 'price':
       return t ? t.priceUsd : stored ? r.t_price : null;
     case 'liquidity':
@@ -377,6 +378,18 @@ function rankValue(r: AssetWithRanking, live: LiveResponse, q: AssetListQuery, d
       return scores.length > 0 ? Math.max(...scores) : null;
     }
   }
+}
+
+/**
+ * Freshness tier of a token-market sort key: 0 = from a current snapshot, 1 = from a stale one (its scheduled refresh is
+ * overdue) or a stored row, 2 = no value. Fresh values sort first, stale ones after them, missing ones last — a stale
+ * figure never outranks a current one, and the card marks it stale. Every other sort key is a live figure: tier 0.
+ */
+function rankTier(r: AssetWithRanking, v: number | string | null, live: LiveResponse, q: AssetListQuery, provider: TokenMarketProviderId): 0 | 1 | 2 {
+  if (v === null) return 2;
+  if (q.sort !== 'volume' && q.sort !== 'change' && q.sort !== 'price') return 0;
+  const tok = activeToken(live, r.mint, provider);
+  return tok?.stats && tokenFresh(tok, live.now) ? 0 : 1;
 }
 
 function compareRanked(a: number | string | null, b: number | string | null, dir: 'asc' | 'desc'): number {
@@ -513,11 +526,13 @@ function assetItem(
     priceChange: stats && changeWindow ? (stats.priceChange[tf] ?? null) : null,
     volume: stats && tokenWindow ? stats.volume[tf] : null,
     volumeIssue: stats?.volumeStale?.includes(tf) ? 'source_stale' : stats?.volumeInconsistent?.includes(tf) ? 'source_inconsistent' : null,
+    changeIssue: stats?.changeStale?.includes(tf) ? 'source_stale' : null,
     poolCount: r.pool_count ?? 0,
     // Structural presence of the DEXes switched on only (a sleeping DEX's pools are not described).
     dexes: dexPresence(r).filter((d) => !asleep(d.dexId, config)),
     split,
     sparkline,
+    sparklineWindow: { start: now - TIMEFRAME_MS[tf], end: now },
     transferFee: mapTransferFee(r),
     bestLpSol: bestLpFor(r, live, rows, 'SOL'),
     bestLpUsdc: bestLpFor(r, live, rows, 'USDC'),
@@ -551,6 +566,19 @@ export function sameSnapshot(headline: LiveResponse, page: LiveResponse, mints: 
     if (a && b && a.at !== b.at) return false;
   }
   return true;
+}
+
+/** Price trends per mint: the live samples when the response carries them, the stored series for the rest. */
+async function trendsFor(db: D1Database, live: LiveResponse, mints: readonly string[], tf: Timeframe, now: number): Promise<Map<string, SparkPoint[]>> {
+  const out = new Map<string, SparkPoint[]>();
+  const missing: string[] = [];
+  for (const m of mints) {
+    const s = live.trends?.[m];
+    if (s && s.length > 0) out.set(m, s);
+    else missing.push(m);
+  }
+  if (missing.length > 0) for (const [m, s] of await sparklinesFor(db, missing, tf, now)) out.set(m, s);
+  return out;
 }
 
 export async function listAssetsLive(
@@ -608,8 +636,11 @@ export async function listAssetsLive(
 
     // 2. Rank with live values (background values only order assets that are not live).
     const ranked = rows
-      .map((r) => ({ r, v: rankValue(r, headline, q, scopeDexes, config.tokenMarketProvider) }))
-      .sort((a, b) => compareRanked(a.v, b.v, q.direction) || a.r.symbol.localeCompare(b.r.symbol) || a.r.mint.localeCompare(b.r.mint))
+      .map((r) => {
+        const v = rankValue(r, headline, q, scopeDexes, config.tokenMarketProvider);
+        return { r, v, tier: rankTier(r, v, headline, q, config.tokenMarketProvider) };
+      })
+      .sort((a, b) => a.tier - b.tier || compareRanked(a.v, b.v, q.direction) || a.r.symbol.localeCompare(b.r.symbol) || a.r.mint.localeCompare(b.r.mint))
       .map((x) => x.r);
     page = ranked.slice(q.offset, q.offset + q.limit);
 
@@ -666,17 +697,26 @@ export async function listAssetsLive(
   currentTf = tf;
 
   // Σ token volume over assets whose snapshot is live (within its scheduled refresh), from the active provider only.
+  // Only figures that exist are summed: a withheld (stale / inconsistent source window) or unavailable volume is left
+  // out and counted separately, never added as $0; assets without a current snapshot are not part of the sum either.
   let totalVolume: number | null = hasTokenMarket(tf, config.tokenMarketProvider) ? 0 : null;
   let liveCount = 0;
+  let volumeCount = 0;
   for (const r of rows) {
     const tok = activeToken(merged, r.mint, config.tokenMarketProvider);
     if (tok?.stats && tokenFresh(tok, t)) {
       liveCount++;
-      if (totalVolume !== null) totalVolume += tok.stats.volume[tf] ?? 0;
+      const v = tok.stats.volume[tf];
+      if (totalVolume !== null && v !== null && Number.isFinite(v)) {
+        totalVolume += v;
+        volumeCount++;
+      }
     }
   }
   // The page's price trends, windowed to the live service's clock like every other value of the response.
-  const sparklines = await sparklinesFor(db, page.map((r) => r.mint), tf, t);
+  // The page's price trends: the live service's own samples (the same ones behind the headline price and the on-chain
+  // highs / lows); stored series only for tokens it holds none for (e.g. right after a restart, before seeding).
+  const sparklines = await trendsFor(db, live, page.map((r) => r.mint), tf, t);
   return {
     timeframe: tf,
     generatedAt: t,
@@ -699,8 +739,9 @@ export async function listAssetsLive(
         sparklines.get(r.mint) ?? [],
       );
     }),
-    // No asset with a live snapshot: unknown (—), never a "$0" total.
-    totalVolume: liveCount > 0 ? totalVolume : null,
+    // No asset with a current figure: unknown (—), never a "$0" total.
+    totalVolume: volumeCount > 0 ? totalVolume : null,
+    volumeCount,
     liveCount,
     lpReady: merged.lpReady,
     lpReadyByVenue: merged.lpReadyByVenue ?? {},
@@ -745,7 +786,7 @@ export async function assetItemLive(db: D1Database, liveService: LiveService, ro
   const mapping = mapUnderlying(row);
   const live = await liveService.request({ tf, tokens: [row.mint], assets: [], mode: 'visible', ranges: true, ...(mapping.priced ? { underlying: [mapping] } : {}) });
   const rows = (await eligiblePoolsByAsset(db, [row.mint])).get(row.mint)?.filter((p) => !asleep(p.dex_id, config));
-  const sparklines = await sparklinesFor(db, [row.mint], tf, live.now);
+  const sparklines = await trendsFor(db, live, [row.mint], tf, live.now);
   return assetItem(row, tf, live, null, config, live.now, rows, null, [], config.dexes, sparklines.get(row.mint) ?? []);
 }
 

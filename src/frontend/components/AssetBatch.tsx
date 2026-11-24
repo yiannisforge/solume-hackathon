@@ -85,7 +85,7 @@ export function AssetBatch({ filterKey, offset, params, timeframe, openMint, onT
       status: shown ? 'ok' : error ? 'error' : 'loading',
       error,
       refreshing,
-      stats: shown ? { totalVolume: shown.totalVolume, liveCount: shown.liveCount, lpReady: shown.lpReady, timeframe: shown.timeframe } : null,
+      stats: shown ? { totalVolume: shown.totalVolume, ...(shown.volumeCount !== undefined ? { volumeCount: shown.volumeCount } : {}), liveCount: shown.liveCount, lpReady: shown.lpReady, timeframe: shown.timeframe } : null,
       reload,
     });
   }, [filterKey, offset, shown, error, refreshing, reload, onSummary]);
