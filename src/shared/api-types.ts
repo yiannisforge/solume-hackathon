@@ -321,6 +321,8 @@ export interface PoolView {
    * verified figures, replaced atomically when the new window verifies.
    */
   retained: Partial<Record<Timeframe, string>>;
+  /** For those held-over windows: when the value shown was verified (ms); its interval is in `windows`. Absent in older responses. */
+  retainedAt?: Partial<Record<Timeframe, number>>;
   /**
    * Exact interval (unix seconds) behind a window built from Meteora's 5-minute history buckets.
    * 5m: the last COMPLETE bucket [start, end) — it ended 0–5 min before the fetch (partial = false).

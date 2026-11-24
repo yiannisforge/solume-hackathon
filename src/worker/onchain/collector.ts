@@ -230,6 +230,8 @@ export interface OnchainWindowView {
    * 'window being observed' (a hole is still being backfilled) or 'reconnecting' (stream down). Status is 'complete'.
    */
   retained?: Partial<Record<Timeframe, string>>;
+  /** For those retained timeframes: the kept window's own verification time and end (ms), so it is shown with its interval. */
+  retainedWindow?: Partial<Record<Timeframe, { at: number; end: number }>>;
 }
 
 /** A verified window value kept for stale-while-revalidate. */
@@ -1669,6 +1671,7 @@ export class OnchainCollector {
         view.fees[tf] = { usd: kept.feesUsd, estimated: kept.feesEstimated };
         view.status[tf] = 'complete';
         (view.retained ??= {})[tf] = !live ? 'reconnecting' : w.complete ? 'being verified' : 'window being observed';
+        (view.retainedWindow ??= {})[tf] = { at: kept.at, end: kept.end };
         if (view.at === 0 || kept.at > view.at) view.at = Math.max(view.at, kept.at);
         continue;
       }

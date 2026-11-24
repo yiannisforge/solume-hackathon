@@ -24,6 +24,8 @@ export class RateLimitedError extends ProviderError {
   constructor(
     provider: string,
     readonly retryAfterMs: number,
+    /** The provider's own Retry-After / reset hint (ms) when it sent a usable one; retryAfterMs is the conservative floor. */
+    readonly hintedMs: number | null = null,
   ) {
     super(`${provider} rate limited (retry after ${Math.round(retryAfterMs / 1000)}s)`, provider, 429);
     this.name = 'RateLimitedError';
@@ -110,7 +112,7 @@ export function createHttpClient(log: Logger, fetchFn: FetchFn = (i, init) => fe
             await sleepFn(waitMs);
             continue;
           }
-          throw new RateLimitedError(opts.provider, Math.max(waitMs, 30_000));
+          throw new RateLimitedError(opts.provider, Math.max(waitMs, 30_000), hinted !== null && hinted >= 1_000 ? hinted : null);
         }
 
         const retryable = res.status >= 500 || res.status === 408;

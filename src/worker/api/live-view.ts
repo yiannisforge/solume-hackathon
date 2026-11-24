@@ -262,6 +262,7 @@ function poolView(r: PoolWithStateRow, mint: string, symbol: string, liveRaw: Li
     lpReason: live && lp[r.address] ? null : lpUnscoreableReason(live, tfOf(volumes, live), family, lpFeeShare, model, readyByVenue[family] ?? false, dexFamilyName(family), universeByVenue[family] ?? Number.POSITIVE_INFINITY, stateByVenue[family]),
     warmingObservedMs: live?.windowObserved ?? {},
     retained: live?.windowRetained ?? {},
+    ...(live?.windowRetainedAt ? { retainedAt: live.windowRetainedAt } : {}),
     windows: live?.windows ?? null,
     priceUsd: live ? (assetIsLiveBase ? live.basePriceUsd : live.quotePriceUsd) : null,
     liquidityUsd: live?.liquidityUsd ?? null,
@@ -537,6 +538,21 @@ function assetItem(
   };
 }
 
+/**
+ * Did the headline read (sort keys, rankings) and the page read (rows, tokens) see the same published state? Same
+ * pool-state generation, and every page token the headline also read with the same snapshot time.
+ */
+export function sameSnapshot(headline: LiveResponse, page: LiveResponse, mints: readonly string[]): boolean {
+  if (headline === page) return true;
+  if (headline.generation !== page.generation) return false;
+  for (const m of mints) {
+    const a = headline.tokens[m];
+    const b = page.tokens[m];
+    if (a && b && a.at !== b.at) return false;
+  }
+  return true;
+}
+
 export async function listAssetsLive(
   db: D1Database,
   liveService: LiveService,
@@ -560,58 +576,73 @@ export async function listAssetsLive(
   // MIN LP FEES is pool-level: every winner the response names (each DEX's LP Score pool, the metric winners) is chosen
   // among the pools that reach the floor, so the scores shown, the promoted rows and the sort keys describe eligible pools.
   const minFees = q.minFees > 0 ? { minFees: q.minFees } : {};
-  const headline = await liveService.request({ tf, tokens: tokenMints, assets: [], mode: 'visible', dexes: [...scopeDexes], ...minFees });
-
-  // 1b. Minimum LP fees (selected timeframe, LP-attributable, live): an asset stays only with a matching pool (selected
-  //     DEX and quote) whose fees reach the floor. Pools without a fee figure never qualify; nothing is estimated here.
-  //     The whole matched universe is checked, so the total and every page describe the filtered set.
   const feeFloor = q.minFees > 0 ? q.minFees : null;
-  const feesByPool = headline.feesByPool;
-  const poolQualifies = (p: Pick<PoolWithStateRow, 'address' | 'dex_id' | 'quote_kind'>): boolean => {
-    if (feeFloor === null || !feesByPool) return true;
-    const fee = feesByPool[p.address];
-    return fee !== undefined && fee >= feeFloor && (dexes as readonly string[]).includes(dexFamily(p.dex_id)) && (p.quote_kind === 'USDC' || p.quote_kind === 'SOL') && quotes.includes(p.quote_kind);
-  };
-  let rows = matched;
-  let universeRows: Map<string, PoolWithStateRow[]> | null = null;
-  if (feeFloor !== null && feesByPool) {
-    universeRows = await eligiblePoolsByAsset(db, matched.filter((r) => (r.pool_count ?? 0) > 0).map((r) => r.mint));
-    rows = matched.filter((r) => (universeRows!.get(r.mint) ?? []).some((p) => inScope(p.dex_id, config) && poolQualifies(p)));
+  // The matched universe's pools (MIN LP FEES needs them all) and each page asset's pools: read from D1 once per
+  // request, reused if the live reads below have to be repeated.
+  const universeRows: Map<string, PoolWithStateRow[]> | null = feeFloor !== null ? await eligiblePoolsByAsset(db, matched.filter((r) => (r.pool_count ?? 0) > 0).map((r) => r.mint)) : null;
+  const pageRowsCache = new Map<string, PoolWithStateRow[]>();
+
+  // Two live reads per page: the headline (sort keys, rankings, filters over every match) and the page (its pools,
+  // tokens, ranges, underlyings). Both must come from ONE published snapshot — the same pool-state generation (rows
+  // and LP rankings publish together) and the same token snapshots — or the page could be ordered by values it does
+  // not show. A publish landing between them (rare: they are milliseconds apart) repeats both, at most twice more.
+  let headline!: LiveResponse;
+  let live!: LiveResponse;
+  let rows: AssetWithRanking[] = matched;
+  let page: AssetWithRanking[] = [];
+  let rowsByAsset = new Map<string, PoolWithStateRow[]>();
+  let poolQualifies: (p: Pick<PoolWithStateRow, 'address' | 'dex_id' | 'quote_kind'>) => boolean = () => true;
+  for (let attempt = 0; attempt < 3; attempt++) {
+    headline = await liveService.request({ tf, tokens: tokenMints, assets: [], mode: 'visible', dexes: [...scopeDexes], ...minFees });
+
+    // 1b. Minimum LP fees (selected timeframe, LP-attributable, live): an asset stays only with a matching pool (selected
+    //     DEX and quote) whose fees reach the floor. Pools without a fee figure never qualify; nothing is estimated here.
+    //     The whole matched universe is checked, so the total and every page describe the filtered set.
+    const feesByPool = headline.feesByPool;
+    poolQualifies = (p) => {
+      if (feeFloor === null || !feesByPool) return true;
+      const fee = feesByPool[p.address];
+      return fee !== undefined && fee >= feeFloor && (dexes as readonly string[]).includes(dexFamily(p.dex_id)) && (p.quote_kind === 'USDC' || p.quote_kind === 'SOL') && quotes.includes(p.quote_kind);
+    };
+    rows = universeRows && feesByPool ? matched.filter((r) => (universeRows.get(r.mint) ?? []).some((p) => inScope(p.dex_id, config) && poolQualifies(p))) : matched;
+
+    // 2. Rank with live values (background values only order assets that are not live).
+    const ranked = rows
+      .map((r) => ({ r, v: rankValue(r, headline, q, scopeDexes, config.tokenMarketProvider) }))
+      .sort((a, b) => compareRanked(a.v, b.v, q.direction) || a.r.symbol.localeCompare(b.r.symbol) || a.r.mint.localeCompare(b.r.mint))
+      .map((x) => x.r);
+    page = ranked.slice(q.offset, q.offset + q.limit);
+
+    // 3. The visible page's pools: Meteora share and top DEX need live pool volumes; the page's mapped
+    //    underlyings are requested in the same call (their divergence uses the same token snapshot).
+    const withPools = page.filter((r) => (r.pool_count ?? 0) > 0).map((r) => r.mint);
+    const missing = withPools.filter((m) => !pageRowsCache.has(m) && !universeRows?.has(m));
+    if (missing.length > 0) for (const [m, rs] of await eligiblePoolsByAsset(db, missing)) pageRowsCache.set(m, rs);
+    const loadedRows = new Map(withPools.map((m) => [m, universeRows?.get(m) ?? pageRowsCache.get(m) ?? []]));
+    // A sleeping DEX's pools are not part of the card (rows, DEX volume split, totals); other DEXes' structure stays.
+    rowsByAsset = new Map([...loadedRows].map(([m, rs]) => [m, rs.filter((p) => !asleep(p.dex_id, config))]));
+    const underlying = page.map(mapUnderlying).filter((m) => m.priced);
+    // The page's own request also carries the timeframe highs / lows of its assets (on-chain and underlying).
+    live =
+      page.length > 0
+        ? await liveService.request({
+            tf,
+            tokens: page.map((r) => r.mint),
+            assets: withPools.map((m) => liveRequestAsset(m, rowsByAsset.get(m)!, config)),
+            mode: 'visible',
+            underlying,
+            dexes: [...scopeDexes],
+            ranges: true,
+            ...minFees,
+          })
+        : headline;
+    if (sameSnapshot(headline, live, page.map((r) => r.mint))) break;
   }
-
-  // 2. Rank with live values (background values only order assets that are not live).
-  const ranked = rows
-    .map((r) => ({ r, v: rankValue(r, headline, q, scopeDexes, config.tokenMarketProvider) }))
-    .sort((a, b) => compareRanked(a.v, b.v, q.direction) || a.r.symbol.localeCompare(b.r.symbol) || a.r.mint.localeCompare(b.r.mint))
-    .map((x) => x.r);
-  const page = ranked.slice(q.offset, q.offset + q.limit);
-
-  // 3. The visible page's pools: Meteora share and top DEX need live pool volumes; the page's mapped
-  //    underlyings are requested in the same call (their divergence uses the same token snapshot).
-  const withPools = page.filter((r) => (r.pool_count ?? 0) > 0).map((r) => r.mint);
-  const loadedRows = universeRows ? new Map(withPools.map((m) => [m, universeRows!.get(m) ?? []])) : await eligiblePoolsByAsset(db, withPools);
-  // A sleeping DEX's pools are not part of the card (rows, DEX volume split, totals); other DEXes' structure stays.
-  const rowsByAsset = new Map([...loadedRows].map(([m, rs]) => [m, rs.filter((p) => !asleep(p.dex_id, config))]));
-  const underlying = page.map(mapUnderlying).filter((m) => m.priced);
-  // The page's own request also carries the timeframe highs / lows of its assets (on-chain and underlying).
-  const live =
-    page.length > 0
-      ? await liveService.request({
-          tf,
-          tokens: page.map((r) => r.mint),
-          assets: withPools.map((m) => liveRequestAsset(m, rowsByAsset.get(m)!, config)),
-          mode: 'visible',
-          underlying,
-          dexes: [...scopeDexes],
-          ranges: true,
-          ...minFees,
-        })
-      : headline;
   persist(live, rowsByAsset);
+  // The page's token snapshots are the headline's (sameSnapshot), plus those of page assets beyond the headline set.
   const tokens = { ...headline.tokens, ...live.tokens };
-  // The cards' LP Scores come from the same ranking that ordered the page (the headline request), so a
-  // universe re-rank landing between the two live requests (e.g. at a 5-minute bucket boundary) cannot
-  // make the displayed scores disagree with the sort order.
+  // The cards' LP Scores, sort keys and rows come from that one snapshot, so a re-rank landing between the two live
+  // reads (e.g. at a 5-minute bucket boundary) cannot make the displayed scores disagree with the sort order.
   const merged: LiveResponse = {
     ...live,
     tokens,

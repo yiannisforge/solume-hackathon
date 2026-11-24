@@ -7,30 +7,28 @@
  * the population size. Pool values (volume, fees, TVL) refresh on their own cadence and are never mixed into it: a
  * served score always carries the inputs it was ranked with, and rankedAt says when.
  *
- * Retained lifetime (how long the previous ranking keeps being served while no complete replacement exists), the
- * shortest that covers the routine gaps of each timeframe's data:
- *   5M   10 min — about the collector's retained 5M window (11 min) and two windows' length; a ranking older than that
- *                  no longer describes the last few minutes.
- *   1H   60 min — one window: what an on-chain 1H window needs to be fully observed again after a restart.
- *   6H   3 h    — half the window: a deploy, an idle evening or a slow source pass without serving a mostly-past ranking.
- *   24H  6 h    — a quarter of the window: the native 24 h figures move slowly; beyond that the ranking is history.
- * Past it the ranking is expired: no score (LP SCORE —) and an honest "last ranked …" reason.
+ * Rankings are recomputed in the same step as each publication of pool state (core.ts publish()), so a served score
+ * and the row beside it come from one snapshot. Retained lifetime: a ranking is served only while the pool rows it
+ * was ranked from can still be shown — 15 minutes, the row lifetime (POOL_STALE_MAX_MS) — reading "refreshing" once
+ * its rows are stale (> 60 s); Meteora's bucket timeframes additionally only while their bucket is the current or the
+ * previous one (core.ts served()). Past it the ranking is expired: no score (LP SCORE —) and an honest "last ranked …"
+ * reason — never a score that outlives the figures it was computed from.
  *
  * Scope: one ranking per DEX family (venue-relative). There is no cross-DEX ranking: a multi-DEX selection's BEST is
  * the highest of these venue scores (bestAmongVenues).
  */
-import type { Timeframe } from '../../shared/domain';
+import { POOL_STALE_MAX_MS, type Timeframe } from '../../shared/domain';
 import { LP_VENUES, bestByAssetQuote, type BestPool, type LpFeeSource, type LpInput, type LpScore } from '../../shared/lp-score';
 export type { LpRankingState, LpRankingStatus } from '../../shared/lp-score';
 import type { QuoteKind } from '../../shared/eligibility';
 
 export const LP_RETAIN_MS: Record<Timeframe, number> = {
-  '5m': 10 * 60_000,
-  '15m': 20 * 60_000,
-  '30m': 30 * 60_000,
-  '1h': 60 * 60_000,
-  '6h': 3 * 3_600_000,
-  '24h': 6 * 3_600_000,
+  '5m': POOL_STALE_MAX_MS,
+  '15m': POOL_STALE_MAX_MS,
+  '30m': POOL_STALE_MAX_MS,
+  '1h': POOL_STALE_MAX_MS,
+  '6h': POOL_STALE_MAX_MS,
+  '24h': POOL_STALE_MAX_MS,
 };
 
 /**
@@ -54,6 +52,11 @@ export interface LpRanking {
   /** Scope: a DEX family (meteora | raydium | orca). */
   family: string;
   at: number;
+  /**
+   * Meteora bucket timeframes: the 5-minute bucket (boundary, unix s) whose history the inputs describe — the bucket
+   * the rows showed when it was ranked. Absent for rolling windows (and in checkpoints of earlier versions).
+   */
+  bucket?: number;
   /** Percentile population (scoreable pools that traded); below the minimum no pool is scored. */
   universe: number;
   pools: RankedPool[];
@@ -91,6 +94,7 @@ interface StoredHead {
   tf: Timeframe;
   family: string;
   at: number;
+  bucket?: number;
   universe: number;
   chunks: number;
   mints: string[];
@@ -118,7 +122,7 @@ export function encodeRanking(r: LpRanking): Record<string, unknown> {
   const out: Record<string, unknown> = {};
   const chunks = Math.ceil(rows.length / CHUNK);
   for (let i = 0; i < chunks; i++) out[`${base}:${i}`] = rows.slice(i * CHUNK, (i + 1) * CHUNK);
-  out[base] = { v: 1, tf: r.tf, family: r.family, at: r.at, universe: r.universe, chunks, mints, dexIds } satisfies StoredHead;
+  out[base] = { v: 1, tf: r.tf, family: r.family, at: r.at, ...(r.bucket !== undefined ? { bucket: r.bucket } : {}), universe: r.universe, chunks, mints, dexIds } satisfies StoredHead;
   return out;
 }
 
@@ -176,7 +180,7 @@ export function decodeRankings(stored: ReadonlyMap<string, unknown>): LpRanking[
         });
       }
     }
-    if (ok) out.push({ tf: h.tf as Timeframe, family: h.family, at: h.at, universe: h.universe ?? 0, pools });
+    if (ok) out.push({ tf: h.tf as Timeframe, family: h.family, at: h.at, ...(typeof h.bucket === 'number' ? { bucket: h.bucket } : {}), universe: h.universe ?? 0, pools });
   }
   return out;
 }

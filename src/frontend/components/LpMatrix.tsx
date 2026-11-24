@@ -132,7 +132,7 @@ export function LpMatrix({ venues, quotes, timeframe, transferFee, states = {}, 
             <span
               className="lpm-venue"
               role="rowheader"
-              title={`${tf} ${v.name} LP Scores: each ranked against other scoreable ${v.name} pools only${multiDex ? `; a ${v.name} score is not claimed to be equivalent to the same score on another DEX` : ''}.${ranked ? `\n\n${ranked}${refreshing ? (bucketed ? ' — the newest 5-minute bucket is still being fetched; these scores and the pool figures beside them both describe the previous bucket until every pool has it.' : ' — a new ranking is being prepared; these scores stay until it replaces them.') : '.'}` : ''}`}
+              title={`${tf} ${v.name} LP Scores: each ranked against other scoreable ${v.name} pools only${multiDex ? `; a ${v.name} score is not claimed to be equivalent to the same score on another DEX` : ''}.${ranked ? `\n\n${ranked}${refreshing ? (bucketed ? ' — the newest 5-minute bucket is still being fetched; these scores and the pool figures beside them both describe the previous bucket until every pool has it.' : ' — the pool figures have not been refreshed for over a minute; these scores were computed from the figures shown and are replaced with the next refresh.') : '.'}` : ''}`}
             >
               {v.name.toUpperCase()}
               {refreshing ? <span className="lpm-refresh">refreshing</span> : null}

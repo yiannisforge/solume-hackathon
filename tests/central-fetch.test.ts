@@ -240,7 +240,8 @@ describe('Meteora history is fetched centrally: once per pool and 5-minute bucke
     await core.runCentralJobs(['meteora']);
     // Three pools traded in the last 24 h; the idle one is 0 from its listing and costs no call.
     expect(w.historyCalls().map((u) => new URL(u).pathname.split('/')[2]).sort()).toEqual([M_NV_USDC, M_NV_SOL, M_TT_USDC].sort());
-    expect(gate.n).toBe(3); // every history call passes the pacing gate
+    // Every Meteora call — the 3 history calls and the listing calls — passes the one shared pacing gate.
+    expect(gate.n).toBe(3 + w.listCalls().length);
     const pool = core.pools.get(M_NV_USDC)!;
     expect(pool.volume).toMatchObject({ '5m': 1_000, '15m': 3_000, '30m': 6_000, '1h': 12_000, '24h': 300_000 });
     expect(pool.windows).toMatchObject({ '5m': { buckets: 1, partial: false, end: BOUNDARY / 1000 }, '15m': { buckets: 3, partial: false }, '30m': { buckets: 6, partial: false } });
@@ -260,8 +261,9 @@ describe('Meteora history is fetched centrally: once per pool and 5-minute bucke
     expect(core.pools.get(M_NV_USDC)!.volume['5m']).toBe(2_000);
   });
 
-  it('the production pass is paced (≤ 2.5 calls/s, starting 20 s into the bucket) and retries a lagging pool a bounded number of times', () => {
-    expect(LIVE_TIMING.historySpacingMs).toBeGreaterThanOrEqual(400);
+  it('the production pass is paced (≤ 6.7 calls/s across history and listings, backing off to ≤ 0.83/s, starting 20 s into the bucket) and retries a lagging pool a bounded number of times', () => {
+    expect(LIVE_TIMING.historySpacingMs).toBe(150);
+    expect(LIVE_TIMING.historyMaxSpacingMs).toBe(1_200);
     expect(LIVE_TIMING.historyDelayMs).toBe(20_000);
     expect(LIVE_TIMING.historyAttempts).toBe(3);
     expect(LIVE_TIMING.universeRefreshAfterMs).toBe(30_000);
@@ -282,7 +284,13 @@ describe('Meteora history is fetched centrally: once per pool and 5-minute bucke
     const p = core.snapshot({ tf: '5m', tokens: [], assets: [{ mint: NVDAX, pools: [{ address: M_NV_USDC, dexId: 'meteora', baseMint: NVDAX, quoteMint: USDC, poolCreatedAt: null }] }], mode: 'visible' }).pools[M_NV_USDC]!;
     expect(p.volume['5m']).toBe(1_000); // the previous bucket's figure, not blanked…
     expect(p.windows!['5m']!.end).toBe(BOUNDARY / 1000); // …with the interval it measures
-    expect(core.lpUniverse('5m', t).stateByVenue.meteora!.rankedAt).toBe(rankedAt); // no ranking from a half-fetched bucket
+    // The pool refresh re-ranked the PREVIOUS bucket (with this refresh's TVL) — never a half-fetched new one: the score
+    // still describes the row's interval and reads refreshing until the new bucket is in.
+    const u = core.lpUniverse('5m', t);
+    expect(u.stateByVenue.meteora!.rankedAt).toBeGreaterThan(rankedAt!);
+    expect(u.stateByVenue.meteora!.status).toBe('refreshing');
+    expect(u.scores.get(M_NV_USDC)!.window!.end).toBe(BOUNDARY / 1000);
+    expect(u.scores.get(M_NV_USDC)!.volumeUsd).toBe(1_000);
   });
 
   it('rows and the score beside them switch bucket together: mid-pass every row keeps the previous bucket and the score reads refreshing for that same bucket; at completion both move', async () => {

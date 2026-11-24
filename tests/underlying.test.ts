@@ -650,7 +650,7 @@ describe('research capture reuses live state and batches Meteora listings', () =
     const before = calls.length;
     const r1 = await core.refreshForResearch();
     expect(calls.length).toBe(before);
-    core.rankNow('1h'); // as the live object does right after the capture
+    core.rankNow('1h'); // the ranking the live object publishes with every pool refresh
     const listCalls = () => calls.filter((u) => u.includes('filter_by='));
     const perAssetCalls = () => calls.filter((u) => u.includes('query='));
     // DLMM: X side + Y side for {A, B}; DAMM v2: X + Y for {C} → 4 list calls, no per-asset listing.

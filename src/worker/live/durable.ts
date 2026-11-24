@@ -36,7 +36,7 @@ import { AlpacaClient, type CalendarDay } from '../underlying/alpaca';
 import { buildResearchRows, loadResearchAssets, type ResearchAsset, type ResearchTickResult } from '../underlying/capture';
 import { bucketOf, storeResearch } from '../underlying/research';
 import { UNDERLYING_TIMING, UnderlyingService, type UnderlyingDiagnostics } from '../underlying/service';
-import { LIVE_TIMING, createSpacingGate, LiveMarketCore, type LiveRequest, type LiveResponse } from './core';
+import { LIVE_TIMING, createMeteoraGate, createSpacingGate, LiveMarketCore, type LiveRequest, type LiveResponse } from './core';
 import { loadLiveUniverse } from './universe';
 import { LP_UNIVERSE_FAMILIES } from './core';
 import { dexFamily } from '../../shared/eligibility';
@@ -164,8 +164,9 @@ export class LiveMarket extends DurableObject<Env> {
       http,
       log: this.log,
       now,
-      // The central Meteora history pass: one call per pool per 5-minute bucket, ≤ 2.5 per second (the Data API allows 30).
-      historyGate: createSpacingGate(LIVE_TIMING.historySpacingMs, now),
+      // Meteora's shared gate: the history pass (one call per pool per 5-minute bucket) and the listing pass together
+      // ≤ 1 / 150 ms ≈ 6.7 per second (the Data API allows 30), backing off on 429 / 5xx.
+      historyGate: createMeteoraGate(LIVE_TIMING.historySpacingMs, LIVE_TIMING.historyMaxSpacingMs, now),
       // Authoritative only when switched on; in shadow mode values are collected and compared, not shown.
       ...(collector && this.config.onchainWindows === 'on' ? { windows: (address: string, t: number) => collector.windows(address, t), windowTracked: (address: string) => collector.tracks(address) } : {}),
       // The last complete LP Score ranking per DEX and timeframe survives restarts (served at once after a deploy).
@@ -296,8 +297,8 @@ export class LiveMarket extends DurableObject<Env> {
     }
     const timeout = <T>(p: Promise<T>) => Promise.race([p, new Promise<undefined>((r) => setTimeout(() => r(undefined), RESEARCH_TIMEOUT_MS))]);
     const refreshed = await timeout(this.core.refreshForResearch());
-    // This bucket's research rows carry a ranking of the data just refreshed (in-memory; no request, no RPC).
-    this.core.rankNow('1h');
+    // The research rows carry the PUBLISHED 1H ranking (re-ranked with every pool-state publish): no extra ranking here,
+    // so the stored score is the one the site showed beside the same pool figures.
     const { rows: assets } = this.researchAssets;
     const universe = this.core.universeAssets();
     const poolsByMint = new Map(universe.map((a) => [a.mint, a.pools.map((p) => ({ address: p.address, quoteMint: p.quoteMint, family: dexFamily(p.dexId) }))]));

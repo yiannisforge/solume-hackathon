@@ -9,7 +9,9 @@
  *   2. Meteora history — once per 5-minute bucket per pool that traded (one 5-minute volume/fees history call serves
  *      5M / 15M / 30M / 6H), paced across the start of the bucket (historyGate), never a burst; every reader uses the
  *      same cached result;
- *   3. LP Score rankings on their own cadence (lp-rankings.ts);
+ *   3. LP Score rankings (lp-rankings.ts), re-ranked in the same synchronous step as each publication of pool state —
+ *      the end of every pool pass and the completion of every history pass — so the rows a request serves and the
+ *      scores beside them always come from one published snapshot (`generation`);
  *   4. token-market data — the active provider only (GMGN or Jupiter), by the token scheduler (token-scheduler.ts),
  *      written to `tokens`.
  * A failed refresh never blanks or zeroes what was cached: the last successful snapshot is served with its fetch time
@@ -21,7 +23,7 @@ import { LP_MIN_UNIVERSE_POOLS, LP_VENUES, MIN_SCORE_LIQUIDITY_USD, activeUniver
 import { estimateLpFees, type FeeModel, type FeeValue } from '../../shared/pools';
 import type { UnderlyingView } from '../../shared/underlying';
 import type { UnderlyingMapping } from '../underlying/mapping';
-import type { HttpClient } from '../lib/http';
+import { ProviderError, RateLimitedError, type HttpClient } from '../lib/http';
 import type { Logger } from '../lib/log';
 import { errorMessage } from '../lib/log';
 import type { RequestGate } from '../lib/rate-budget';
@@ -58,8 +60,13 @@ export const LIVE_TIMING = {
   universeRefreshAfterMs: 30_000,
   /** Meteora history pass: starts this long after a 5-minute bucket closes (Meteora serves the new bucket by then)… */
   historyDelayMs: 20_000,
-  /** …one call per pool at most this often (LiveMarket's historyGate; Meteora's Data API allows 30/s)… */
-  historySpacingMs: 400,
+  /**
+   * …one Meteora call at most this often (LiveMarket's meteoraGate, shared by the history pass and the 30 s listing
+   * pass, so their combined rate stays ≤ 1 / historySpacingMs ≈ 6.7/s; Meteora's Data API allows 30/s). The gate
+   * backs off on 429 / 5xx (historyMaxSpacingMs, Retry-After honoured) and eases back after a run of successes…
+   */
+  historySpacingMs: 150,
+  historyMaxSpacingMs: 1_200,
   /** …and a pool whose newest bucket is not served yet is asked again after this long, up to historyAttempts times. */
   historyRetryMs: 30_000,
   historyAttempts: 3,
@@ -67,12 +74,6 @@ export const LIVE_TIMING = {
   universeReadyShare: 0.9,
   /** …while its pool-data sort keys (liquidity, Vol/TVL) stay served down to this share (no flicker on a transient dip). */
   universeHoldShare: 0.75,
-  /**
-   * Background LP Score ranking cadence per timeframe, independent of any user session (alarm loop). 5M and 1H move
-   * every minute (on-chain windows, 10-second buckets); 6H and 24H are long windows whose ranking barely moves in a
-   * minute, so every 5 minutes. A pass refreshes only sources not answered within universeRefreshAfterMs.
-   */
-  rankingEveryMs: { '5m': 60_000, '15m': 60_000, '30m': 60_000, '1h': 60_000, '6h': 5 * 60_000, '24h': 5 * 60_000 } as Readonly<Record<Timeframe, number>>,
   /** The alarm loop runs the central jobs this often (each job keeps its own cadence). */
   rankingCheckMs: 5_000,
   /** A complete ranking is checkpointed at most this often per DEX and timeframe (restored after a restart). */
@@ -166,12 +167,19 @@ export interface LivePool {
   windowLpAttributed?: boolean;
   /** Timeframes served from the last VERIFIED window while the current one is observed / audited (stale-while-revalidate), with why. */
   windowRetained?: Partial<Record<Timeframe, string>>;
+  /** For those retained windows: when the kept value was verified (ms) — its interval is in `windows`, never the current one. */
+  windowRetainedAt?: Partial<Record<Timeframe, number>>;
   /** In the on-chain observation set, but no short window can be served (its stream is down): not "outside the set". */
   windowDown?: boolean;
 }
 
 export interface LiveResponse {
   now: number;
+  /**
+   * The published pool-state snapshot this response was served from: it changes only when a pool pass or a history
+   * pass publishes (rows and rankings together). Two reads with the same generation saw the same rows and scores.
+   */
+  generation: number;
   tokens: Record<string, LiveToken>;
   pools: Record<string, LivePool>;
   /** Eligible pools a source listed that the request did not (to store as structure). */
@@ -250,8 +258,11 @@ export interface LiveDeps {
   windows?: (address: string, now: number) => OnchainWindowView | null;
   /** Is the pool in the on-chain observation set? A tracked pool without a window view has its stream down. */
   windowTracked?: (address: string) => boolean;
-  /** Spacing for the central Meteora history pass (one call per pool and 5-minute bucket): no burst. */
-  historyGate?: RequestGate;
+  /**
+   * Meteora's central request gate (createMeteoraGate): the history pass (one call per pool and 5-minute bucket) and
+   * the listing pass both claim it, so their combined rate is bounded; it backs off on 429 / 5xx. Absent in tests.
+   */
+  historyGate?: RequestGate & Partial<Pick<AdaptiveGate, 'backoff' | 'ok' | 'spacingMs' | 'stats'>>;
   /** The history pass starts this long after a bucket opens (default LIVE_TIMING.historyDelayMs; tests 0). */
   historyDelayMs?: number;
   /** Tests: tick() waits for the history pass and the rankings too (production lets the paced pass run on). */
@@ -286,7 +297,7 @@ interface Source {
   /** One pool by address (null = gone), for pools a listing omitted. */
   fetchPool?(http: HttpClient, address: string, now: number): Promise<NormalizedPool | null>;
   /** Every pool of many assets in a few filtered list calls (research capture); `onCall` counts upstream requests. */
-  listMints?(http: HttpClient, mints: string[], now: number, onCall?: () => void): Promise<NormalizedPool[]>;
+  listMints?(http: HttpClient, mints: string[], now: number, onCall?: () => void | Promise<void>): Promise<NormalizedPool[]>;
   refreshPools?(pools: KnownPool[], deps: LiveDeps): Promise<NormalizedPool[]>;
 }
 
@@ -334,18 +345,64 @@ export function liveSourceFor(dexId: string): Source | null {
 
 /** Spacing between calls to one provider (Jupiter keyless ≈ 0.5 req/s per IP). */
 export function createSpacingGate(minSpacingMs: number, now: () => number = Date.now): RequestGate {
+  return createMeteoraGate(minSpacingMs, minSpacingMs, now);
+}
+
+/** A spacing gate that slows down when the provider pushes back and eases back once it answers normally again. */
+export interface AdaptiveGate extends RequestGate {
+  /** The provider rate-limited (429: wait at least retryAfterMs, double the spacing) or failed (5xx / timeout: ×1.5). */
+  backoff(kind: 'rate-limited' | 'failed', retryAfterMs?: number): void;
+  /** A normal answer: after `relaxAfter` in a row the spacing halves back towards its base. */
+  ok(): void;
+  readonly spacingMs: number;
+  readonly stats: { rateLimited: number; failed: number; maxSpacingMs: number };
+}
+
+/**
+ * Meteora's request gate (one per LiveMarket object): every central Meteora call — history pass, listing pass, omitted
+ * pool re-fetches — claims a slot, so their combined rate is bounded by one gate. Starts at `baseMs` between calls;
+ * a 429 doubles the spacing (up to `maxMs`) and holds every caller until Retry-After (capped at 30 s) has passed; a
+ * 5xx or timeout widens it by half; 20 normal answers in a row halve it back towards the base.
+ */
+export function createMeteoraGate(baseMs: number, maxMs: number, now: () => number = Date.now, relaxAfter = 20): AdaptiveGate {
   let next = 0;
   let granted = 0;
+  let spacing = baseMs;
+  let streak = 0;
+  const stats = { rateLimited: 0, failed: 0, maxSpacingMs: baseMs };
   return {
     get granted() {
       return granted;
     },
+    get spacingMs() {
+      return spacing;
+    },
+    stats,
     async acquire() {
       const t = now();
       const wait = Math.max(0, next - t);
-      next = Math.max(t, next) + minSpacingMs;
+      next = Math.max(t, next) + spacing;
       granted++;
       if (wait > 0) await new Promise((r) => setTimeout(r, wait));
+    },
+    backoff(kind, retryAfterMs) {
+      streak = 0;
+      if (kind === 'rate-limited') {
+        stats.rateLimited++;
+        spacing = Math.min(maxMs, spacing * 2);
+        next = Math.max(next, now() + Math.min(30_000, Math.max(0, retryAfterMs ?? 0)));
+      } else {
+        stats.failed++;
+        spacing = Math.min(maxMs, Math.ceil(spacing * 1.5));
+      }
+      stats.maxSpacingMs = Math.max(stats.maxSpacingMs, spacing);
+    },
+    ok() {
+      if (spacing === baseMs) return;
+      if (++streak >= relaxAfter) {
+        streak = 0;
+        spacing = Math.max(baseMs, Math.floor(spacing / 2));
+      }
     },
   };
 }
@@ -383,10 +440,26 @@ export class LiveMarketCore {
    * always describe the same 5-minute bucket (never a new bucket's $0 next to the previous bucket's score).
    */
   private readonly historyPublished = new Map<string, { boundary: number; w: MeteoraWindows; at: number }>();
+  /** The bucket (boundary, unix s) of historyPublished: what the bucket rows show and the bucket rankings describe. */
+  private publishedBoundary: number | null = null;
+  /** Pools asked in the published bucket's pass without an answer: shown with the previous bucket, never ranked for this one. */
+  private publishedFailed = new Set<string>();
+  /**
+   * A pool pass in progress writes here, not to `pools` / `listed`: requests keep reading the last published state
+   * until the pass ends, then everything it fetched is published at once and every ranking is recomputed in the same
+   * synchronous step (publish()), so no request ever sees half a pass or rows newer than the scores beside them.
+   */
+  private staging: { pools: Map<string, LivePool>; listed: Map<string, { pool: NormalizedPool; at: number }>; gone: Set<string> } | null = null;
+  /** Bumped by every publish(): the snapshot a response was served from. */
+  private generation = 0;
+  /** Each pool as requests and rankings see it at the last publish (on-chain windows overlaid at that instant). */
+  private readonly view = new Map<string, LivePool>();
+  /** Last publish (diagnostics): when, why, how long ranking took. */
+  private lastPublish: { at: number; generation: number; reason: 'pools' | 'history'; rankMs: number } | null = null;
   /** The history pass of the current bucket: pools still to ask (retries included). */
-  private historyPass: { boundary: number; jobs: HistoryJob[]; startedAt: number; total: number } | null = null;
+  private historyPass: { boundary: number; jobs: HistoryJob[]; startedAt: number; total: number; asked?: string[] } | null = null;
   private historyRunning: Promise<void> | null = null;
-  private readonly historyStats = { requests: 0, failures: 0, lagging: 0, lastCompleteAt: null as number | null, lastBoundary: null as number | null, lastPassMs: null as number | null, lastPassPools: 0 };
+  private readonly historyStats = { requests: 0, failures: 0, lagging: 0, rateLimited: 0, retried: 0, unanswered: 0, lastCompleteAt: null as number | null, lastBoundary: null as number | null, lastPassMs: null as number | null, lastPassPools: 0, lastPassUnanswered: 0 };
   /** Pools the central listing found for universe assets and added to the universe at once (stored to D1 when persistPools is set). */
   private readonly adoptStats = { adopted: 0, persisted: 0, persistFailures: 0, lastAt: null as number | null };
 
@@ -407,26 +480,66 @@ export class LiveMarketCore {
   }
 
   /**
-   * The central jobs, one pass (LiveMarket alarm loop): pool state when due (every 30 s), then the Meteora history pass
-   * of the current bucket (paced; left running in the background) and the LP Score rankings that are due.
-   * Returns ms until the next pass.
+   * The central jobs, one pass (LiveMarket alarm loop): pool state when due (every 30 s; published with fresh rankings
+   * when the pass ends), then the Meteora history pass of the current bucket (paced; left running in the background;
+   * published with fresh rankings when it completes). Returns ms until the next pass.
    */
   async tick(): Promise<number> {
     await this.refreshPools();
     const history = this.runHistoryPass();
-    this.rankInBackground();
     if (this.deps.awaitBackground) await history;
     return LIVE_TIMING.rankingCheckMs;
   }
 
   /**
-   * Everything at once, now (tests and maintenance): pool state of every universe asset, the whole history pass of the
-   * current bucket without its start delay, then the rankings that are due (as the alarm loop would).
+   * Everything at once, now (tests and maintenance): pool state of every universe asset, then the whole history pass
+   * of the current bucket without its start delay — each published (rows and rankings together) as it ends.
    */
   async refreshAll(): Promise<void> {
     await this.refreshPools(true);
     await this.runHistoryPass(true);
-    this.rankInBackground();
+  }
+
+  /**
+   * Publish pool state: every pool and listing a pass staged replaces the served ones, each Meteora row takes the
+   * published history bucket, on-chain windows are overlaid once for this instant, and EVERY timeframe is re-ranked
+   * from exactly that state — one synchronous step, so no request can observe rows and scores from different moments.
+   * Ranking is in-memory only (checkpoints stay throttled to rankingPersistMs); nothing is fetched.
+   */
+  private publish(reason: 'pools' | 'history', now = this.deps.now()): void {
+    // A history pass completing while a pool pass is still running publishes the new bucket over the last PUBLISHED
+    // listings; the pool pass in progress stays staged and takes the new bucket when it publishes.
+    const st = reason === 'pools' ? this.staging : null;
+    if (reason === 'pools') this.staging = null;
+    if (st) {
+      for (const [address, p] of st.pools) this.pools.set(address, p);
+      for (const [address, l] of st.listed) this.listed.set(address, l);
+      for (const address of st.gone) this.listed.delete(address);
+    }
+    // Meteora rows: the latest published listing with the published bucket's history windows applied.
+    for (const [address, l] of this.listed) this.pools.set(address, this.derive(l.pool, l.at));
+    this.view.clear();
+    if (this.deps.windows) for (const [address, p] of this.pools) this.view.set(address, this.withWindows(p, now));
+    this.generation++;
+    this.lpCache.clear();
+    const t0 = Date.now();
+    try {
+      for (const tf of TIMEFRAMES) this.rankNow(tf, now);
+    } catch (err) {
+      this.deps.log.warn('lp.ranking_failed', { error: errorMessage(err) });
+    }
+    this.lastPublish = { at: now, generation: this.generation, reason, rankMs: Date.now() - t0 };
+    this.rankingPass = { at: now, ms: this.lastPublish.rankMs, tfs: [...TIMEFRAMES], refreshed: this.poolPass?.refreshed ?? {} };
+  }
+
+  /** A pool as requests and rankings see it: the state published last, on-chain windows as overlaid at that publish. */
+  private viewOf(p: LivePool): LivePool {
+    return this.view.get(p.address) ?? p;
+  }
+
+  /** The pool-state writes of the pass in progress go to its staging area; outside a pass, straight to the served maps. */
+  private poolTarget(): Map<string, LivePool> {
+    return this.staging?.pools ?? this.pools;
   }
 
   /**
@@ -441,6 +554,8 @@ export class LiveMarketCore {
     const t0 = this.deps.now();
     const refreshed: Record<string, number> = {};
     let failed = 0;
+    // Everything this pass fetches is staged and published at once when it ends (see publish()).
+    this.staging = { pools: new Map(), listed: new Map(), gone: new Set() };
     const run = Promise.allSettled(
       LIVE_SOURCES.map(async (s) => {
         const due = universe.filter((a) => a.pools.some((p) => s.handles(p.dexId)) && (force || (this.sourceAt.get(a.mint)?.get(s.id) ?? 0) <= t0 - LIVE_TIMING.universeRefreshAfterMs));
@@ -454,6 +569,9 @@ export class LiveMarketCore {
       }),
     ).then(() => {
       if (Object.keys(refreshed).length > 0) this.poolPass = { at: t0, ms: this.deps.now() - t0, refreshed, failed };
+      // A pass that refreshed nothing (nothing due) changes nothing: no publish, the rankings keep their time.
+      if (Object.keys(refreshed).length > 0) this.publish('pools');
+      else this.staging = null;
     });
     this.poolPassRunning = run.finally(() => {
       this.poolPassRunning = null;
@@ -492,13 +610,24 @@ export class LiveMarketCore {
    */
   private async refreshMints(s: Source, assets: LiveAssetRequest[], onCall: () => void): Promise<number> {
     let failed = 0;
+    const gate = this.deps.historyGate;
+    // Every listing HTTP call (each page of each side) claims Meteora's shared gate. Only an actual gate is awaited: an
+    // awaited no-op would yield and let another DEX's pass start first.
+    const paced = gate
+      ? async () => {
+          onCall();
+          await gate.acquire();
+        }
+      : onCall;
     for (const part of chunk(assets, MINTS_PER_LIST_CALL)) {
       const at = this.deps.now();
       let listed: NormalizedPool[];
       try {
-        listed = await s.listMints!(this.deps.http, part.map((a) => a.mint), at, onCall);
+        listed = await s.listMints!(this.deps.http, part.map((a) => a.mint), at, paced);
+        gate?.ok?.();
       } catch (err) {
         failed++;
+        this.pushBack(err);
         this.deps.log.warn('live.batch_list_failed', { source: s.id, mints: part.length, error: errorMessage(err) });
         continue; // the previous snapshots stay (served as stale with their fetch time); nothing is blanked
       }
@@ -522,11 +651,14 @@ export class LiveMarketCore {
         const omitted = refs.filter((r) => !listedSet.has(r.address)).slice(0, LIVE_TIMING.omittedPoolFetches);
         await mapWithConcurrency(omitted, 3, async (r) => {
           try {
+            if (gate) await gate.acquire();
             onCall();
             const p = await s.fetchPool!(this.deps.http, r.address, at);
+            gate?.ok?.();
             if (p === null) this.storeMissing(r, s.id, at);
             else this.storeListed(p, at);
           } catch (err) {
+            this.pushBack(err);
             this.deps.log.warn('live.pool_refetch_failed', { source: s.id, pool: r.address, error: errorMessage(err) });
           }
         });
@@ -538,6 +670,25 @@ export class LiveMarketCore {
       }
     }
     return failed;
+  }
+
+  /**
+   * Tell Meteora's gate that a call failed: a 429 holds every Meteora caller for the provider's Retry-After (5 s when
+   * it sent none; capped at 30 s by the gate) and doubles the spacing; a 5xx, 408 or network error widens it by half.
+   * A 4xx answer about one pool (404 …) is not pressure and changes nothing. Returns whether it was a rate limit.
+   */
+  private pushBack(err: unknown): boolean {
+    const gate = this.deps.historyGate;
+    if (err instanceof RateLimitedError) {
+      gate?.backoff?.('rate-limited', err.hintedMs ?? 5_000);
+      return true;
+    }
+    if (err instanceof ProviderError && err.status === 429) {
+      gate?.backoff?.('rate-limited', 5_000);
+      return true;
+    }
+    if (!(err instanceof ProviderError) || err.status === null || err.status >= 500 || err.status === 408) gate?.backoff?.('failed');
+    return false;
   }
 
   /** Newly adopted universe pools: counted, and stored to D1 in the background (a failure is retried after the next universe reload). */
@@ -557,18 +708,31 @@ export class LiveMarketCore {
       });
   }
 
-  /** A Meteora listing as reported, stored with the PUBLISHED history windows (last complete pass) applied to a copy. */
+  /** A Meteora listing as reported: kept (staged during a pass) and turned into a row with the published history at publish. */
   private storeListed(p: NormalizedPool, at: number) {
+    if (this.staging) {
+      this.staging.listed.set(p.address, { pool: p, at });
+      this.staging.gone.delete(p.address);
+      return;
+    }
     this.listed.set(p.address, { pool: p, at });
+    this.pools.set(p.address, this.derive(p, at));
+    this.lpCache.clear();
+  }
+
+  /**
+   * A Meteora row: the listing with the PUBLISHED history bucket's windows applied to a copy — the current bucket's
+   * once its pass is complete, the previous bucket's (its bounds say so, and the bucket rankings read "refreshing")
+   * while the pass runs, never older.
+   */
+  private derive(p: NormalizedPool, at: number): LivePool {
     const h = this.historyPublished.get(p.address);
     const boundary = historyRange(this.deps.now()).boundary;
-    // The published bucket's windows: the current bucket's once its pass is complete, the previous bucket's (its bounds
-    // say so, and the bucket rankings read "refreshing") while the pass runs — never older.
     const usable = h !== undefined && h.boundary >= boundary - BUCKET_S;
     const pool = usable ? structuredClone(p) : p;
     if (usable) applyMeteoraWindows(pool, h.w);
     const missing = HISTORY_TFS.filter((tf) => pool.market !== null && pool.market.volume[tf] === null);
-    this.store(pool, at, missing, usable ? h.boundary : null);
+    return this.toLive(pool, at, missing, usable ? h.boundary : null);
   }
 
   /**
@@ -597,7 +761,7 @@ export class LiveMarketCore {
         }
       }
       jobs.sort((x, y) => Number(y.active) - Number(x.active));
-      this.historyPass = { boundary, jobs, startedAt: t, total: jobs.length };
+      this.historyPass = { boundary, jobs, startedAt: t, total: jobs.length, asked: jobs.map((j) => j.address) };
       // No pool traded in the last 24 h: the bucket's windows are all 0 from the listings — complete at once.
       if (jobs.length === 0) this.completeHistoryPass(boundary, t);
     }
@@ -614,8 +778,10 @@ export class LiveMarketCore {
         try {
           this.historyStats.requests++;
           w = await job.source.history!(this.deps.http, job.address, fetchedAt);
+          this.deps.historyGate?.ok?.();
         } catch (err) {
           this.historyStats.failures++;
+          if (this.pushBack(err)) this.historyStats.rateLimited++;
           this.deps.log.warn('live.history_failed', { source: job.source.id, pool: job.address, error: errorMessage(err) });
         }
         job.attempts++;
@@ -625,10 +791,15 @@ export class LiveMarketCore {
           pass.jobs.splice(pass.jobs.indexOf(job), 1);
         } else {
           if (w && !w.m5) this.historyStats.lagging++;
-          if (job.attempts >= LIVE_TIMING.historyAttempts) pass.jobs.splice(pass.jobs.indexOf(job), 1);
-          // "Everything at once, now" (tests, maintenance): retry at once so the pass completes and the bucket is
-          // published; the alarm loop waits historyRetryMs for a bucket Meteora has not served yet.
-          else job.nextAt = now ? this.deps.now() : this.deps.now() + LIVE_TIMING.historyRetryMs;
+          if (job.attempts >= LIVE_TIMING.historyAttempts) {
+            pass.jobs.splice(pass.jobs.indexOf(job), 1);
+            this.historyStats.unanswered++;
+          } else {
+            this.historyStats.retried++;
+            // "Everything at once, now" (tests, maintenance): retry at once so the pass completes and the bucket is
+            // published; the alarm loop waits historyRetryMs for a bucket Meteora has not served yet.
+            job.nextAt = now ? this.deps.now() : this.deps.now() + LIVE_TIMING.historyRetryMs;
+          }
         }
       }
       if (pass.jobs.length === 0 && this.historyStats.lastBoundary !== boundary) this.completeHistoryPass(boundary, pass.startedAt);
@@ -649,19 +820,13 @@ export class LiveMarketCore {
     for (const [address, h] of this.historyCache) if (h.boundary < boundary - BUCKET_S) this.historyCache.delete(address);
     // Publish the bucket: every pool fetched in this pass switches to it now (a pool whose fetch failed keeps the
     // previous bucket's windows, labelled by their bounds and never ranked for this bucket; anything older is dropped),
-    // then every listed row is re-stored so rows and the rankings below change together.
+    // then publish() re-derives every row and re-ranks every timeframe in the same step.
     for (const [address, h] of this.historyCache) if (h.boundary === boundary) this.historyPublished.set(address, h);
     for (const [address, h] of this.historyPublished) if (h.boundary < boundary - BUCKET_S) this.historyPublished.delete(address);
-    for (const { pool, at } of this.listed.values()) this.storeListed(pool, at);
-    for (const tf of HISTORY_TFS) {
-      this.rankingPassAt.set(tf, done);
-      this.rankNow(tf, done);
-    }
-  }
-
-  /** Is the current bucket's Meteora history in (so the bucket timeframes can be ranked from one consistent bucket)? */
-  private historyDone(now: number): boolean {
-    return this.historyStats.lastBoundary === historyRange(now).boundary;
+    this.publishedFailed = new Set(this.historyPass?.boundary === boundary ? (this.historyPass.asked ?? []).filter((a) => this.historyCache.get(a)?.boundary !== boundary) : []);
+    this.historyStats.lastPassUnanswered = this.publishedFailed.size;
+    this.publishedBoundary = boundary;
+    this.publish('history', done);
   }
 
   /** The LP score universe (all displayable eligible pools of live sources, per asset), reloaded from D1 by the caller. */
@@ -719,9 +884,13 @@ export class LiveMarketCore {
   }
 
   private store(p: NormalizedPool, at: number, missingWindows: Timeframe[], historyAt: number | null = null) {
-    this.lpCache.clear();
+    if (!this.staging) this.lpCache.clear();
+    this.poolTarget().set(p.address, this.toLive(p, at, missingWindows, historyAt));
+  }
+
+  private toLive(p: NormalizedPool, at: number, missingWindows: Timeframe[], historyAt: number | null): LivePool {
     const m = p.market;
-    this.pools.set(p.address, {
+    return {
       address: p.address,
       dexId: p.dexId,
       source: p.source,
@@ -738,12 +907,19 @@ export class LiveMarketCore {
       basePriceUsd: m?.basePriceUsd ?? null,
       quotePriceUsd: m?.quotePriceUsd ?? null,
       enrichment: p.enrichment ?? null,
-    });
+    };
   }
 
   private storeMissing(r: LivePoolRef, source: string, at: number) {
-    this.lpCache.clear();
-    this.pools.set(r.address, {
+    // A pool the DEX no longer lists: its listing is dropped too, so the next publish cannot re-derive a row from it.
+    if (this.staging) {
+      this.staging.listed.delete(r.address);
+      this.staging.gone.add(r.address);
+    } else {
+      this.listed.delete(r.address);
+      this.lpCache.clear();
+    }
+    this.poolTarget().set(r.address, {
       address: r.address,
       dexId: r.dexId,
       source,
@@ -781,8 +957,9 @@ export class LiveMarketCore {
       if (t) tokens[m] = t;
     }
     const pools: Record<string, LivePool> = {};
+    // Rows as published (on-chain windows overlaid at that publish, the same values the rankings read).
     const served = (s: LivePool): LivePool => {
-      const v = this.withWindows(s, now);
+      const v = this.viewOf(s);
       return now - s.at > LIVE_MAX_AGE_MS ? { ...v, stale: true } : v;
     };
     for (const a of req.assets) {
@@ -834,6 +1011,7 @@ export class LiveMarketCore {
     }
     return {
       now,
+      generation: this.generation,
       tokens,
       pools,
       ...(ranges ? { ranges } : {}),
@@ -873,6 +1051,7 @@ export class LiveMarketCore {
     const windowStatus: Partial<Record<Timeframe, WindowStatus>> = {};
     const windowObserved: Partial<Record<Timeframe, number>> = {};
     const windowRetained: Partial<Record<Timeframe, string>> = {};
+    const windowRetainedAt: Partial<Record<Timeframe, number>> = {};
     // On-chain windows are rolling: [end − window, end) with end on a 10-second bucket boundary a few seconds behind now.
     const end = windowEnd(now);
     const windows: Partial<Record<Timeframe, WindowBounds>> = { ...(s.windows ?? {}) };
@@ -881,13 +1060,27 @@ export class LiveMarketCore {
       if (!st) continue;
       windowStatus[tf] = st;
       if (st === 'warming' && w.observed?.[tf] !== undefined) windowObserved[tf] = w.observed[tf]!;
+      const kept = w.retained?.[tf] ? w.retainedWindow?.[tf] : undefined;
       if (w.retained?.[tf]) windowRetained[tf] = w.retained[tf]!;
+      if (kept) windowRetainedAt[tf] = kept.at;
       volume[tf] = st === 'complete' ? (w.volume[tf] ?? null) : null;
       const fee = w.fees[tf];
       if (st === 'complete' && fee) fees[tf] = fee;
-      if (st === 'complete') windows[tf] = { start: Math.floor((end - TIMEFRAME_MS[tf]) / 1000), end: Math.floor(end / 1000), buckets: TIMEFRAME_MS[tf] / BUCKET_MS, partial: true };
+      // A held-over value carries ITS OWN interval (the window it was verified for), never the current one.
+      const e = kept ? kept.end : end;
+      if (st === 'complete') windows[tf] = { start: Math.floor((e - TIMEFRAME_MS[tf]) / 1000), end: Math.floor(e / 1000), buckets: TIMEFRAME_MS[tf] / BUCKET_MS, partial: true };
     }
-    return { ...s, volume, fees, windowStatus, windowObserved, windowRetained, windowLpAttributed: w.lpAttributed === true, windows: Object.keys(windows).length > 0 ? windows : s.windows };
+    return {
+      ...s,
+      volume,
+      fees,
+      windowStatus,
+      windowObserved,
+      windowRetained,
+      ...(Object.keys(windowRetainedAt).length > 0 ? { windowRetainedAt } : {}),
+      windowLpAttributed: w.lpAttributed === true,
+      windows: Object.keys(windows).length > 0 ? windows : s.windows,
+    };
   }
 
   private lpCache = new Map<Timeframe, LpUniverse>();
@@ -920,55 +1113,35 @@ export class LiveMarketCore {
     const key = `${r.tf}:${r.family}`;
     if (!this.deps.saveRanking || now - (this.persistedAt.get(key) ?? 0) < LIVE_TIMING.rankingPersistMs) return;
     this.persistedAt.set(key, now);
-    const { tf, family, at, universe, pools } = r;
-    this.deps.saveRanking({ tf, family, at, universe, pools }).catch((err: unknown) => this.deps.log.warn('lp.ranking_save_failed', { tf, family, error: errorMessage(err) }));
+    const { tf, family, at, bucket, universe, pools } = r;
+    this.deps.saveRanking({ tf, family, at, ...(bucket !== undefined ? { bucket } : {}), universe, pools }).catch((err: unknown) => this.deps.log.warn('lp.ranking_save_failed', { tf, family, error: errorMessage(err) }));
   }
 
-  /** Per `${tf}:${family}`: the last ranking attempt (background pass or research capture) and whether it was complete. */
+  /** Per `${tf}:${family}`: the last ranking attempt (at a publish) and whether it was complete. */
   private readonly attempts = new Map<string, { at: number; complete: boolean }>();
-  /** Per timeframe: when its last background ranking pass started (cadence: LIVE_TIMING.rankingEveryMs). */
-  private readonly rankingPassAt = new Map<Timeframe, number>();
-  /** Last background ranking pass (diagnostics): timeframes ranked, universe assets refreshed per source, duration. */
+  /** Last ranking pass (diagnostics): when, how long, the universe assets the pool pass refreshed per source. */
   private rankingPass: { at: number; ms: number; tfs: Timeframe[]; refreshed: Record<string, number> } | null = null;
 
   /**
-   * Background LP Score ranking (alarm loop): each timeframe whose cadence is due is ranked from the cache the central
-   * jobs keep current. Runs with or without any user session; never fetches, never asks for RPC, an audit or a
-   * backfill; a request never starts it. (The bucket timeframes are also ranked as soon as a history pass completes.)
+   * Is a pool's figure for a bucket timeframe (5M / 15M / 30M / 6H) from the PUBLISHED bucket — the one every row
+   * shows and the bucket rankings describe? Yes when its history windows are that bucket's, or when its listing makes
+   * the window 0 without history (idle over the last hour / 24 hours). A pool whose history for that bucket could not
+   * be fetched keeps the previous bucket's windows (labelled by their bounds): shown, never ranked or sorted with it.
    */
-  private rankInBackground(): void {
-    if (!this.universe) return;
-    const t0 = this.deps.now();
-    const due = TIMEFRAMES.filter((tf) => t0 - (this.rankingPassAt.get(tf) ?? Number.NEGATIVE_INFINITY) >= LIVE_TIMING.rankingEveryMs[tf]);
-    if (due.length === 0) return;
-    try {
-      for (const tf of due) {
-        this.rankingPassAt.set(tf, t0);
-        this.rankNow(tf, t0);
-      }
-      this.rankingPass = { at: t0, ms: this.deps.now() - t0, tfs: due, refreshed: this.poolPass?.refreshed ?? {} };
-    } catch (err) {
-      this.deps.log.warn('lp.background_ranking_failed', { error: errorMessage(err) });
-    }
-  }
-
-  /**
-   * Is a pool's figure for a bucket timeframe (5M / 15M / 30M / 6H) from the current bucket? Yes when its history
-   * windows are the current bucket's, or when its listing makes the window 0 without history (idle over the last hour /
-   * 24 hours). A pool still carrying the previous bucket's windows while the history pass runs is shown, never ranked.
-   */
-  private bucketCurrent(p: LivePool, tf: Timeframe, now: number): boolean {
+  private bucketCurrent(p: LivePool, tf: Timeframe): boolean {
     const h = HISTORY_WINDOW[tf];
     if (h === undefined || dexFamily(p.dexId) !== 'meteora' || p.missing) return true;
     if (p.volume[h.within] === 0) return true;
-    return p.historyAt === historyRange(now).boundary;
+    return this.publishedBoundary !== null && p.historyAt === this.publishedBoundary;
   }
 
   /**
-   * Rank one timeframe now, from in-memory state (background pass, or the research capture right after its refresh;
+   * Rank one timeframe now, from the published state (called by publish() for every timeframe; tests call it directly;
    * never a request). Per DEX: a ranking is published only from a complete universe (≥ 90 % of the DEX's pools live
    * with the timeframe's window, and ≤ 10 % of its on-chain windows pending) and replaces the previous one whole; an
    * incomplete universe publishes nothing and leaves the previous ranking in place. There is no cross-DEX ranking.
+   * Meteora's bucket timeframes rank the PUBLISHED bucket (with current TVL): the ranking records that bucket, so it
+   * reads "ranked" for the current bucket and "refreshing" while the next bucket's history is still being fetched.
    */
   rankNow(tf: Timeframe, now = this.deps.now()): void {
     const min = this.deps.lpMinUniverse ?? LP_MIN_UNIVERSE_POOLS;
@@ -979,15 +1152,17 @@ export class LiveMarketCore {
       this.published.set(key, ranking);
       this.persistRanking(ranking, now);
     };
+    const bucketTf = HISTORY_TFS.includes(tf);
     for (const family of this.venues) {
       const key = `${tf}:${family}`;
-      // Meteora's bucket timeframes (5M / 15M / 30M / 6H) are ranked once the bucket's history pass is in — by the pass
-      // itself — never from a half-fetched bucket (that would only record an incomplete attempt at every bucket start).
-      if (family === 'meteora' && HISTORY_TFS.includes(tf) && !this.historyDone(now)) continue;
+      // Meteora's bucket timeframes need a published bucket (none yet after a restart: the checkpoint is served).
+      const bucket = family === LP_UNIVERSE_FAMILY && bucketTf ? this.publishedBoundary : null;
+      if (family === LP_UNIVERSE_FAMILY && bucketTf && bucket === null) continue;
       this.attempts.set(key, { at: now, complete: complete[family]! });
       if (!complete[family]) continue;
       const list = inputsByFamily.get(family) ?? [];
-      publish(key, rankingFrom(tf, family, now, activeUniverseSize(list), list, scoreUniverse(list, family, min)));
+      const ranking = rankingFrom(tf, family, now, activeUniverseSize(list), list, scoreUniverse(list, family, min));
+      publish(key, bucket === null ? ranking : { ...ranking, bucket });
     }
     this.lpCache.delete(tf);
   }
@@ -1023,16 +1198,19 @@ export class LiveMarketCore {
     // current bucket, "refreshing" while the next bucket's pass runs (the rows show that same previous bucket), and not
     // served once it is older than that (the rows no longer show its bucket either) — never a stale score next to
     // figures from another interval, and never "ranked" for a bucket that is no longer the current one.
+    // Every ranking: served only while the pool rows it was ranked from can still be shown (LP_RETAIN_MS = the 15-minute
+    // row lifetime), "ranked" while it is the latest complete attempt and as fresh as live rows (≤ 60 s), else
+    // "refreshing" (the last complete ranking, while rows are stale or the latest attempt was incomplete).
+    const last = this.attempts.get(key);
+    const latest = (r: PublishedRanking) => last?.complete === true && last.at === r.at && now - r.at <= LIVE_MAX_AGE_MS;
     if (scope === LP_UNIVERSE_FAMILY && HISTORY_TFS.includes(tf)) {
       const current = historyRange(now).boundary;
-      const bucketOf = prev ? historyRange(prev.at).boundary : null;
-      const ranking = prev && bucketOf !== null && bucketOf >= current - BUCKET_S ? prev : null;
-      return { ranking, state: { status: ranking ? (bucketOf === current ? 'ranked' : 'refreshing') : prev ? 'expired' : 'warming', rankedAt: prev?.at ?? null } };
+      const bucketOf = prev ? (prev.bucket ?? historyRange(prev.at).boundary) : null;
+      const ranking = prev && bucketOf !== null && bucketOf >= current - BUCKET_S && now - prev.at <= LP_RETAIN_MS[tf] ? prev : null;
+      return { ranking, state: { status: ranking ? (bucketOf === current && latest(ranking) ? 'ranked' : 'refreshing') : prev ? 'expired' : 'warming', rankedAt: prev?.at ?? null } };
     }
     const ranking = prev && now - prev.at <= LP_RETAIN_MS[tf] ? prev : null;
-    const last = this.attempts.get(key);
-    const current = ranking !== null && last?.complete === true && last.at === ranking.at && now - ranking.at <= 2 * LIVE_TIMING.rankingEveryMs[tf];
-    return { ranking, state: { status: ranking ? (current ? 'ranked' : 'refreshing') : prev ? 'expired' : 'warming', rankedAt: prev?.at ?? null } };
+    return { ranking, state: { status: ranking ? (latest(ranking) ? 'ranked' : 'refreshing') : prev ? 'expired' : 'warming', rankedAt: prev?.at ?? null } };
   }
 
   /** LP inputs per family from live (≤ 60 s) displayable pools of the families flagged live, and Meteora TVL per asset. */
@@ -1050,10 +1228,18 @@ export class LiveMarketCore {
         const mint = QUOTES.has(p.baseMint) ? p.quoteMint : p.baseMint;
         liquidity[mint] = (liquidity[mint] ?? 0) + p.liquidityUsd;
       }
-      // A bucket timeframe ranks only figures of the current bucket (never a mix of two buckets).
-      if (!this.bucketCurrent(p, tf, now)) continue;
-      const input = lpInputFor(this.withWindows(p, now), tf);
-      if (input) inputsByFamily.set(family, [...(inputsByFamily.get(family) ?? []), input]);
+      // A bucket timeframe ranks only figures of the published bucket (never a mix of two buckets).
+      if (!this.bucketCurrent(p, tf)) continue;
+      const v = this.viewOf(p);
+      // A held-over on-chain value (last verified window while the current one is checked) describes an earlier
+      // interval than its neighbours': shown with its own bounds, never ranked against current windows.
+      if (v.windowRetained?.[tf]) continue;
+      const input = lpInputFor(v, tf);
+      if (input) {
+        const list = inputsByFamily.get(family);
+        if (list) list.push(input);
+        else inputsByFamily.set(family, [input]);
+      }
     }
     return { inputsByFamily, liquidity };
   }
@@ -1106,9 +1292,12 @@ export class LiveMarketCore {
       const family = dexFamily(p.dexId);
       if (!this.venues.includes(family)) continue;
       if ((p.liquidityUsd ?? 0) < 100 && !((p.volume['24h'] ?? 0) > 0) && !((p.volume[tf] ?? 0) > 0)) continue;
+      // Bucket timeframes compare one bucket across assets: the published one (a pool still on the previous bucket is
+      // shown with its bounds, but sorts with no key rather than against another interval's figures).
+      if (!this.bucketCurrent(p, tf)) continue;
       const quoteMint = QUOTES.has(p.baseMint) ? p.baseMint : p.quoteMint;
       const quote: QuoteKind | null = quoteMint === USDC_MINT ? 'USDC' : quoteMint === WSOL_MINT ? 'SOL' : null;
-      const volume = this.withWindows(p, now).volume[tf];
+      const volume = this.viewOf(p).volume[tf];
       if (quote === null || volume === null) continue;
       const mint = QUOTES.has(p.baseMint) ? p.quoteMint : p.baseMint;
       bump(poolVolumeByVenue, mint, family, quote, volume);
@@ -1198,7 +1387,8 @@ export class LiveMarketCore {
           continue;
         }
         h.tracked++;
-        if (st !== 'complete') h.pending++;
+        // A held-over (last verified) value is not ranked against current windows, so it counts as pending too.
+        if (st !== 'complete' || view?.retained?.[tf]) h.pending++;
       }
     }
     return h;
@@ -1214,11 +1404,10 @@ export class LiveMarketCore {
 
   /**
    * Share of one family's universe pools answered (live, or confirmed gone) within 60 s — for a bucket timeframe, with
-   * the current bucket's window (or asked for it this bucket without success: answered, unscoreable).
+   * the published bucket's window (or asked for it in that bucket's pass without success: answered, unscoreable).
    */
   private universeCoverage(tf: Timeframe, now: number, family: string = LP_UNIVERSE_FAMILY): number {
     if (!this.universe) return 0;
-    const boundary = historyRange(now).boundary;
     let total = 0;
     let ok = 0;
     for (const a of this.universe) {
@@ -1227,7 +1416,7 @@ export class LiveMarketCore {
         total++;
         const p = this.pools.get(r.address);
         if (!p || now - p.at > LIVE_MAX_AGE_MS) continue;
-        if (!this.bucketCurrent(p, tf, now) && !(this.historyPass?.boundary === boundary && !this.historyPass.jobs.some((j) => j.address === r.address) && this.historyCache.get(r.address)?.boundary !== boundary && p.volume[tf] === null)) continue;
+        if (!this.bucketCurrent(p, tf) && !this.publishedFailed.has(r.address)) continue;
         ok++;
       }
     }
@@ -1270,9 +1459,9 @@ export class LiveMarketCore {
           if (!p || p.missing) c.notLoaded++;
           else if (now - p.at > LIVE_MAX_AGE_MS) c.stale++;
           else if ((p.liquidityUsd ?? 0) < 100 && !((p.volume['24h'] ?? 0) > 0) && !((p.volume[tf] ?? 0) > 0)) c.dust++;
-          else if (!this.bucketCurrent(p, tf, now)) c.bucketPending++;
+          else if (!this.bucketCurrent(p, tf)) c.bucketPending++;
           else {
-            const input = lpInputFor(this.withWindows(p, now), tf);
+            const input = lpInputFor(this.viewOf(p), tf);
             if (!input || input.volumeUsd === null || !Number.isFinite(input.volumeUsd)) c.noVolume++;
             else if (input.lpFees === null || !Number.isFinite(input.lpFees.usd)) c.noFees++;
             else if (input.liquidityUsd === null || !(input.liquidityUsd >= MIN_SCORE_LIQUIDITY_USD)) c.lowLiquidity++;
@@ -1304,6 +1493,10 @@ export class LiveMarketCore {
         adopted: this.adoptStats,
         coveragePct: Object.fromEntries(TIMEFRAMES.map((tf) => [tf, Math.round(this.universeCoverage(tf, now) * 1000) / 10])),
       },
+      // The published snapshot: generation, last publish (why, how long ranking every timeframe took), its bucket.
+      publish: { ...this.lastPublish, publishedBucket: this.publishedBoundary, staging: this.staging !== null },
+      // Meteora's shared request gate: current spacing and how often it backed off.
+      meteoraGate: { spacingMs: this.deps.historyGate?.spacingMs ?? null, ...(this.deps.historyGate?.stats ?? {}) },
       history: {
         ...this.historyStats,
         cached: this.historyCache.size,

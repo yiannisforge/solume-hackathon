@@ -24,6 +24,7 @@ import { loadConfig } from '../src/worker/config';
 import type { Env } from '../src/worker/env';
 import { lpInputFor, type LiveDeps, type LivePool } from '../src/worker/live/core';
 import { LP_RETAIN_MS, RANKING_PREFIX, decodeRankings, encodeRanking, staleRankingKeys, type LpRanking } from '../src/worker/live/lp-rankings';
+import { POOL_STALE_MAX_MS } from '../src/shared/domain';
 import { normalizeRaydiumPool } from '../src/worker/providers/pools/raydium-pools';
 import { loadLiveUniverse } from '../src/worker/live/universe';
 import { ingestPools } from '../src/worker/services/pool-ingest';
@@ -586,7 +587,9 @@ describe('per-venue LP Scores through the API', () => {
     expect(ray.venues.find((v) => v.family === 'meteora')).toBeUndefined();
     // Scores are identical with and without the floor (the universe is never re-ranked by a filter).
     const plain = (await api<AssetListResponse>('/api/assets?timeframe=1h')).items.find((a) => a.mint === NVDAX)!;
-    expect(ray.lpVenues).toEqual(plain.lpVenues);
+    // (rankedAt differs: the harness re-runs the central jobs before every request, and every publish re-ranks.)
+    const noTime = (v: typeof plain.lpVenues) => v.map(({ rankedAt: _, ...rest }) => rest);
+    expect(noTime(ray.lpVenues)).toEqual(noTime(plain.lpVenues));
     // A pool whose fee is unavailable (warming window) does not qualify even at $1.
     const warming = await seed({ windows: complete(ALL_WINDOWS, [T_R_USDC, T_O_SOL]) });
     expect((await warming.api<AssetListResponse>('/api/assets?timeframe=1h&minFees=1&dex=raydium,orca')).items.map((a) => a.mint)).toEqual([NVDAX]);
@@ -855,16 +858,18 @@ describe('LP Score rankings: stale-while-revalidate, atomic replacement, restart
         const u = core.lpUniverse(tf, t);
         return { status: u.stateByVenue.meteora!.status, score: u.scores.get(M_USDC)?.score ?? null };
       };
-      // Ranked in this bucket: ranked. Ranked in the previous bucket (this bucket's pass not complete yet): refreshing,
-      // still served (the rows show that same previous bucket). Older: withdrawn whatever LP_RETAIN_MS says.
-      expect(state(bucket + 30_000)).toEqual({ status: 'ranked', score: 70 });
+      // A restored checkpoint is never "ranked" (this object has not ranked it from live rows). For the current or the
+      // previous bucket it is served as refreshing (the rows show that same previous bucket while the next bucket's pass
+      // runs); older: withdrawn whatever LP_RETAIN_MS says.
+      expect(state(bucket + 30_000)).toEqual({ status: 'refreshing', score: 70 });
       expect(state(bucket - B + 30_000)).toEqual({ status: 'refreshing', score: 70 });
       expect(state(bucket - 2 * B + 30_000)).toEqual({ status: 'expired', score: null });
     }
   });
 
-  it('retained lifetime by timeframe: 1H 60 min, 24H 6 h (rolling windows) — then expired, with when it was last ranked', () => {
-    expect(LP_RETAIN_MS).toEqual({ '5m': 10 * 60_000, '15m': 20 * 60_000, '30m': 30 * 60_000, '1h': 60 * 60_000, '6h': 3 * 3_600_000, '24h': 6 * 3_600_000 });
+  it('retained lifetime: 15 minutes on every timeframe (the pool-row lifetime: a score never outlives its rows) — then expired, with when it was last ranked', () => {
+    expect(LP_RETAIN_MS).toEqual({ '5m': 15 * 60_000, '15m': 15 * 60_000, '30m': 15 * 60_000, '1h': 15 * 60_000, '6h': 15 * 60_000, '24h': 15 * 60_000 });
+    expect(LP_RETAIN_MS['1h']).toBe(POOL_STALE_MAX_MS);
     const t = 1_800_000_000_000;
     for (const tf of ['1h', '24h'] as const) {
       const core = liveCore({ now: () => t });
@@ -949,7 +954,26 @@ describe('LP Score rankings: stale-while-revalidate, atomic replacement, restart
     }
   });
 
-  it('repeated Markets requests read the collector (windows) only: no extra source calls, no RPC dependency at all', async () => {
+  it('a held-over on-chain value is shown with ITS OWN interval and is not ranked against current windows', async () => {
+    const t = Date.now();
+    const keptEnd = t - 4 * 60_000; // verified 4 minutes ago
+    const base = complete(ALL_WINDOWS);
+    const windows: Windows = (a, n) => {
+      const v = base(a, n);
+      if (!v || a !== R_USDC) return v;
+      return { ...v, retained: { '1h': 'being verified' }, retainedWindow: { '1h': { at: keptEnd, end: keptEnd } } };
+    };
+    const { api } = await seed({ windows, now: () => t, pendingMax: 0.5 });
+    const res = await api<AssetPoolsResponse>(`/api/assets/${NVDAX}/pools?timeframe=1h`);
+    const row = res.pools.find((p) => p.address === R_USDC)!;
+    expect(row.retained['1h']).toBe('being verified');
+    expect(row.windows!['1h']!.end).toBe(Math.floor(keptEnd / 1000)); // not the current window's end
+    expect(row.windows!['1h']!.start).toBe(Math.floor((keptEnd - 3_600_000) / 1000));
+    expect(row.lp).toBeNull(); // never ranked against current windows…
+    expect(res.pools.find((p) => p.address === R_SOL)!.lp).not.toBeNull(); // …its neighbours still are
+  });
+
+  it('repeated Markets requests read the published snapshot only: no source calls, no collector reads, no RPC dependency at all', async () => {
     let reads = 0;
     const windows: Windows = (a, n) => {
       reads++;
@@ -964,8 +988,9 @@ describe('LP Score rankings: stale-while-revalidate, atomic replacement, restart
     for (let i = 0; i < 20; i++) await api<AssetListResponse>('/api/assets?timeframe=1h');
     // Within the refresh cadence, 20 page loads fetch nothing new from the DEX sources…
     expect(calls.length).toBe(sourceCalls);
-    // …and only read the collector's verified windows (the live core has no RPC client: LiveDeps carries none).
-    expect(reads).toBeGreaterThan(0);
+    // …and do not even read the collector: its verified windows were overlaid once, when the pool state was published,
+    // so every row and the ranking beside it carry the same windows (the live core has no RPC client at all).
+    expect(reads).toBe(0);
   });
 });
 
@@ -978,7 +1003,7 @@ describe('LP Score rankings run in the background, with no user session', () => 
     ['raydium', R_USDC, /raydium/],
     ['orca', O_USDC, /orca/],
   ] as const) {
-    it(`${family} rankings refresh with zero Markets requests: every timeframe, on its cadence, from its own HTTP API and the collector's windows`, async () => {
+    it(`${family} rankings refresh with zero Markets requests: every timeframe, at every pool-state publish, from its own HTTP API and the collector's windows`, async () => {
       // Start one minute into a 5-minute bucket: the +30 s steps below must not open a new Meteora bucket, whose history
       // pass would (by design) re-rank the bucket timeframes at that moment and reset their cadence clock.
       let t = Date.now() - (Date.now() % 300_000) + 60_000;
@@ -990,19 +1015,18 @@ describe('LP Score rankings run in the background, with no user session', () => 
       expect(core.lpUniverse('1h', t).scores.get(address)).toMatchObject({ family, feeSource: 'onchain' });
       expect(calls.some((u) => hostRe.test(host(u)))).toBe(true);
       expect(reads).toBeGreaterThan(0); // verified on-chain windows, read from the collector
-      // 30 s later the central pool refresh runs (every 30 s, whoever is looking), but no ranking is due yet.
+      // 30 s later the central pool refresh runs (every 30 s, whoever is looking) and publishes: EVERY timeframe is
+      // re-ranked from exactly the state it published (no separate cadence that could lag the rows).
       const n = calls.length;
       t += 30_000;
       await core.tick();
       expect(calls.slice(n).some((u) => hostRe.test(host(u)))).toBe(true);
-      expect(core.lpUniverse('1h', t).stateByVenue[family]!.rankedAt).toBe(t - 30_000);
-      // One minute after the first pass: 5M and 1H are re-ranked from re-fetched pools; 6H and 24H keep theirs (5 min).
-      t += 30_000;
+      for (const tf of TFS) expect(core.lpUniverse(tf, t).stateByVenue[family]).toEqual({ status: 'ranked', rankedAt: t });
+      // A tick with no pool refresh due publishes nothing: the rankings keep their time (still ranked: rows are live).
+      t += 5_000;
       await core.tick();
-      expect(calls.slice(n).some((u) => hostRe.test(host(u)))).toBe(true);
-      for (const tf of ['5m', '1h'] as const) expect(core.lpUniverse(tf, t).stateByVenue[family]).toEqual({ status: 'ranked', rankedAt: t });
-      for (const tf of ['6h', '24h'] as const) expect(core.lpUniverse(tf, t).stateByVenue[family]).toEqual({ status: 'ranked', rankedAt: t - 60_000 });
-      t += 4 * 60_000;
+      for (const tf of TFS) expect(core.lpUniverse(tf, t).stateByVenue[family]).toEqual({ status: 'ranked', rankedAt: t - 5_000 });
+      t += 25_000;
       await core.tick();
       for (const tf of TFS) expect(core.lpUniverse(tf, t).stateByVenue[family]).toEqual({ status: 'ranked', rankedAt: t });
     });

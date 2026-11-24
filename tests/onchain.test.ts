@@ -744,6 +744,9 @@ describe('on-chain collector with the Helius key', () => {
     expect(hole.status['5m']).toBe('complete');
     expect(hole.retained?.['5m']).toBe('window being observed');
     expect(hole.volume['5m']).toBe(verified.volume['5m']);
+    // The held-over value says which window it is: its own verification time and end, not the current window's.
+    expect(hole.retainedWindow?.['5m']).toEqual(down.retainedWindow?.['5m']);
+    expect(hole.retainedWindow!['5m']!.end).toBeLessThanOrEqual(h.now() - 20_000);
     for (let i = 0; i < 3; i++) {
       h.advance(10_000);
       h.sockets.forEach((x) => x.pong());
@@ -754,6 +757,7 @@ describe('on-chain collector with the Helius key', () => {
     const back = h.c.windows(p.address)!;
     expect(back.status['5m']).toBe('complete');
     expect(back.retained).toBeUndefined();
+    expect(back.retainedWindow).toBeUndefined();
   });
 
   it('the per-tick budget follows the key’s credit rate, and stays bounded (no burst beyond the bucket)', async () => {
