@@ -7,6 +7,9 @@ import { formatTurnover, lpTier, lpTitle, scoreText, venuesText } from './LpScor
 import { useDexes } from '../lib/dexes';
 import { Tip } from './Underlying';
 
+/** Meteora's 5-minute-bucket timeframes: rows and scores switch bucket together when the history pass completes. */
+const BUCKETED_TFS: ReadonlySet<Timeframe> = new Set<Timeframe>(['5m', '15m', '30m', '6h']);
+
 /** Why a venue has nothing to score right now, in the card's own words (one line per venue, never a grid of dashes). */
 export interface VenueState {
   kind: 'warming' | 'verifying' | 'retained' | 'not_monitored' | 'unavailable' | 'insufficient' | 'no_pool' | 'reconnecting' | 'expired';
@@ -121,13 +124,15 @@ export function LpMatrix({ venues, quotes, timeframe, transferFee, states = {}, 
                 : state;
         const ranked = v.rankedAt && now !== undefined ? `LP Score last ranked ${rankedAgo(v.rankedAt, now)} ago` : null;
         // The previous complete ranking is still shown while the next one is prepared: scores stay, one quiet word says so.
+        // On bucketed timeframes the rows beside it still show that same previous bucket until the new one is complete.
         const refreshing = v.ready && v.status === 'refreshing';
+        const bucketed = v.family === 'meteora' && BUCKETED_TFS.has(timeframe);
         return (
           <div key={v.family} className={`lpm-row dex-${v.family} ${nothing ? 'is-empty' : ''}`.trim()} role="row">
             <span
               className="lpm-venue"
               role="rowheader"
-              title={`${tf} ${v.name} LP Scores: each ranked against other scoreable ${v.name} pools only${multiDex ? `; a ${v.name} score is not claimed to be equivalent to the same score on another DEX` : ''}.${ranked ? `\n\n${ranked}${refreshing ? ' — a new ranking is being prepared; these scores stay until it replaces them.' : '.'}` : ''}`}
+              title={`${tf} ${v.name} LP Scores: each ranked against other scoreable ${v.name} pools only${multiDex ? `; a ${v.name} score is not claimed to be equivalent to the same score on another DEX` : ''}.${ranked ? `\n\n${ranked}${refreshing ? (bucketed ? ' — the newest 5-minute bucket is still being fetched; these scores and the pool figures beside them both describe the previous bucket until every pool has it.' : ' — a new ranking is being prepared; these scores stay until it replaces them.') : '.'}` : ''}`}
             >
               {v.name.toUpperCase()}
               {refreshing ? <span className="lpm-refresh">refreshing</span> : null}

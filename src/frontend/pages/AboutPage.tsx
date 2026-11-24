@@ -376,8 +376,10 @@ function faqGroups(dexes: readonly string[], tmLabel: string): FaqGroup[] {
           a: (
             <>
               Meteora publishes pool history in fixed 5-minute buckets. 5M is therefore the last <em>complete</em> bucket (it ended 0–5 minutes
-              before the fetch); 15M and 30M are the last three and six complete buckets. The exact interval is in each figure’s tooltip. Token
-              volume at 5M is different: it is {tmLabel}’s rolling 5-minute window.
+              before the fetch); 15M and 30M are the last three and six complete buckets. The exact interval is in each figure’s tooltip. A new
+              bucket appears about 1–2 minutes after it closes, once every pool’s history for it has been fetched: every pool row and the LP Scores
+              switch to it together, so a score never sits beside figures from a different bucket. Token volume at 5M is different: it is
+              {tmLabel}’s rolling 5-minute window.
             </>
           ),
         },
@@ -538,7 +540,10 @@ function faqGroups(dexes: readonly string[], tmLabel: string): FaqGroup[] {
             <>
               <em>Insufficient universe</em>: fewer than 20 {dex} pools traded in that timeframe, so no score is published for anyone (a percentile
               among a handful of pools is not a ranking). <em>Warming up</em>: Solume has just started and has not completed a full refresh of every
-              pool yet. <em>Expired</em>: the last ranking is older than its retained lifetime and no replacement has been ranked.
+              pool yet. <em>Refreshing</em>: the scores shown are the last complete ranking while the next one is prepared; on 5M, 15M, 30M and 6H
+              the pool figures beside them describe the same previous 5-minute bucket until the new one is complete. <em>Expired</em>: the last
+              ranking no longer matches the figures Solume serves (older than the previous 5-minute bucket at 5M–30M and 6H, older than its
+              retained lifetime at 1H and 24H) and no replacement has been ranked.
             </>
           ),
         },
@@ -867,8 +872,10 @@ export function AboutPage() {
                 ) : null}
                 <Row term="Refresh">
                   Rankings are recomputed in the background whether or not anyone is viewing: 5M, 15M, 30M and 1H every minute, 6H and 24H every 5
-                  minutes ({dex} 5M/15M/30M/6H inputs change once per 5-minute history bucket). A ranking is kept for a limited time — 10 minutes at 5M,
-                  20 at 15M, 30 at 30M, 60 at 1H, 3 hours at 6H, 6 hours at 24H — and then shows <em>expired</em> until replaced.
+                  minutes. {dex} 5M/15M/30M/6H inputs change once per 5-minute history bucket: those scores are re-ranked the moment every pool’s
+                  new bucket has been fetched, in the same step as the pool rows switch to it, and read <em>refreshing</em> (with the previous
+                  bucket’s rows) until then. A 1H ranking is kept for 60 minutes and a 24H ranking for 6 hours; a bucketed ranking only while its
+                  bucket is the one shown. After that the venue shows <em>expired</em> until replaced.
                 </Row>
                 <Row term="Outside the score">
                   Transfer fees and thin liquidity (under $2,000) are flagged beside the score, never folded into it. The premium/discount badge does not
@@ -995,8 +1002,8 @@ export function AboutPage() {
                   <>Venue data (Meteora’s own figures for its pools).</>,
                   <>Pool Volume, Fees, TVL, Vol/TVL, LP Score, pool discovery.</>,
                   <>
-                    5M/15M/30M are fixed complete 5-minute intervals, not rolling. The history pass runs once per bucket. Pool values are live for 60 s and
-                    withdrawn after 15 minutes without a refresh.
+                    5M/15M/30M are fixed complete 5-minute intervals, not rolling. The history pass runs once per bucket and every pool switches to the
+                    new bucket together when it completes. Pool values are live for 60 s and withdrawn after 15 minutes without a refresh.
                   </>,
                 ],
                 [
@@ -1103,8 +1110,9 @@ export function AboutPage() {
               </Row>
               <Row term="Rolling">Meteora’s own 1-hour and 24-hour figures, rolling to the fetch; {tm.label}’s 5M, 1H, 6H and 24H token windows are rolling too.</Row>
               <Row term="LP Score cadence">
-                Re-ranked every minute at 5M–1H and every 5 minutes at 6H/24H; where the inputs are bucketed they change once per bucket. Each
-                ranking is retained for a limited time (10 min at 5M up to 6 h at 24H) before it reads expired.
+                Re-ranked every minute at 5M–1H and every 5 minutes at 6H/24H. Where the inputs are bucketed (5M, 15M, 30M, 6H) the ranking moves to a
+                new bucket together with the pool rows, about 1–2 minutes after the bucket closes, and reads refreshing until then. 1H and 24H rankings
+                are retained for 60 minutes and 6 hours before they read expired.
               </Row>
               <Row term="Highs / lows">
                 Always a rolling window ending now. On-chain pairs need at least two samples and 25 % coverage; the market pair needs a US session inside
@@ -1125,9 +1133,9 @@ export function AboutPage() {
               head={['Data', 'Collected by Solume', 'Counts as live', 'Then']}
               rows={[
                 ['Pool state (volume, fees, TVL)', <>Every 30 s for every tracked pool, in the background</>, <>≤ 60 s after the fetch</>, <>Marked stale; withdrawn after 15 min without a refresh</>],
-                ['Pool 5-minute history', <>Once per 5-minute bucket, starting 20 s after it closes</>, <>The newest complete bucket</>, <>The previous bucket is shown while the pass runs, never older</>],
+                ['Pool 5-minute history', <>Once per 5-minute bucket, starting 20 s after it closes</>, <>The newest complete bucket, once every pool has it</>, <>Every row keeps the previous bucket until the pass completes, never older</>],
                 ['Token price, change, volume', <>~55 s for assets with pools or active trading; 5 min for quieter tokens; 30 min for dormant ones</>, <>Until the next scheduled refresh + 60 s</>, <>Marked stale with its fetch time; never zeroed or substituted</>],
-                ['LP Score rankings', <>Every 60 s (5M–1H) / 5 min (6H, 24H)</>, <>Within the retained lifetime</>, <>Reads expired until a new ranking completes</>],
+                ['LP Score rankings', <>Bucketed timeframes when the history pass completes; 1H every 60 s; 24H every 5 min</>, <>Bucketed: the bucket the rows show. 1H 60 min, 24H 6 h</>, <>Reads refreshing, then expired until a new ranking completes</>],
                 ['Underlying reference', <>Every 20 s in a US session, 30 s overnight, 30 min while closed</>, <>Age shown beside it</>, <>Last close carried over while closed, labelled</>],
                 ['Market 1-minute bars', <>Every 60 s (IEX) and 5 min (SIP) during a session; none while closed</>, <>Coverage shown on the line</>, <>≈ partial with its share; — when a feed is unavailable</>],
                 ['Market sessions', <>Alpaca calendar every 6 h; status served with a 15 s cache</>, <>Clock ticks locally</>, <>“Calendar unavailable” if it cannot be read</>],

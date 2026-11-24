@@ -284,6 +284,44 @@ describe('Meteora history is fetched centrally: once per pool and 5-minute bucke
     expect(p.windows!['5m']!.end).toBe(BOUNDARY / 1000); // …with the interval it measures
     expect(core.lpUniverse('5m', t).stateByVenue.meteora!.rankedAt).toBe(rankedAt); // no ranking from a half-fetched bucket
   });
+
+  it('rows and the score beside them switch bucket together: mid-pass every row keeps the previous bucket and the score reads refreshing for that same bucket; at completion both move', async () => {
+    await seedAssets();
+    let t = T0;
+    const w = world();
+    const core = centralCore(w, 'gmgn', () => t);
+    await core.runCentralJobs(['meteora']);
+    const ref = { address: M_NV_USDC, dexId: 'meteora', baseMint: NVDAX, quoteMint: USDC, poolCreatedAt: null };
+    const row = () => core.snapshot({ tf: '5m', tokens: [], assets: [{ mint: NVDAX, pools: [ref] }], mode: 'visible' }).pools[M_NV_USDC]!;
+    const scoreOf = () => core.lpUniverse('5m', t);
+    const before = row();
+    expect(before.volume['5m']).toBe(1_000);
+    expect(scoreOf().stateByVenue.meteora!.status).toBe('ranked');
+    expect(scoreOf().scores.get(M_NV_USDC)!.window!.end).toBe(before.windows!['5m']!.end);
+
+    // The next bucket: M_NV_USDC's new bucket ($2,000) is served at once, M_NV_SOL's is not yet (Meteora lags), so the
+    // pass waits for its retry. Before this change the USDC row switched to $2,000 here while the score still described
+    // the previous bucket (the MRNA case: a new bucket's $0 beside the old bucket's 91).
+    t = BOUNDARY + CANDLE_MS + 30_000;
+    w.dex.history = { [M_NV_USDC]: historyBuckets(t, { volume: 2_000, fees: 2 }), [M_TT_USDC]: historyBuckets(t, { volume: 300, fees: 0.3 }) };
+    await core.tick();
+    const mid = row();
+    expect(mid.volume['5m']).toBe(1_000); // still the previous bucket, although its new bucket has been fetched
+    expect(mid.windows!['5m']!.end).toBe(BOUNDARY / 1000);
+    expect(scoreOf().stateByVenue.meteora!.status).toBe('refreshing'); // honest: the current bucket is not ranked yet
+    expect(scoreOf().scores.get(M_NV_USDC)!.window!.end).toBe(mid.windows!['5m']!.end); // same interval as the row
+
+    // The lagging pool is served; its retry completes the pass: every row and the ranking move to the new bucket at once.
+    w.dex.history = { ...w.dex.history, [M_NV_SOL]: historyBuckets(t, { volume: 100, fees: 0.2 }) };
+    t += 31_000;
+    await core.tick();
+    const after = row();
+    expect(after.volume['5m']).toBe(2_000);
+    expect(after.windows!['5m']!.end).toBe((BOUNDARY + CANDLE_MS) / 1000);
+    expect(scoreOf().stateByVenue.meteora!.status).toBe('ranked');
+    expect(scoreOf().scores.get(M_NV_USDC)!.window!.end).toBe(after.windows!['5m']!.end);
+    expect(scoreOf().scores.get(M_NV_USDC)!.volumeUsd).toBe(2_000);
+  });
 });
 
 // ---- 3. GMGN adapter ---------------------------------------------------------------------------------------------------

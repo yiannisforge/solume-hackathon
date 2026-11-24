@@ -376,6 +376,13 @@ export class LiveMarketCore {
   private readonly listed = new Map<string, { pool: NormalizedPool; at: number }>();
   /** Meteora history per pool: the windows of the newest bucket fetched (every reader uses this one cached result). */
   private readonly historyCache = new Map<string, { boundary: number; w: MeteoraWindows; at: number }>();
+  /**
+   * The bucket windows the pool rows show (5M / 15M / 30M / 6H): the entries of the last COMPLETE history pass. A pass
+   * in progress fills historyCache only; when it completes, its entries are published here, every row switches to the
+   * new bucket and the bucket timeframes are re-ranked in the same step — so a row's figures and the score beside it
+   * always describe the same 5-minute bucket (never a new bucket's $0 next to the previous bucket's score).
+   */
+  private readonly historyPublished = new Map<string, { boundary: number; w: MeteoraWindows; at: number }>();
   /** The history pass of the current bucket: pools still to ask (retries included). */
   private historyPass: { boundary: number; jobs: HistoryJob[]; startedAt: number; total: number } | null = null;
   private historyRunning: Promise<void> | null = null;
@@ -550,12 +557,13 @@ export class LiveMarketCore {
       });
   }
 
-  /** A Meteora listing as reported, stored with the newest cached history windows applied to a copy. */
+  /** A Meteora listing as reported, stored with the PUBLISHED history windows (last complete pass) applied to a copy. */
   private storeListed(p: NormalizedPool, at: number) {
     this.listed.set(p.address, { pool: p, at });
-    const h = this.historyCache.get(p.address);
+    const h = this.historyPublished.get(p.address);
     const boundary = historyRange(this.deps.now()).boundary;
-    // The current bucket's windows, else the previous bucket's (its bounds say so) while the pass runs — never older.
+    // The published bucket's windows: the current bucket's once its pass is complete, the previous bucket's (its bounds
+    // say so, and the bucket rankings read "refreshing") while the pass runs — never older.
     const usable = h !== undefined && h.boundary >= boundary - BUCKET_S;
     const pool = usable ? structuredClone(p) : p;
     if (usable) applyMeteoraWindows(pool, h.w);
@@ -612,14 +620,15 @@ export class LiveMarketCore {
         }
         job.attempts++;
         if (w && w.m5 && historyRange(fetchedAt).boundary === boundary) {
+          // Held until the whole pass completes (completeHistoryPass publishes every pool's new bucket at once).
           this.historyCache.set(job.address, { boundary, w, at: fetchedAt });
           pass.jobs.splice(pass.jobs.indexOf(job), 1);
-          const l = this.listed.get(job.address);
-          if (l) this.storeListed(l.pool, l.at);
         } else {
           if (w && !w.m5) this.historyStats.lagging++;
           if (job.attempts >= LIVE_TIMING.historyAttempts) pass.jobs.splice(pass.jobs.indexOf(job), 1);
-          else job.nextAt = this.deps.now() + LIVE_TIMING.historyRetryMs;
+          // "Everything at once, now" (tests, maintenance): retry at once so the pass completes and the bucket is
+          // published; the alarm loop waits historyRetryMs for a bucket Meteora has not served yet.
+          else job.nextAt = now ? this.deps.now() : this.deps.now() + LIVE_TIMING.historyRetryMs;
         }
       }
       if (pass.jobs.length === 0 && this.historyStats.lastBoundary !== boundary) this.completeHistoryPass(boundary, pass.startedAt);
@@ -638,6 +647,12 @@ export class LiveMarketCore {
     this.historyStats.lastPassMs = done - startedAt;
     this.historyStats.lastPassPools = this.historyPass?.total ?? 0;
     for (const [address, h] of this.historyCache) if (h.boundary < boundary - BUCKET_S) this.historyCache.delete(address);
+    // Publish the bucket: every pool fetched in this pass switches to it now (a pool whose fetch failed keeps the
+    // previous bucket's windows, labelled by their bounds and never ranked for this bucket; anything older is dropped),
+    // then every listed row is re-stored so rows and the rankings below change together.
+    for (const [address, h] of this.historyCache) if (h.boundary === boundary) this.historyPublished.set(address, h);
+    for (const [address, h] of this.historyPublished) if (h.boundary < boundary - BUCKET_S) this.historyPublished.delete(address);
+    for (const { pool, at } of this.listed.values()) this.storeListed(pool, at);
     for (const tf of HISTORY_TFS) {
       this.rankingPassAt.set(tf, done);
       this.rankNow(tf, done);
@@ -1004,6 +1019,16 @@ export class LiveMarketCore {
   private served(tf: Timeframe, scope: string, now: number): { ranking: PublishedRanking | null; state: LpRankingState } {
     const key = `${tf}:${scope}`;
     const prev = this.published.get(key);
+    // Meteora's bucket timeframes (5M / 15M / 30M / 6H) describe one 5-minute bucket: the ranking is "ranked" for the
+    // current bucket, "refreshing" while the next bucket's pass runs (the rows show that same previous bucket), and not
+    // served once it is older than that (the rows no longer show its bucket either) — never a stale score next to
+    // figures from another interval, and never "ranked" for a bucket that is no longer the current one.
+    if (scope === LP_UNIVERSE_FAMILY && HISTORY_TFS.includes(tf)) {
+      const current = historyRange(now).boundary;
+      const bucketOf = prev ? historyRange(prev.at).boundary : null;
+      const ranking = prev && bucketOf !== null && bucketOf >= current - BUCKET_S ? prev : null;
+      return { ranking, state: { status: ranking ? (bucketOf === current ? 'ranked' : 'refreshing') : prev ? 'expired' : 'warming', rankedAt: prev?.at ?? null } };
+    }
     const ranking = prev && now - prev.at <= LP_RETAIN_MS[tf] ? prev : null;
     const last = this.attempts.get(key);
     const current = ranking !== null && last?.complete === true && last.at === ranking.at && now - ranking.at <= 2 * LIVE_TIMING.rankingEveryMs[tf];

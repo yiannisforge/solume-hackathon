@@ -842,10 +842,31 @@ describe('LP Score rankings: stale-while-revalidate, atomic replacement, restart
     expect(card(nv)).toContain('scores warming up · every Raydium pool is being refreshed');
   });
 
-  it('retained lifetime by timeframe: 5M 10 min, 1H 60 min, 6H 3 h, 24H 6 h — then expired, with when it was last ranked', () => {
+  it('Meteora bucket timeframes (5M / 15M / 30M / 6H): a score is ranked for the current bucket, refreshing for the previous one, then withdrawn', () => {
+    const B = 300_000;
+    const t = 1_800_000_000_000 + 2 * 60_000; // two minutes into a bucket
+    const bucket = Math.floor(t / B) * B;
+    for (const tf of ['5m', '15m', '30m', '6h'] as const) {
+      const score = { score: 70, estimated: false, feeSource: 'native' as const, feeYield: 0.01, turnover: 1, volumeUsd: 1_000, lpFeesUsd: 10, liquidityUsd: 1_000, percentiles: { feeYield: 70, turnover: 70, fees: 70, volume: 70 }, universe: 25, family: 'meteora', thin: false, window: null };
+      const ranking = (at: number) => ({ tf, family: 'meteora', at, universe: 25, pools: [{ address: M_USDC, dexId: 'meteora', assetMint: NVDAX, quote: 'USDC' as const, score }] });
+      const state = (at: number) => {
+        const core = liveCore({ now: () => t });
+        core.restoreRankings([ranking(at)]);
+        const u = core.lpUniverse(tf, t);
+        return { status: u.stateByVenue.meteora!.status, score: u.scores.get(M_USDC)?.score ?? null };
+      };
+      // Ranked in this bucket: ranked. Ranked in the previous bucket (this bucket's pass not complete yet): refreshing,
+      // still served (the rows show that same previous bucket). Older: withdrawn whatever LP_RETAIN_MS says.
+      expect(state(bucket + 30_000)).toEqual({ status: 'ranked', score: 70 });
+      expect(state(bucket - B + 30_000)).toEqual({ status: 'refreshing', score: 70 });
+      expect(state(bucket - 2 * B + 30_000)).toEqual({ status: 'expired', score: null });
+    }
+  });
+
+  it('retained lifetime by timeframe: 1H 60 min, 24H 6 h (rolling windows) — then expired, with when it was last ranked', () => {
     expect(LP_RETAIN_MS).toEqual({ '5m': 10 * 60_000, '15m': 20 * 60_000, '30m': 30 * 60_000, '1h': 60 * 60_000, '6h': 3 * 3_600_000, '24h': 6 * 3_600_000 });
     const t = 1_800_000_000_000;
-    for (const tf of ['5m', '1h', '6h', '24h'] as const) {
+    for (const tf of ['1h', '24h'] as const) {
       const core = liveCore({ now: () => t });
       const score = { score: 70, estimated: false, feeSource: 'native' as const, feeYield: 0.01, turnover: 1, volumeUsd: 1_000, lpFeesUsd: 10, liquidityUsd: 1_000, percentiles: { feeYield: 70, turnover: 70, fees: 70, volume: 70 }, universe: 25, family: 'meteora', thin: false, window: null };
       const ranking = (at: number) => ({ tf, family: 'meteora', at, universe: 25, pools: [{ address: M_USDC, dexId: 'meteora', assetMint: NVDAX, quote: 'USDC' as const, score }] });
@@ -997,7 +1018,15 @@ describe('LP Score rankings run in the background, with no user session', () => 
     }
     const lastPass = core.stats().rankingPass!.at;
     expect(lastPass).toBe(t);
-    for (const tf of TFS) for (const f of ['meteora', 'raydium', 'orca']) expect(core.lpUniverse(tf, t).stateByVenue[f]!.status).toBe('ranked');
+    // Every DEX keeps a served ranking. Meteora's bucket timeframes say "refreshing" while the current bucket's history
+    // pass is still completing (their score and rows then both describe the previous bucket), "ranked" once it is in.
+    for (const tf of TFS) {
+      for (const f of ['meteora', 'raydium', 'orca']) {
+        const st = core.lpUniverse(tf, t).stateByVenue[f]!.status;
+        if (f === 'meteora' && ['5m', '15m', '30m', '6h'].includes(tf)) expect(['ranked', 'refreshing']).toContain(st);
+        else expect(st).toBe('ranked');
+      }
+    }
     // The first visitor of the morning: scores at once, ranked by the background pass (not by this request).
     t += 5_000;
     const rankNow = vi.spyOn(core, 'rankNow');
