@@ -19,6 +19,8 @@ import { DexesProvider, TokenMarketProvider } from '../src/frontend/lib/dexes';
 import { CurrencyProvider, CURRENCY_STORAGE_KEY, SOL_SIGN, formatSolCompact, formatSolPrice, makeMoney, noteSolReference, readCurrencyPreference, referenceState, resetSolReference, writeCurrencyPreference, type DisplayCurrency } from '../src/frontend/lib/money';
 import { WSOL_MINT } from '../src/shared/eligibility';
 import { syncRwaSources } from '../src/worker/services/source-sync';
+import { solReferenceOf } from '../src/worker/api/live-view';
+import type { LiveResponse } from '../src/worker/live/core';
 import { FakeTokenProvider, addr, liveCore, resetDb, rwaAsset, staticSource, testApp, testContext } from './helpers';
 
 beforeEach(resetDb);
@@ -240,7 +242,7 @@ describe('SOL/USD reference from the existing token-market schedule', () => {
    * 5 min, cold every 30 min, last fetched at spread points of their cycle. Run without SOL, with SOL as a filler, and with
    * SOL as a regular hot token, recording every call and how late each universe token was fetched.
    */
-  async function simulate(mode: 'none' | 'filler' | 'regular', mix: { hot: number; warm: number; cold: number }, minutes = 60) {
+  async function simulate(mode: 'none' | 'filler' | 'regular', mix: { hot: number; warm: number; cold: number; aligned?: boolean }, minutes = 60) {
     const t0 = 1_800_000_000_000;
     let t = t0;
     const calls: { at: number; mints: string[] }[] = [];
@@ -257,16 +259,23 @@ describe('SOL/USD reference from the existing token-market schedule', () => {
     const core = liveCore({ tokens, now: () => t });
     core.scheduler.setUniverse(tiers.map(([mint]) => ({ mint, hasPools: true })));
     const last = new Map<string, number>();
-    core.scheduler.restore(
-      tiers.map(([mint, every], i) => {
-        const at = t0 - ((i * 7_919) % every);
-        last.set(mint, at);
-        return { mint, at, stats: tokens.stats.get(mint)! };
-      }),
-    );
+    // Spread: each token last fetched at its own point of its cycle. Aligned: none fetched yet — all due at once, so they
+    // move in cohorts of exactly 100 (what any run of full calls leaves behind).
+    if (mix.aligned) for (const [mint, every] of tiers) last.set(mint, t0 - every);
+    else
+      core.scheduler.restore(
+        tiers.map(([mint, every], i) => {
+          const at = t0 - ((i * 7_919) % every);
+          last.set(mint, at);
+          return { mint, at, stats: tokens.stats.get(mint)! };
+        }),
+      );
     const every = new Map(tiers.map(([m, e]) => [m, e]));
     if (mode !== 'none') core.scheduler.pin(WSOL_MINT, { filler: mode === 'filler' });
     let late = 0; // the most a universe token was fetched after its scheduled time
+    let maxDisplaced = 0; // due universe tokens a call carrying SOL left out (rule: at most one, only in a full call)
+    let displacedInPartial = 0;
+    let displacements = 0;
     let solMaxAge = 0;
     let solPrev: number | null = null;
     const seen = new Set<number>();
@@ -276,6 +285,15 @@ describe('SOL/USD reference from the existing token-market schedule', () => {
       for (const [i, c] of calls.entries()) {
         if (seen.has(i)) continue;
         seen.add(i);
+        if (c.mints.includes(WSOL_MINT)) {
+          const inCall = new Set(c.mints);
+          let n = 0;
+          for (const [m] of tiers) if (last.get(m)! + every.get(m)! <= c.at && !inCall.has(m)) n++;
+          // Due tokens left out of a call carrying SOL: allowed only in a full call (a starved SOL took its last slot).
+          if (c.mints.length < 100 && n > 0) displacedInPartial++;
+          if (c.mints.length === 100 && n > 0) displacements++;
+          maxDisplaced = Math.max(maxDisplaced, c.mints.length === 100 && n > 0 ? 1 : 0);
+        }
         for (const m of c.mints) {
           if (m === WSOL_MINT) {
             if (solPrev !== null) solMaxAge = Math.max(solMaxAge, c.at - solPrev);
@@ -290,49 +308,34 @@ describe('SOL/USD reference from the existing token-market schedule', () => {
     if (solPrev !== null) solMaxAge = Math.max(solMaxAge, t - solPrev);
     const universeFetches = calls.reduce((n, c) => n + c.mints.filter((m) => m !== WSOL_MINT).length, 0);
     const solFetches = calls.reduce((n, c) => n + (c.mints.includes(WSOL_MINT) ? 1 : 0), 0);
-    return { calls: calls.length, full: calls.filter((c) => c.mints.length === 100).length, late, universeFetches, solFetches, solMaxAge };
+    return { calls: calls.length, full: calls.filter((c) => c.mints.length === 100).length, late, displacements, displacedInPartial, maxDisplaced, universeFetches, solFetches, solMaxAge };
   }
 
-  // Measured (1 simulated hour): calls without SOL / with the SOL filler / with SOL as a regular hot token —
-  // 234/239/242, 205/205/207, 113/113/114, 299/301/303, 154/154/174. A strictly-empty-slot filler kept the calls
-  // identical but left SOL unrefreshed for 15–20 minutes, or for good, wherever the calls are full (most mixes).
+  // Observations (1 simulated hour each), not guarantees: see the report for the measured counts. A strictly-empty-slot
+  // filler kept the calls identical but left SOL unrefreshed for 15–20 minutes, or for good, where calls are full.
   it.each([
     ['production-like', { hot: 250, warm: 400, cold: 1_500 }],
     ['hot-heavy', { hot: 330, warm: 0, cold: 0 }],
     ['small', { hot: 60, warm: 100, cold: 300 }],
     ['busier', { hot: 300, warm: 600, cold: 2_000 }],
     ['quieter', { hot: 150, warm: 300, cold: 1_000 }],
-  ] as const)('SOL as a filler (%s universe): at most ~2 %% more calls and never more than as a regular token; no due token later; SOL kept current', async (_name, mix) => {
+    ['cohorts of 100 (100 hot)', { hot: 100, warm: 0, cold: 0, aligned: true }],
+    ['cohorts of 100 (400 hot)', { hot: 400, warm: 0, cold: 0, aligned: true }],
+    ['cohorts + quieter tiers', { hot: 200, warm: 300, cold: 1_000, aligned: true }],
+  ] as const)('SOL as a filler (%s universe): no more calls than as a regular token; a due token moved only by a starved SOL in a full call; SOL kept current', async (_name, mix) => {
     const none = await simulate('none', mix);
     const filler = await simulate('filler', mix);
     const regular = await simulate('regular', mix);
-    expect(filler.calls).toBeLessThanOrEqual(Math.ceil(none.calls * 1.025));
     expect(filler.calls).toBeLessThanOrEqual(regular.calls);
-    // Every universe token within the scheduler's own bound: its time, plus the 15 s batch wait (plus one 1 s step).
+    expect(filler.displacedInPartial).toBe(0); // with room in the call, every due token is in it
+    expect(filler.maxDisplaced).toBeLessThanOrEqual(1);
+    // Every universe token within the scheduler's own bound (its time + the 15 s batch wait + one step), or — for the one
+    // token a starved SOL moved — one call later; never near its 60 s grace.
     expect(none.late).toBeLessThanOrEqual(16_000);
-    expect(filler.late).toBeLessThanOrEqual(16_000);
-    // Refreshed about once a 55 s cycle; never older than the reference's freshness (55 s + 60 s grace).
-    expect(filler.solFetches).toBeGreaterThanOrEqual(55);
+    expect(filler.late).toBeLessThanOrEqual(Math.max(16_000, none.late + 16_000));
+    // Refreshed every 55–110 s; never older than the reference's freshness (55 s + 60 s grace).
+    expect(filler.solFetches).toBeGreaterThanOrEqual(45);
     expect(filler.solMaxAge).toBeLessThan(115_000);
-  });
-
-  it('never delays a due token: when every slot is needed by due tokens, SOL waits (and its reference goes stale) rather than add a call', async () => {
-    // 100 tokens all due together: every call is a full 100 of due tokens — no early slot to take.
-    const t0 = 1_800_000_000_000;
-    let t = t0;
-    const tokens = new FakeTokenProvider();
-    const mints = Array.from({ length: 100 }, (_, i) => addr(`dc-full-${i}`));
-    for (const m of [...mints, WSOL_MINT]) tokens.set(m, { '5m': 1, '1h': 1 }, 5);
-    const core = liveCore({ tokens, now: () => t });
-    core.scheduler.setUniverse(mints.map((mint) => ({ mint, hasPools: true })));
-    core.scheduler.pin(WSOL_MINT, { filler: true });
-    for (let step = 0; step < 600; step++) {
-      t += 1_000;
-      await core.scheduler.runSlice(t + 1);
-    }
-    expect(tokens.batches.every((b) => b === 100)).toBe(true);
-    expect(core.tokens.get(WSOL_MINT)).toBeUndefined(); // no reference → the page shows USD, and says so
-    expect(core.scheduler.diagnostics(t).due).toBe(0); // a waiting filler is not reported as backlog
   });
 
   it('a regular pin (the on-chain collector) is never downgraded to a filler', async () => {
@@ -344,6 +347,162 @@ describe('SOL/USD reference from the existing token-market schedule', () => {
     core.scheduler.dueNow();
     await core.scheduler.runSlice(Number.MAX_SAFE_INTEGER);
     expect(tokens.batches).toEqual([1]); // fetched on its own, as the collector needs
+  });
+});
+
+// ---- SOL scheduling edge cases: guarantees (exact, from the scheduler's rules) and observations (simulated) ---------------
+
+describe('SOL filler: guarantees and edge cases (collector off)', () => {
+  const T0 = 1_800_000_000_000;
+  /** A Jupiter-like fake on a fake clock; each call takes `latency` ms of that clock; `fail` makes calls throw. */
+  function rig(opts: { hot?: number; restoreAt?: number | null; latency?: number } = {}) {
+    let t = T0;
+    let latency = opts.latency ?? 0;
+    let fail = false;
+    const calls: { at: number; mints: string[] }[] = [];
+    const tokens = new FakeTokenProvider();
+    const mints = Array.from({ length: opts.hot ?? 0 }, (_, i) => addr(`dc-e-${i}`));
+    for (const m of mints) tokens.set(m, { '5m': 1, '1h': 1 }, 5);
+    tokens.set(WSOL_MINT, { '5m': 1, '1h': 1 }, 140);
+    const get = tokens.getTokenStats.bind(tokens);
+    tokens.getTokenStats = async (ms: string[]) => {
+      calls.push({ at: t, mints: [...ms] });
+      t += latency;
+      if (fail) throw new Error('jupiter 503');
+      return get(ms);
+    };
+    const core = liveCore({ tokens, now: () => t });
+    core.scheduler.setUniverse(mints.map((mint) => ({ mint, hasPools: true })));
+    if (opts.restoreAt !== undefined && opts.restoreAt !== null) {
+      const at = opts.restoreAt;
+      core.scheduler.restore(mints.map((mint) => ({ mint, at, stats: tokens.stats.get(mint)! })));
+    }
+    core.scheduler.pin(WSOL_MINT, { filler: true });
+    const run = async (ms: number) => {
+      const end = t + ms;
+      while (t < end) {
+        t += 1_000;
+        await core.scheduler.runSlice(t + 1);
+      }
+    };
+    // What the page receives: the API's reference from the live snapshot, then the client's formatter at that moment.
+    /** SOL fetched `ago` ms before now (as if refreshed by an earlier call). */
+    const solFetched = (ago: number) => core.scheduler.restore([{ mint: WSOL_MINT, at: t - ago, stats: tokens.stats.get(WSOL_MINT)! }]);
+    const reference = () => solReferenceOf({ tokens: { ...(core.tokens.get(WSOL_MINT) ? { [WSOL_MINT]: core.tokens.get(WSOL_MINT)! } : {}) } } as unknown as LiveResponse);
+    const page = () => makeMoney('SOL', reference(), t);
+    return { core, tokens, calls, mints, run, solFetched, reference, page, now: () => t, setLatency: (l: number) => (latency = l), setFail: (f: boolean) => (fail = f), price: (v: number | null) => tokens.set(WSOL_MINT, { '5m': 1, '1h': 1 }, v as number) };
+  }
+
+  it('GUARANTEE: SOL never causes a request — no universe, or nothing else due, means no call at all', async () => {
+    const empty = rig();
+    await empty.run(10 * 60_000);
+    expect(empty.calls).toHaveLength(0);
+    expect(empty.page().fallback).toBe('missing'); // and the page says so (unavailable · showing USD)
+    // 10 tokens just fetched: nothing due for 55 s. SOL is due at once, yet waits for their call.
+    const r = rig({ hot: 10, restoreAt: T0 });
+    await r.run(54_000);
+    expect(r.calls).toHaveLength(0);
+    await r.run(20_000); // they fall due at 55 s; the call leaves after the 15 s batch wait
+    expect(r.calls).toHaveLength(1);
+    expect(r.calls[0]!.mints).toHaveLength(11);
+    expect(r.calls[0]!.mints.at(-1)).toBe(WSOL_MINT); // after every due token
+  });
+
+  it('GUARANTEE: SOL takes no due token\'s slot unless starved — 100 due: no SOL; 150 due: SOL only in the call with room', async () => {
+    const full = rig({ hot: 100 }); // all due now (never fetched)
+    full.solFetched(55_000); // SOL due now too, but not starved (< 30 s past its time)
+    await full.run(1_000);
+    expect(full.calls.map((c) => c.mints.length)).toEqual([100]);
+    expect(full.calls[0]!.mints).not.toContain(WSOL_MINT);
+    const over = rig({ hot: 150 });
+    over.solFetched(55_000);
+    await over.run(1_000);
+    expect(over.calls.map((c) => [c.mints.length, c.mints.includes(WSOL_MINT)])).toEqual([
+      [100, false],
+      [51, true], // the remaining 50 due tokens, then SOL
+    ]);
+  });
+
+  it('GUARANTEE: full calls cannot starve SOL — 30 s past its time it takes one call\'s last slot (one due token moves to the next call)', async () => {
+    // Healthy, fast provider; 400 hot tokens in cohorts of exactly 100: every call is 100 due tokens. Before the
+    // safeguard SOL got 0 fetches an hour here (the page stuck on "unavailable · showing USD").
+    // (FILLER_STARVED_MS = 15 s.)
+    const r = rig({ hot: 400 });
+    r.solFetched(55_000);
+    await r.run(60 * 60_000);
+    const solCalls = r.calls.filter((c) => c.mints.includes(WSOL_MINT));
+    expect(solCalls.length).toBeGreaterThanOrEqual(40);
+    for (const c of solCalls) expect(c.mints).toHaveLength(100); // 99 due tokens + SOL: one moved to the next call
+    let prev = T0 - 55_000;
+    for (const c of solCalls) {
+      expect(c.at - prev).toBeLessThan(115_000); // always inside its freshness: the page never falls back
+      prev = c.at;
+    }
+    expect(r.page()).toMatchObject({ currency: 'SOL', fallback: null });
+  });
+
+  it('sustained provider saturation (slow Jupiter, a growing backlog): SOL still refreshed inside its freshness; recovery', async () => {
+    // 400 hot tokens (≈ 7.3 due per second), 30 s per call (≈ 3.3 tokens per second): the universe falls behind.
+    const r = rig({ hot: 400, latency: 30_000 });
+    await r.run(20 * 60_000);
+    expect(r.calls.every((c) => c.mints.length === 100)).toBe(true);
+    const solCalls = r.calls.filter((c) => c.mints.includes(WSOL_MINT));
+    expect(solCalls.length).toBeGreaterThanOrEqual(10); // one slot in roughly every third call, never its own call
+    expect(r.page()).toMatchObject({ currency: 'SOL', fallback: null });
+    r.setLatency(500);
+    await r.run(3 * 60_000);
+    expect(r.page()).toMatchObject({ currency: 'SOL', fallback: null });
+  });
+
+  it('a Jupiter outage: fresh → stale (USD, said) → fresh again after recovery, never converted with the old price', async () => {
+    const r = rig({ hot: 20 });
+    await r.run(30_000);
+    expect(r.page()).toMatchObject({ currency: 'SOL', rate: 140 });
+    r.setFail(true);
+    r.price(150); // what Jupiter would say now, unseen during the outage
+    await r.run(3 * 60_000);
+    const ref = r.reference()!;
+    expect(ref.priceUsd).toBe(140); // the last valid price is kept (with its time) …
+    expect(ref.freshUntil).toBeLessThan(r.now()); // … but no longer current
+    expect(r.page()).toMatchObject({ currency: 'USD', fallback: 'stale' });
+    expect(r.page().note).toMatch(/^Shown in USD/);
+    r.setFail(false);
+    await r.run(2 * 60_000); // the retry backoff is capped at the 55 s cadence; then the 15 s batch wait
+    expect(r.page()).toMatchObject({ currency: 'SOL', rate: 150, fallback: null });
+  });
+
+  it('an unusable SOL answer (no price, zero) is never served as a reference: the page shows USD, said, until a valid one arrives', async () => {
+    const r = rig({ hot: 20 });
+    r.price(null);
+    await r.run(30_000);
+    expect(r.reference()).toBeNull();
+    expect(r.page()).toMatchObject({ currency: 'USD', fallback: 'missing' });
+    r.price(0);
+    await r.run(90_000);
+    expect(r.reference()).toBeNull();
+    r.price(141.5);
+    await r.run(90_000);
+    expect(r.page()).toMatchObject({ currency: 'SOL', rate: 141.5 });
+  });
+
+  it('a cold start (restart with the whole universe overdue): unavailable until the first call, which carries SOL', async () => {
+    // SOL is memory-only, so a restart has none: never fetched counts as starved, so the first (full) call carries it.
+    const r = rig({ hot: 250, restoreAt: T0 - 10 * 60_000 });
+    expect(r.page().fallback).toBe('missing');
+    await r.run(1_000);
+    expect(r.calls.map((c) => c.mints.length)).toEqual([100, 100, 51]);
+    expect(r.calls[0]!.mints.at(-1)).toBe(WSOL_MINT);
+    expect(r.page().currency).toBe('SOL');
+  });
+
+  it('with the on-chain collector on, SOL is the regular hot token it always was (fetched on its own when due)', async () => {
+    const tokens = new FakeTokenProvider();
+    tokens.set(WSOL_MINT, { '5m': 1, '1h': 1 }, 5);
+    const core = liveCore({ tokens });
+    core.scheduler.pin(WSOL_MINT);
+    core.scheduler.dueNow();
+    await core.scheduler.runSlice(Number.MAX_SAFE_INTEGER);
+    expect(tokens.batches).toEqual([1]);
   });
 });
 

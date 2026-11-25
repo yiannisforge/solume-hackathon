@@ -188,14 +188,15 @@ export function CurrencyProvider({ children, initial }: { children: ReactNode; /
   const [currency, setCurrencyState] = useState<DisplayCurrency>(() => initial ?? readCurrencyPreference());
   const ref = useSolReference();
   const [tick, setTick] = useState(0);
-  // Re-evaluate exactly when the reference goes stale (then figures fall back to USD, said in the toolbar).
+  // Re-evaluate exactly when the reference goes stale (then figures fall back to USD, said in the toolbar). Re-armed on
+  // every tick: if the server-clock correction moved and the timer fired early, it waits out the remainder.
   useEffect(() => {
     if (!ref) return;
     const wait = ref.freshUntil - clockNow() + 1;
     if (wait <= 0) return;
     const id = window.setTimeout(() => setTick((n) => n + 1), Math.min(wait, 2 ** 31 - 1));
     return () => window.clearTimeout(id);
-  }, [ref]);
+  }, [ref, tick]);
   // eslint-disable-next-line react-hooks/exhaustive-deps -- `tick` re-evaluates freshness when the reference expires
   const money = useMemo(() => makeMoney(currency, ref, clockNow()), [currency, ref, tick]);
   const value = useMemo<CurrencyState>(

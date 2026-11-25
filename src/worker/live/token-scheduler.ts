@@ -112,6 +112,13 @@ const RETRY_BASE_MS = 30_000;
  * with its fetch time) and is asked again with backoff; only this many consecutive empty answers make it "unknown".
  */
 const EMPTY_ANSWERS_BEFORE_UNKNOWN = 3;
+/**
+ * A filler (SOL) kept out this long past its refresh time by calls made entirely of due tokens takes the last slot of
+ * the next one. Without it, due tokens moving in cohorts of exactly one batch (as any run of full calls leaves them)
+ * would starve it indefinitely while the provider is healthy. 55 s + 15 s, plus the wait for the next call, stays inside
+ * its 115 s freshness (simulated worst case: 110 s).
+ */
+const FILLER_STARVED_MS = 15_000;
 /** Candle attempts per token and bucket (then the previous bucket's windows stand, for one more bucket at most). */
 const CANDLE_ATTEMPTS = 3;
 const CANDLE_RETRY_MS = 30_000;
@@ -254,8 +261,9 @@ export class TokenScheduler {
    * A token kept current regardless of the universe, at the hot cadence — SOL, the display-currency reference (and the
    * on-chain collector's USD valuation). Unless it is also a universe asset it is held in memory only (never written to
    * D1). A `filler` pin never causes a request of its own: it is due like a hot token but only rides in a batch that goes
-   * out anyway, in a slot no due token needs (one that would otherwise refresh a token ahead of its schedule). Batch
-   * providers only; a regular pin is never downgraded to a filler.
+   * out anyway, in a slot no due token needs (one that would otherwise refresh a token ahead of its schedule) — unless
+   * full calls have kept it out FILLER_STARVED_MS past its time, when it takes one call's last slot. Batch providers
+   * only; a regular pin is never downgraded to a filler.
    */
   pin(mint: string, opts: { filler?: boolean } = {}): void {
     const e = this.entries.get(mint);
@@ -375,10 +383,14 @@ export class TokenScheduler {
     const oldest = Math.min(...due.map((e) => e.nextAt));
     if (due.length < size && now - oldest < wait) return null;
     const soon = due.length < size ? regular.filter((e) => e.nextAt > now && e.nextAt <= now + wait).sort((a, b) => a.nextAt - b.nextAt) : [];
-    // Fillers (SOL) come after every due token and before the tokens merely fetched early ("soon"): they never trigger a
-    // call, never delay a due token, and only take a slot that would otherwise refresh a token ahead of its schedule.
-    const fillers = due.length < size ? [...this.entries.values()].filter((e) => this.isFiller(e) && e.nextAt <= now + wait) : [];
-    return { kind: 'info', mints: [...due, ...fillers, ...soon].slice(0, size).map((e) => e.mint) };
+    // Fillers (SOL) never trigger a call. They come after every due token and before the tokens merely fetched early
+    // ("soon"), taking a slot that would otherwise refresh a token ahead of its schedule.
+    const fillers = [...this.entries.values()].filter((e) => this.isFiller(e) && e.nextAt <= now + wait);
+    if (due.length < size) return { kind: 'info', mints: [...due, ...fillers, ...soon].slice(0, size).map((e) => e.mint) };
+    // Every slot is a due token's. Only a filler starved FILLER_STARVED_MS past its time takes one: the least urgent due
+    // token moves to the next call.
+    const starved = fillers.filter((e) => e.nextAt <= now - FILLER_STARVED_MS);
+    return { kind: 'info', mints: [...due.slice(0, size - starved.length), ...starved].map((e) => e.mint) };
   }
 
   /** Every token due now (maintenance and tests: refresh the whole universe on the next slice, within the limiter). */

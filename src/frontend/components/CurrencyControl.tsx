@@ -25,7 +25,8 @@ export function CurrencyControl() {
   const money = useMoney();
   const ref = useSolReference();
   const now = useSecond();
-  const state = referenceState(ref, now);
+  // SOL chosen: the figures' own state (the provider's), so the chip never disagrees with them for a second.
+  const state = currency === 'SOL' ? (money.fallback ?? 'live') : referenceState(ref, now);
   const fallback = currency === 'SOL' && money.currency === 'USD';
   const text = solReferenceText(ref, now, currency);
   return (
