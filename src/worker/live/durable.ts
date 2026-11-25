@@ -180,9 +180,10 @@ export class LiveMarket extends DurableObject<Env> {
     // Token-market data: ONLY the selected provider exists here (TOKEN_MARKET_PROVIDER); the other is never built, so it
     // can make no request and can never stand in. GMGN without a key is selected-but-unconfigured: nothing is fetched.
     this.tokenScheduler = createTokenScheduler(this.config, { http, store: core.tokens, samples: core.samples, log: this.log, now });
-    // SOL/USD: the display-currency reference (and the on-chain collector's USD valuation when it runs), kept current at
-    // the hot cadence inside the existing token-market batches (one more token in a batch, not another request).
-    this.tokenScheduler.pin(WSOL_MINT);
+    // SOL/USD. The on-chain collector values swaps with it, so while it runs SOL is a regular hot token (as before).
+    // Otherwise it is only the display-currency reference: a filler that rides in the spare slots of token-market calls
+    // made anyway — never a request of its own.
+    this.tokenScheduler.pin(WSOL_MINT, { filler: !collector });
     const tokens = this.tokenScheduler;
     void ctx.blockConcurrencyWhile(async () => {
       try {

@@ -40,6 +40,7 @@ export function CurrencyControl() {
             type="button"
             className={`${c === currency ? 'active' : ''} ${c === 'SOL' && fallback ? 'is-fallback' : ''}`.trim() || undefined}
             aria-pressed={c === currency}
+            aria-description={c === 'SOL' && fallback ? 'Selected, but amounts are shown in USD until the SOL price is current' : undefined}
             title={c === 'USD' ? 'Show amounts in US dollars (as measured)' : fallback ? `SOL selected, but the SOL/USD price is not current: amounts are shown in USD.\n\n${text}` : 'Show amounts as SOL equivalents at the current SOL/USD price (display only; percentages stay USD-based)'}
             onClick={() => setCurrency(c)}
           >
@@ -47,10 +48,21 @@ export function CurrencyControl() {
           </button>
         ))}
       </div>
-      <span className={`sol-ref ${state === 'live' ? '' : 'is-stale'}`.trim()} title={text} aria-label={`SOL price ${ref ? formatPrice(ref.priceUsd) : 'unavailable'}${state === 'stale' ? ', not current' : ''}`}>
+      {/* A polite live region: the switch to (and back from) USD is announced, not only coloured. */}
+      <span className={`sol-ref${fallback ? ' is-fallback' : state === 'live' ? '' : ' is-stale'}`} title={text} aria-live="polite">
         <img src="/icons/quote-sol.svg" alt="" width={14} height={14} decoding="async" />
         <span className="sol-ref-k">SOL</span>
-        <span className="sol-ref-v num">{ref ? formatPrice(ref.priceUsd) : '—'}</span>
+        {fallback ? (
+          <span className="sol-ref-fb">
+            price {state === 'stale' ? 'stale' : 'unavailable'} · <strong>showing USD</strong>
+          </span>
+        ) : (
+          <span className="sol-ref-v num">
+            <span className="sr-only">price </span>
+            {ref ? formatPrice(ref.priceUsd) : '—'}
+            {state === 'stale' ? <span className="sr-only">, not current</span> : null}
+          </span>
+        )}
       </span>
     </div>
   );

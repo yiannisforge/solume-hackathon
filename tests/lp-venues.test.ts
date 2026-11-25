@@ -634,7 +634,9 @@ describe('per-venue LP Scores through the API', () => {
   });
 
   it('partial DEX failure: an Orca outage withholds Orca scores only; Meteora and Raydium scores are unchanged', async () => {
-    let t = Date.now();
+    // Start one minute into a 5-minute bucket: the +70 s step below must stay in it. Crossing a boundary would open a new
+    // Meteora bucket, which (by design) moves the bucketed 1H window and changes Meteora's score — not what is tested.
+    let t = Date.now() - (Date.now() % 300_000) + 60_000;
     const { api, core, script } = await seed({ windows: complete(ALL_WINDOWS), now: () => t });
     const before = await api<AssetListResponse>('/api/assets?timeframe=1h');
     script.fail = { orca: 100 };

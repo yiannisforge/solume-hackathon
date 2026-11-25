@@ -3285,6 +3285,27 @@ html[data-scrolled] .scanner-bar::after {
   text-decoration: underline dotted var(--warn);
   text-underline-offset: 3px;
 }
+/* Read by assistive technology, not shown. */
+.sr-only {
+  position: absolute;
+  width: 1px;
+  height: 1px;
+  margin: -1px;
+  padding: 0;
+  overflow: hidden;
+  clip: rect(0 0 0 0);
+  white-space: nowrap;
+  border: 0;
+}
+/* SOL selected, amounts in USD: said in words on the chip (not only by colour), in the warning tone. */
+.sol-ref.is-fallback {
+  border-color: color-mix(in srgb, var(--warn) 45%, transparent);
+  background: color-mix(in srgb, var(--warn) 9%, transparent);
+  color: var(--warn);
+}
+.sol-ref-fb strong {
+  font-weight: 650;
+}
 /* "1H CHANGE USD": price changes stay USD-based while SOL equivalents are shown. */
 .ccy-tag {
   margin-left: 4px;
@@ -4392,6 +4413,18 @@ html[data-scrolled] .scanner-bar::after {
   .filter-ccy .sol-ref {
     height: 36px;
     margin-left: auto;
+  }
+  /* The fallback message takes the rest of the row and wraps rather than widen the page. */
+  .filter-ccy .sol-ref.is-fallback {
+    flex: 1 1 0;
+    min-width: 0;
+    height: auto;
+    min-height: 36px;
+    padding: 4px 12px;
+    border-radius: 14px;
+    white-space: normal;
+    line-height: 1.25;
+    font-size: 12px;
   }
   .selection-chip {
     flex: 0 0 auto;

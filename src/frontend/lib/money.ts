@@ -146,7 +146,11 @@ export function makeMoney(chosen: DisplayCurrency, ref: SolReferenceView | null,
   const usdPrice = formatPrice;
   const state = referenceState(ref, now);
   if (chosen === 'USD' || state !== 'live') {
-    return { currency: 'USD', chosen, rate: null, reference: ref, fallback: chosen === 'SOL' ? (state === 'live' ? null : state) : null, compact: usdCompact, price: usdPrice, label: 'USD', note: null };
+    const fallback = chosen === 'SOL' && state !== 'live' ? state : null;
+    const note = fallback
+      ? `Shown in USD: SOL is selected, but the SOL/USD price is ${fallback === 'stale' ? `not current (last fetched ${hms(ref!.at)} UTC)` : 'not available yet'}. Figures switch to SOL by themselves once a current price arrives — never converted with an outdated rate.`
+      : null;
+    return { currency: 'USD', chosen, rate: null, reference: ref, fallback, compact: usdCompact, price: usdPrice, label: 'USD', note };
   }
   const rate = ref!.priceUsd;
   const conv = (usd: number | null | undefined) => (usd === null || usd === undefined || !Number.isFinite(usd) ? usd : usd / rate);

@@ -139,6 +139,8 @@ interface Entry {
   pinned: boolean;
   /** In the asset universe (setUniverse). A token only pinned (SOL, the display-currency reference) is never written to D1. */
   inUniverse?: boolean;
+  /** Pinned as a filler (see pin): fetched only in a batch's spare slots. */
+  filler?: boolean;
   /** Next token-info refresh. */
   nextAt: number;
   failures: number;
@@ -250,13 +252,22 @@ export class TokenScheduler {
 
   /**
    * A token kept current regardless of the universe, at the hot cadence — SOL, the display-currency reference (and the
-   * on-chain collector's USD valuation). It rides in the provider's existing batches; unless it is also a universe asset
-   * it is held in memory only (never written to D1).
+   * on-chain collector's USD valuation). Unless it is also a universe asset it is held in memory only (never written to
+   * D1). A `filler` pin never causes a request of its own: it is due like a hot token but only rides in a batch that goes
+   * out anyway, in a slot no due token needs (one that would otherwise refresh a token ahead of its schedule). Batch
+   * providers only; a regular pin is never downgraded to a filler.
    */
-  pin(mint: string): void {
+  pin(mint: string, opts: { filler?: boolean } = {}): void {
     const e = this.entries.get(mint);
-    if (e) e.pinned = true;
-    else this.entries.set(mint, this.entry(mint, false, true));
+    if (e) {
+      e.filler = opts.filler === true && (!e.pinned || e.filler === true);
+      e.pinned = true;
+    } else this.entries.set(mint, { ...this.entry(mint, false, true), filler: opts.filler === true });
+  }
+
+  /** A filler pin outside the universe: rides in spare batch slots only. */
+  private isFiller(e: Entry): boolean {
+    return e.filler === true && !e.inUniverse;
   }
 
   private entry(mint: string, hasPools: boolean, pinned: boolean): Entry {
@@ -342,6 +353,7 @@ export class TokenScheduler {
       if (!best || rank < best.rank || (rank === best.rank && due < best.due)) best = { e, due, rank, kind, ...(b !== undefined ? { boundary: b } : {}) };
     };
     for (const e of this.entries.values()) {
+      if (this.isFiller(e)) continue; // never the reason for a request
       consider(e, e.nextAt, 'info');
       const every = this.listed.has(e.mint) ? this.deps.schedule.candleBuckets.listed : this.deps.schedule.candleBuckets.other;
       if (e.candleFor <= boundary - every * CANDLE_MS && this.wantsCandles(e.mint)) {
@@ -358,11 +370,15 @@ export class TokenScheduler {
     if (size <= 1) return { kind: 'info', mints: [pick.e.mint] };
     const wait = this.deps.schedule.batchWaitMs;
     const byUrgency = (a: Entry, b: Entry) => this.rank(a) - this.rank(b) || a.nextAt - b.nextAt;
-    const due = [...this.entries.values()].filter((e) => e.nextAt <= now).sort(byUrgency);
+    const regular = [...this.entries.values()].filter((e) => !this.isFiller(e));
+    const due = regular.filter((e) => e.nextAt <= now).sort(byUrgency);
     const oldest = Math.min(...due.map((e) => e.nextAt));
     if (due.length < size && now - oldest < wait) return null;
-    const soon = due.length < size ? [...this.entries.values()].filter((e) => e.nextAt > now && e.nextAt <= now + wait).sort((a, b) => a.nextAt - b.nextAt) : [];
-    return { kind: 'info', mints: [...due, ...soon].slice(0, size).map((e) => e.mint) };
+    const soon = due.length < size ? regular.filter((e) => e.nextAt > now && e.nextAt <= now + wait).sort((a, b) => a.nextAt - b.nextAt) : [];
+    // Fillers (SOL) come after every due token and before the tokens merely fetched early ("soon"): they never trigger a
+    // call, never delay a due token, and only take a slot that would otherwise refresh a token ahead of its schedule.
+    const fillers = due.length < size ? [...this.entries.values()].filter((e) => this.isFiller(e) && e.nextAt <= now + wait) : [];
+    return { kind: 'info', mints: [...due, ...fillers, ...soon].slice(0, size).map((e) => e.mint) };
   }
 
   /** Every token due now (maintenance and tests: refresh the whole universe on the next slice, within the limiter). */
@@ -614,7 +630,7 @@ export class TokenScheduler {
         const t = this.deps.store.get(e.mint);
         if (t && t.source === this.deps.provider.id) listedAges.push(now - t.at);
       }
-      if (e.nextAt <= now) due++;
+      if (e.nextAt <= now && !this.isFiller(e)) due++;
       const t = this.deps.store.get(e.mint);
       if (t && (t.freshUntil ?? 0) < now) stale++;
       if (this.candles.get(e.mint)?.boundary === Math.floor(now / CANDLE_MS) * CANDLE_MS) withCandles++;

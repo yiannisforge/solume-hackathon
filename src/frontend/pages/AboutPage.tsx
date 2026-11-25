@@ -1053,9 +1053,9 @@ export function AboutPage() {
                   USD because that is how they are applied.
                 </Row>
                 <Row term="SOL reference">
-                  The current price of wrapped SOL in USD from {tm.label}, requested inside the same token batches as every listed asset (about every
-                  55 seconds, no extra request of its own). The chip’s tooltip gives its fetch time and how long it stays current; one reference serves the whole page, the newest the page
-                  has received.
+                  The current price of wrapped SOL in USD from {tm.label}, about every 55 seconds. It is never a request of its own: it rides in a
+                  token-market call Solume is making anyway, in a slot no asset that is due needs. The chip’s tooltip gives its fetch time and how
+                  long it stays current; one reference serves the whole page, the newest the page has received.
                 </Row>
                 <Row term="How a figure is converted">
                   SOL figure = USD figure ÷ current SOL/USD reference. Values from earlier in the window (volume, fees, highs and lows) are converted
@@ -1068,9 +1068,10 @@ export function AboutPage() {
                   line is likewise the USD price movement.
                 </Row>
                 <Row term="Missing or stale reference">
-                  If the SOL reference is missing, invalid or older than its freshness limit, the page shows every figure in USD (the SOL button
-                  carries an amber dot and the chip’s price turns amber with a dotted underline, its tooltip saying why) rather than convert with an outdated rate or mix the two currencies. It returns to
-                  SOL by itself once a current reference arrives.
+                  If the SOL reference is missing, invalid or older than its freshness limit, the page shows every figure in USD rather than convert
+                  with an outdated rate or mix the two currencies. It says so: the chip reads <em>SOL price stale · showing USD</em> (or{' '}
+                  <em>unavailable</em>), the SOL button keeps its selection with an amber dot, and every figure’s tooltip gives the reason. It
+                  returns to SOL by itself once a current reference arrives.
                 </Row>
                 <Row term="Not the pool quote">
                   The display currency is independent of the SOL / USDC pool-quote filter: choosing SOL display never hides USDC pools, and choosing
@@ -1265,7 +1266,7 @@ export function AboutPage() {
                 ['Pool state (volume, fees, TVL)', <>Every 30 s for every tracked pool, in the background; each refresh published at once, with the rankings</>, <>≤ 60 s after the fetch</>, <>Marked stale; withdrawn after 15 min without a refresh</>],
                 ['Pool 5-minute history', <>Once per 5-minute bucket, starting 20 s after it closes, paced (backs off if Meteora rate-limits)</>, <>The newest complete bucket, once every pool has it</>, <>Every row keeps the previous bucket until the pass completes, never older</>],
                 ['Token price, change, volume', <>~55 s for assets with pools or active trading; 5 min for quieter tokens; 30 min for dormant ones</>, <>Until the next scheduled refresh + 60 s</>, <>Marked stale with its fetch time; never zeroed or substituted</>],
-                ['SOL/USD reference', <>~55 s, inside the existing token batches</>, <>Until the next scheduled refresh + 60 s</>, <>SOL display falls back to USD, marked, until a current reference arrives</>],
+                ['SOL/USD reference', <>~55 s, in spare slots of token-market calls already being made</>, <>Until the next scheduled refresh + 60 s</>, <>SOL display shows USD, saying so, until a current reference arrives</>],
                 ['LP Score rankings', <>Every timeframe with each pool refresh (~30 s) and each complete history bucket</>, <>While its pool figures are live (≤ 60 s); bucketed: the bucket the rows show</>, <>Reads refreshing; withdrawn with its pool figures after 15 min</>],
                 ['Underlying reference', <>Every 20 s in a US session, 30 s overnight, 30 min while closed</>, <>Age shown beside it</>, <>Last close carried over while closed, labelled</>],
                 ['Market 1-minute bars', <>Every 60 s (IEX) and 5 min (SIP) during a session; none while closed</>, <>Coverage shown on the line</>, <>≈ partial with its share; — when a feed is unavailable</>],

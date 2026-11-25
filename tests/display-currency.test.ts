@@ -155,7 +155,18 @@ describe('switching currency on a card (every timeframe)', () => {
     expect(sol).not.toContain(SOL_SIGN + '0.9');
     const bar = renderToStaticMarkup(wrap(createElement(CurrencyControl), 'SOL'));
     expect(bar).toContain('is-fallback');
-    expect(bar).toContain('sol-ref is-stale');
+    // Said in words, visibly and to assistive technology — not only by an amber dot.
+    expect(visible(bar)).toMatch(/SOL\s*price stale · showing USD/);
+    expect(bar).toContain('aria-live="polite"');
+    expect(bar).toContain('amounts are shown in USD until the SOL price is current');
+    // Every figure's tooltip says why it is in USD.
+    expect(makeMoney('SOL', ref({ freshUntil: NOW - 1 }), NOW).note).toMatch(/^Shown in USD: SOL is selected, but the SOL\/USD price is not current/);
+    expect(makeMoney('SOL', null, NOW).note).toContain('not available yet');
+    expect(makeMoney('USD', ref({ freshUntil: NOW - 1 }), NOW).note).toBeNull(); // USD chosen: nothing to explain
+    // USD chosen with a stale reference: the price stays, marked not current; no fallback message.
+    const usdBar = visible(renderToStaticMarkup(wrap(createElement(CurrencyControl), 'USD')));
+    expect(usdBar).not.toContain('showing USD');
+    expect(usdBar).toContain('not current');
   });
 
   it('the expanded pools panel uses the same row component and conversion as the card; SOL display never filters USDC pools', () => {
@@ -191,7 +202,7 @@ describe('SOL/USD reference from the existing token-market schedule', () => {
     tokens.set(B, { '5m': 20, '1h': 200 }, 20);
     tokens.set(WSOL_MINT, { '5m': 1e6, '1h': 1e7 }, 142.31);
     const core = liveCore({ tokens });
-    core.scheduler.pin(WSOL_MINT);
+    core.scheduler.pin(WSOL_MINT, { filler: true });
     const api = testApp(core, { LIVE_DEX_SCOPE: 'tracked' });
     const r = await api<AssetListResponse>('/api/assets?timeframe=1h&markets=all&sort=volume&direction=desc');
     expect(r.solReference).toMatchObject({ priceUsd: 142.31, source: 'market:jupiter' });
@@ -212,7 +223,7 @@ describe('SOL/USD reference from the existing token-market schedule', () => {
     const before = tokens.batches.length;
     const withSol = liveCore({ tokens });
     withSol.scheduler.setUniverse(mints.map((mint) => ({ mint, hasPools: true })));
-    withSol.scheduler.pin(WSOL_MINT);
+    withSol.scheduler.pin(WSOL_MINT, { filler: true });
     withSol.scheduler.dueNow();
     await withSol.scheduler.runSlice(Number.MAX_SAFE_INTEGER);
     expect(tokens.batches.length - before).toBe(before); // the same number of calls with SOL in them
@@ -222,6 +233,117 @@ describe('SOL/USD reference from the existing token-market schedule', () => {
     expect(dirty.map((d) => d.mint)).not.toContain(WSOL_MINT); // memory-only: no row, no price-series point
     expect(dirty).toHaveLength(40);
     void env;
+  });
+
+  /**
+   * The Jupiter schedule on a fake clock (1 s steps) for a production-like universe: hot tokens every 55 s, warm every
+   * 5 min, cold every 30 min, last fetched at spread points of their cycle. Run without SOL, with SOL as a filler, and with
+   * SOL as a regular hot token, recording every call and how late each universe token was fetched.
+   */
+  async function simulate(mode: 'none' | 'filler' | 'regular', mix: { hot: number; warm: number; cold: number }, minutes = 60) {
+    const t0 = 1_800_000_000_000;
+    let t = t0;
+    const calls: { at: number; mints: string[] }[] = [];
+    const tokens = new FakeTokenProvider();
+    const tiers = [
+      ...Array.from({ length: mix.hot }, (_, i) => [addr(`dc-h-${i}`), 55_000, { '5m': 1, '1h': 1, '24h': 1 }] as const),
+      ...Array.from({ length: mix.warm }, (_, i) => [addr(`dc-w-${i}`), 300_000, { '24h': 1 }] as const),
+      ...Array.from({ length: mix.cold }, (_, i) => [addr(`dc-c-${i}`), 1_800_000, {}] as const),
+    ];
+    for (const [m, , v] of tiers) tokens.set(m, v, 5);
+    tokens.set(WSOL_MINT, { '5m': 1, '1h': 1 }, 142);
+    const get = tokens.getTokenStats.bind(tokens);
+    tokens.getTokenStats = async (ms: string[]) => (calls.push({ at: t, mints: [...ms] }), get(ms));
+    const core = liveCore({ tokens, now: () => t });
+    core.scheduler.setUniverse(tiers.map(([mint]) => ({ mint, hasPools: true })));
+    const last = new Map<string, number>();
+    core.scheduler.restore(
+      tiers.map(([mint, every], i) => {
+        const at = t0 - ((i * 7_919) % every);
+        last.set(mint, at);
+        return { mint, at, stats: tokens.stats.get(mint)! };
+      }),
+    );
+    const every = new Map(tiers.map(([m, e]) => [m, e]));
+    if (mode !== 'none') core.scheduler.pin(WSOL_MINT, { filler: mode === 'filler' });
+    let late = 0; // the most a universe token was fetched after its scheduled time
+    let solMaxAge = 0;
+    let solPrev: number | null = null;
+    const seen = new Set<number>();
+    for (let step = 0; step < minutes * 60; step++) {
+      t += 1_000;
+      await core.scheduler.runSlice(t + 1);
+      for (const [i, c] of calls.entries()) {
+        if (seen.has(i)) continue;
+        seen.add(i);
+        for (const m of c.mints) {
+          if (m === WSOL_MINT) {
+            if (solPrev !== null) solMaxAge = Math.max(solMaxAge, c.at - solPrev);
+            solPrev = c.at;
+            continue;
+          }
+          late = Math.max(late, c.at - (last.get(m)! + every.get(m)!));
+          last.set(m, c.at);
+        }
+      }
+    }
+    if (solPrev !== null) solMaxAge = Math.max(solMaxAge, t - solPrev);
+    const universeFetches = calls.reduce((n, c) => n + c.mints.filter((m) => m !== WSOL_MINT).length, 0);
+    const solFetches = calls.reduce((n, c) => n + (c.mints.includes(WSOL_MINT) ? 1 : 0), 0);
+    return { calls: calls.length, full: calls.filter((c) => c.mints.length === 100).length, late, universeFetches, solFetches, solMaxAge };
+  }
+
+  // Measured (1 simulated hour): calls without SOL / with the SOL filler / with SOL as a regular hot token —
+  // 234/239/242, 205/205/207, 113/113/114, 299/301/303, 154/154/174. A strictly-empty-slot filler kept the calls
+  // identical but left SOL unrefreshed for 15–20 minutes, or for good, wherever the calls are full (most mixes).
+  it.each([
+    ['production-like', { hot: 250, warm: 400, cold: 1_500 }],
+    ['hot-heavy', { hot: 330, warm: 0, cold: 0 }],
+    ['small', { hot: 60, warm: 100, cold: 300 }],
+    ['busier', { hot: 300, warm: 600, cold: 2_000 }],
+    ['quieter', { hot: 150, warm: 300, cold: 1_000 }],
+  ] as const)('SOL as a filler (%s universe): at most ~2 %% more calls and never more than as a regular token; no due token later; SOL kept current', async (_name, mix) => {
+    const none = await simulate('none', mix);
+    const filler = await simulate('filler', mix);
+    const regular = await simulate('regular', mix);
+    expect(filler.calls).toBeLessThanOrEqual(Math.ceil(none.calls * 1.025));
+    expect(filler.calls).toBeLessThanOrEqual(regular.calls);
+    // Every universe token within the scheduler's own bound: its time, plus the 15 s batch wait (plus one 1 s step).
+    expect(none.late).toBeLessThanOrEqual(16_000);
+    expect(filler.late).toBeLessThanOrEqual(16_000);
+    // Refreshed about once a 55 s cycle; never older than the reference's freshness (55 s + 60 s grace).
+    expect(filler.solFetches).toBeGreaterThanOrEqual(55);
+    expect(filler.solMaxAge).toBeLessThan(115_000);
+  });
+
+  it('never delays a due token: when every slot is needed by due tokens, SOL waits (and its reference goes stale) rather than add a call', async () => {
+    // 100 tokens all due together: every call is a full 100 of due tokens — no early slot to take.
+    const t0 = 1_800_000_000_000;
+    let t = t0;
+    const tokens = new FakeTokenProvider();
+    const mints = Array.from({ length: 100 }, (_, i) => addr(`dc-full-${i}`));
+    for (const m of [...mints, WSOL_MINT]) tokens.set(m, { '5m': 1, '1h': 1 }, 5);
+    const core = liveCore({ tokens, now: () => t });
+    core.scheduler.setUniverse(mints.map((mint) => ({ mint, hasPools: true })));
+    core.scheduler.pin(WSOL_MINT, { filler: true });
+    for (let step = 0; step < 600; step++) {
+      t += 1_000;
+      await core.scheduler.runSlice(t + 1);
+    }
+    expect(tokens.batches.every((b) => b === 100)).toBe(true);
+    expect(core.tokens.get(WSOL_MINT)).toBeUndefined(); // no reference → the page shows USD, and says so
+    expect(core.scheduler.diagnostics(t).due).toBe(0); // a waiting filler is not reported as backlog
+  });
+
+  it('a regular pin (the on-chain collector) is never downgraded to a filler', async () => {
+    const tokens = new FakeTokenProvider();
+    tokens.set(WSOL_MINT, { '5m': 1, '1h': 1 }, 5);
+    const core = liveCore({ tokens });
+    core.scheduler.pin(WSOL_MINT);
+    core.scheduler.pin(WSOL_MINT, { filler: true });
+    core.scheduler.dueNow();
+    await core.scheduler.runSlice(Number.MAX_SAFE_INTEGER);
+    expect(tokens.batches).toEqual([1]); // fetched on its own, as the collector needs
   });
 });
 
