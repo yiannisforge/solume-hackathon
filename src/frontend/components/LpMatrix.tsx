@@ -69,6 +69,25 @@ interface LpMatrixProps {
   best?: LpBestView | null;
   /** MIN LP FEES (USD, 0 = off): every cell's pool was chosen among the pools that reach it (the server's choice); said in the tooltips. */
   minFees?: number;
+  /**
+   * The state of the pool row a cell names, as the card shows it right now: a score is marked stale with its row and
+   * withdrawn with it (a score never outlives the figures it was computed from, even while refreshes fail).
+   */
+  poolState?: (address: string) => PoolRowState | undefined;
+}
+
+export type PoolRowState = 'live' | 'stale' | 'withdrawn';
+
+/** A score whose pool row is no longer shown: withdrawn with it. */
+const WITHDRAWN_TEXT = "Score withdrawn: this pool's figures have not been refreshed for 15 minutes, and a score is never shown without the figures it was computed from.";
+const STALE_TEXT = "Stale: this pool's figures were last refreshed over a minute ago (a refresh is late or failing). The score was computed from those same figures.";
+
+function WithdrawnCell() {
+  return (
+    <span className="lpm-cell is-none is-withdrawn" role="cell" title={WITHDRAWN_TEXT}>
+      <span className="lpm-score muted">—</span>
+    </span>
+  );
 }
 
 /** "Best among pools with at least $10 of 1H LP fees (MIN LP FEES filter)." — or nothing without a floor. */
@@ -83,7 +102,7 @@ export function feeFloorText(minFees: number, tf: string): string | null {
  * them per quote (a real pool and its own score, not a cross-DEX ranking). A venue
  * with nothing to score shows one state line (warming, insufficient universe, not monitored), not a row of dashes.
  */
-export function LpMatrix({ venues, quotes, timeframe, transferFee, states = {}, now, best = null, minFees = 0 }: LpMatrixProps) {
+export function LpMatrix({ venues, quotes, timeframe, transferFee, states = {}, now, best = null, minFees = 0, poolState }: LpMatrixProps) {
   const tf = TIMEFRAME_LABEL_SHORT[timeframe];
   const shownQuotes = QUOTE_KINDS.filter((q) => quotes.includes(q));
   const cols = shownQuotes.length;
@@ -102,7 +121,7 @@ export function LpMatrix({ venues, quotes, timeframe, transferFee, states = {}, 
           </span>
         ))}
       </div>
-      {best ? <BestRow best={best} quotes={shownQuotes} timeframe={timeframe} transferFee={transferFee} minFees={minFees} /> : null}
+      {best ? <BestRow best={best} quotes={shownQuotes} timeframe={timeframe} transferFee={transferFee} minFees={minFees} {...(poolState ? { poolState } : {})} /> : null}
       {venues.map((v) => {
         const cells = shownQuotes.map((q) => (q === 'SOL' ? v.sol : v.usdc));
         const state = states[v.family];
@@ -142,7 +161,7 @@ export function LpMatrix({ venues, quotes, timeframe, transferFee, states = {}, 
                 <StateText state={why} />
               </span>
             ) : (
-              cells.map((best, i) => <MatrixCell key={shownQuotes[i]} best={best} venue={v} quote={shownQuotes[i]!} timeframe={timeframe} transferFee={transferFee} ranked={ranked} minFees={minFees} />)
+              cells.map((best, i) => <MatrixCell key={shownQuotes[i]} best={best} venue={v} quote={shownQuotes[i]!} timeframe={timeframe} transferFee={transferFee} ranked={ranked} minFees={minFees} state={best ? poolState?.(best.address) : undefined} />)
             )}
           </div>
         );
@@ -156,7 +175,7 @@ export function LpMatrix({ venues, quotes, timeframe, transferFee, states = {}, 
  * selected DEXes — that pool's own score (ranked within its DEX), so it always equals one of the venue cells below and
  * names a pool shown in the card's top rows. Not a separate cross-DEX ranking. One DEX selected: no BEST row.
  */
-function BestRow({ best, quotes, timeframe, transferFee, minFees }: { best: LpBestView; quotes: readonly QuoteKind[]; timeframe: Timeframe; transferFee?: TransferFeeView | null; minFees: number }) {
+function BestRow({ best, quotes, timeframe, transferFee, minFees, poolState }: { best: LpBestView; quotes: readonly QuoteKind[]; timeframe: Timeframe; transferFee?: TransferFeeView | null; minFees: number; poolState?: LpMatrixProps['poolState'] }) {
   const tf = TIMEFRAME_LABEL_SHORT[timeframe];
   const across = venuesText(best.scope);
   const parts = quotes.map((q) => (q === 'SOL' ? best.sol : best.usdc));
@@ -177,13 +196,13 @@ function BestRow({ best, quotes, timeframe, transferFee, minFees }: { best: LpBe
           scores warming up
         </span>
       ) : (
-        parts.map((p, i) => <BestCell key={quotes[i]} part={p} quote={quotes[i]!} scope={best.scope} timeframe={timeframe} transferFee={transferFee} minFees={minFees} />)
+        parts.map((p, i) => <BestCell key={quotes[i]} part={p} quote={quotes[i]!} scope={best.scope} timeframe={timeframe} transferFee={transferFee} minFees={minFees} state={p.best ? poolState?.(p.best.address) : undefined} />)
       )}
     </div>
   );
 }
 
-function BestCell({ part, quote, scope, timeframe, transferFee, minFees }: { part: LpBestQuoteView; quote: QuoteKind; scope: readonly string[]; timeframe: Timeframe; transferFee?: TransferFeeView | null; minFees: number }) {
+function BestCell({ part, quote, scope, timeframe, transferFee, minFees, state }: { part: LpBestQuoteView; quote: QuoteKind; scope: readonly string[]; timeframe: Timeframe; transferFee?: TransferFeeView | null; minFees: number; state?: PoolRowState | undefined }) {
   const multiDex = useDexes().length > 1;
   const tf = TIMEFRAME_LABEL_SHORT[timeframe];
   const floor = feeFloorText(minFees, tf);
@@ -209,8 +228,9 @@ function BestCell({ part, quote, scope, timeframe, transferFee, minFees }: { par
   ]
     .filter((l): l is string => l !== null)
     .join('\n');
+  if (state === 'withdrawn') return <WithdrawnCell />;
   return (
-    <span className="lpm-cell" role="cell" title={title}>
+    <span className={`lpm-cell${state === 'stale' ? ' is-stale' : ''}`} role="cell" title={state === 'stale' ? `${STALE_TEXT}\n\n${title}` : title}>
       <span className={`lpm-score lp-score ${lpTier(best.lp.score)} ${best.lp.estimated ? 'is-est' : ''}`}>{scoreText(best.lp)}</span>
       <span className="lpm-sub">
         <span className={`lpm-src dex-${best.family}`}>{best.dexName}</span>
@@ -234,7 +254,7 @@ function metricLines(part: LpBestQuoteView, tf: string, across: string): string[
   return out;
 }
 
-function MatrixCell({ best, venue, quote, timeframe, transferFee, ranked, minFees }: { best: BestLpView | null; venue: LpVenueView; quote: QuoteKind; timeframe: Timeframe; transferFee?: TransferFeeView | null; ranked: string | null; minFees: number }) {
+function MatrixCell({ best, venue, quote, timeframe, transferFee, ranked, minFees, state }: { best: BestLpView | null; venue: LpVenueView; quote: QuoteKind; timeframe: Timeframe; transferFee?: TransferFeeView | null; ranked: string | null; minFees: number; state?: PoolRowState | undefined }) {
   const multiDex = useDexes().length > 1;
   const tf = TIMEFRAME_LABEL_SHORT[timeframe];
   const floor = feeFloorText(minFees, tf);
@@ -245,16 +265,17 @@ function MatrixCell({ best, venue, quote, timeframe, transferFee, ranked, minFee
       </span>
     );
   }
+  if (state === 'withdrawn') return <WithdrawnCell />;
   const where = best.pair ? `${best.pair} · ${best.dexName}` : best.dexName;
   return (
-    <span className="lpm-cell" role="cell" title={`${where}${floor ? `\n${floor}` : ''}\n\n${lpTitle(best.lp, timeframe, transferFee, multiDex)}${ranked ? `\n\n${ranked}` : ''}`}>
+    <span className={`lpm-cell${state === 'stale' ? ' is-stale' : ''}`} role="cell" title={`${state === 'stale' ? `${STALE_TEXT}\n\n` : ''}${where}${floor ? `\n${floor}` : ''}\n\n${lpTitle(best.lp, timeframe, transferFee, multiDex)}${ranked ? `\n\n${ranked}` : ''}`}>
       <span className={`lpm-score lp-score ${lpTier(best.lp.score)} ${best.lp.estimated ? 'is-est' : ''}`}>{scoreText(best.lp)}</span>
       <span className="lpm-sub">
         <span className="lpm-fees" title={`${tf} LP-attributable fees of that pool`}>
           {best.lp.estimated ? '≈' : ''}
           {formatUsdCompact(best.lp.lpFeesUsd)}
         </span>
-        <span className="lpm-tvl" title="Current liquidity (TVL) of that pool">
+        <span className="lpm-tvl" title="Liquidity (TVL) of that pool: the figure the score was computed with — the same as its row">
           {formatUsdCompact(best.lp.liquidityUsd)}
         </span>
       </span>

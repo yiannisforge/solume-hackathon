@@ -46,13 +46,16 @@ export function StatusPill() {
   const win = windowLabel(parts);
   const winParts = windowParts(parts);
   const label = busy ? 'Refreshing…' : state.label;
+  const failNote = state.failing
+    ? ` The page could not refresh since ${hms(state.failing.since)} UTC: the figures shown are the last valid ones (each marked stale once past its freshness)${state.failing.retryAt ? `; the next automatic attempt is at about ${hms(state.failing.retryAt)} UTC (attempts slow down while it keeps failing)` : ''}. Press to try now.`
+    : '';
   return (
     <button
       type="button"
-      className={`status-pill ${busy ? 'is-busy' : state.live ? 'is-live' : 'is-refreshing'}`}
+      className={`status-pill ${busy ? 'is-busy' : state.live ? 'is-live' : state.failing ? 'is-failing' : 'is-refreshing'}`}
       aria-busy={busy || undefined}
       aria-label={`${label}. Refresh the market data now`}
-      title={`Press to fetch the current figures now (the selected timeframe, filters and sort stay as they are). Live · Xs = data freshness: every pool value on screen was fetched by Solume's background jobs within the last 60 seconds (X = the oldest); token prices, volume and change follow the token-market schedule (each card says when a figure is stale). Updating = not fetched yet. Stale = a refresh is late or failing: the last valid values stay visible with their fetch time.${win ? ` ${win}: the Meteora pool figures at 5M / 15M / 30M measure the last 1 / 3 / 6 complete 5-minute intervals, which ended before the fetch — not a rolling window ending now.` : ''}`}
+      title={`Press to fetch the current figures now (the selected timeframe, filters and sort stay as they are). Live · Xs = data freshness: every pool value on screen was fetched by Solume's background jobs within the last 60 seconds (X = the oldest); token prices, volume and change follow the token-market schedule (each card says when a figure is stale). Updating = not fetched yet. Stale = a refresh is late: the last valid values stay visible with their fetch time. Refresh failed = the page's requests are failing.${failNote}${win ? ` ${win}: the Meteora pool figures at 5M / 15M / 30M measure the last 1 / 3 / 6 complete 5-minute intervals, which ended before the fetch — not a rolling window ending now.` : ''}`}
       onClick={() => requestRefresh()}
     >
       <span className="pill-main">
@@ -74,6 +77,8 @@ export function StatusPill() {
     </button>
   );
 }
+
+const hms = (ms: number) => new Date(ms).toISOString().slice(11, 19);
 
 /** The floating glass bar: the supplied brand lockup, the pill navigation (docked at the bottom on phones) and the live pill. */
 export function SiteHeader({ path, status }: { path: string; status: ReactNode }) {

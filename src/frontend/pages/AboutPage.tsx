@@ -355,9 +355,12 @@ function faqGroups(dexes: readonly string[], tmLabel: string): FaqGroup[] {
           q: 'What does the Live indicator mean?',
           a: (
             <>
-              <em>Live · 23s</em> means every pool value on screen was fetched by Solume’s background jobs within the last 60 seconds (23 s being the
-              oldest). <em>Updating…</em> means something has not been fetched yet; <em>Stale</em> means a refresh is late or failing and the last
-              valid values are still shown with their fetch time.
+              <em>Live · 23s</em> means every pool value on screen — the DEXes and quotes you selected — was fetched by Solume’s background jobs
+              within the last 60 seconds (23 s being the oldest). <em>Updating…</em> means something has not been fetched yet; <em>Stale</em> means
+              a refresh is late and the last valid values are still shown with their fetch time; <em>Refresh failed</em> means the page’s own
+              requests to Solume are failing: the figures shown are the last valid answer, and the page retries less and less often (never
+              sooner than the server asks) until it recovers — press the pill to try at once. Stale figures are dimmed with a dotted underline;
+              ages are measured against Solume’s clock, so a wrong device clock does not make them look fresher or older than they are.
             </>
           ),
         },
@@ -1151,7 +1154,7 @@ export function AboutPage() {
                 ['Market 1-minute bars', <>Every 60 s (IEX) and 5 min (SIP) during a session; none while closed</>, <>Coverage shown on the line</>, <>≈ partial with its share; — when a feed is unavailable</>],
                 ['Market sessions', <>Alpaca calendar every 6 h; status served with a 15 s cache</>, <>Clock ticks locally</>, <>“Calendar unavailable” if it cannot be read</>],
                 ['Issuer catalogues, transfer fees', <>Every 15 min (catalogues on their own 14–55 min cadence; fees within 6 h for active assets)</>, <>—</>, <>Last confirmed value stays</>],
-                ['Your page', <>Re-reads the cache every 10 s for cards near the viewport; filters every 2 min; market status every 30 s</>, <>—</>, <>Paused in a background tab; refetched on return</>],
+                ['Your page', <>Re-reads the cache every 10 s for cards near the viewport; filters every 2 min; market status every 30 s</>, <>—</>, <>Paused in a background tab; refetched on return; backs off while requests fail; when the order moves, the next block of 20 is reloaded so no asset is skipped</>],
               ]}
             />
             <dl className="about-rows">
@@ -1162,9 +1165,13 @@ export function AboutPage() {
                 page shortens the collection interval.
               </Row>
               <Row term="Live · 23s">
-                Every pool value on screen was fetched within the last 60 seconds (23 s = the oldest). <em>Updating…</em>: something has not been
-                fetched yet. <em>Stale</em>: a refresh is late or failing; the last valid values stay visible with their fetch time. Token figures have
-                their own schedule: each card says when one is stale.
+                Every pool value on screen (the selected DEXes and quotes, including expanded pools) was fetched within the last 60 seconds (23 s =
+                the oldest). <em>Updating…</em>: something has not been fetched yet. <em>Stale</em>: a refresh is late; the last valid values stay
+                visible with their fetch time, dimmed with a dotted underline. <em>Refresh failed</em>: the page’s requests are failing; it keeps the
+                last valid answer, marks each figure stale once past its freshness, and retries with growing pauses (10 s, 20 s, 40 s … at most 5
+                minutes, never sooner than the server’s Retry-After). A score is marked stale with the pool row it names and withdrawn with it.
+                Token figures have their own schedule: each card says when one is stale, and a premium / discount is withheld once its token price
+                is no longer current. Every age is measured against Solume’s server clock, corrected for the device’s.
               </Row>
               <Row term="Manual refresh">
                 Pressing the Live pill re-requests every figure on the page at once, for the same timeframe, filters and sort, and keeps your scroll

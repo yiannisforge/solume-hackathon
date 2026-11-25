@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useMemo, useState } from 'react';
+import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import type { FiltersResponse } from '../../shared/api-types';
 import { DEFAULT_TIMEFRAME, TIMEFRAMES, isValidSort, poolSortKey, poolSortOf, type SortDirection, type Timeframe } from '../../shared/domain';
 import { dexFamilyName } from '../../shared/eligibility';
@@ -19,7 +19,7 @@ import { useApi } from '../hooks/useApi';
 import { useNow } from '../hooks/useNow';
 import { useQueryState } from '../hooks/useRouter';
 import { useDexes, useTokenMarket, type TokenMarketView } from '../lib/dexes';
-import { BATCH, excludedBefore, hasMore, lastBatch, loadedCount, type BatchSummary, type Summaries } from '../lib/paging';
+import { BATCH, batchesToRealign, excludedBefore, hasMore, lastBatch, loadedCount, type BatchSummary, type Summaries } from '../lib/paging';
 
 export { MIN_FEES_STEPS, parseMinFees } from '../components/FiltersPanel';
 
@@ -108,7 +108,7 @@ export function MarketsPage() {
   const [loadState, setLoadState] = useState({ key: filterKey, count: 1 });
   const count = loadState.key === filterKey ? loadState.count : 1;
   const [summaryState, setSummaryState] = useState<{ key: string; byOffset: Summaries }>({ key: filterKey, byOffset: {} });
-  const summaries: Summaries = summaryState.key === filterKey ? summaryState.byOffset : {};
+  const summaries: Summaries = useMemo(() => (summaryState.key === filterKey ? summaryState.byOffset : {}), [summaryState, filterKey]);
   const onSummary = useCallback((key: string, offset: number, summary: BatchSummary | null) => {
     setSummaryState((s) => {
       const byOffset = s.key === key ? { ...s.byOffset } : {};
@@ -120,6 +120,13 @@ export function MarketsPage() {
     });
   }, []);
   const loadNext = useCallback(() => setLoadState((s) => (s.key === filterKey ? { key: filterKey, count: s.count + 1 } : { key: filterKey, count: 2 })), [filterKey]);
+  // Batches are separate requests answered at different moments: when one changes membership (the order moved across
+  // its boundary) the next one is reloaded, so an asset never vanishes between batches or waits off-screen to reappear.
+  const seenMints = useRef<{ key: string; byOffset: Map<number, string> }>({ key: filterKey, byOffset: new Map() });
+  useEffect(() => {
+    if (seenMints.current.key !== filterKey) seenMints.current = { key: filterKey, byOffset: new Map() };
+    for (const offset of batchesToRealign(summaries, seenMints.current.byOffset)) summaries[offset]?.reload();
+  }, [summaries, filterKey]);
 
   const params = useMemo(
     () => ({

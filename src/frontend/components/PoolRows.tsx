@@ -1,6 +1,7 @@
 import { memo } from 'react';
+import { clockNow } from '../lib/clock';
 import type { ExternalLink, PoolView, TransferFeeView } from '../../shared/api-types';
-import { LIVE_MAX_AGE_MS, TIMEFRAME_LABEL_SHORT, isBucketWindow, type Timeframe } from '../../shared/domain';
+import { LIVE_MAX_AGE_MS, POOL_STALE_MAX_MS, TIMEFRAME_LABEL_SHORT, isBucketWindow, type Timeframe } from '../../shared/domain';
 import { formatFeePct, type FeeValue } from '../../shared/pools';
 import { dexFamilyName } from '../../shared/eligibility';
 import { familiesText } from '../../shared/venues';
@@ -37,10 +38,12 @@ export function warmingText(pool: PoolView, tf: Timeframe): string {
   return observed === undefined ? 'warming up' : `warming up · ${durText(observed)} / ${WINDOW_LABEL[tf]}`;
 }
 
-/** Stale-while-revalidate note for a row whose selected-timeframe values are the last verified window. */
-export function retainedText(pool: PoolView, tf: Timeframe): string | null {
+/** Stale-while-revalidate note for a row whose selected-timeframe values are the last verified window (with its age). */
+export function retainedText(pool: PoolView, tf: Timeframe, nowMs = clockNow()): string | null {
   const why = pool.retained?.[tf];
-  return why ? `${why} · showing last verified values` : null;
+  if (!why) return null;
+  const at = pool.retainedAt?.[tf];
+  return at !== undefined ? `${why} · showing values verified ${durText(Math.max(0, nowMs - at))} ago` : `${why} · showing last verified values`;
 }
 
 /**
@@ -50,7 +53,7 @@ export function retainedText(pool: PoolView, tf: Timeframe): string | null {
  *   Meteora 6H = "between 08:40 and 14:42 UTC (rolling: 72 complete five-minute buckets plus the in-progress one …)",
  *   Raydium / Orca 5M · 1H · 6H = "rolling 14:37:40–14:42:40 UTC from the pool's on-chain swap events …".
  */
-export function windowNote(pool: PoolView, tf: Timeframe, nowMs = Date.now()): string | null {
+export function windowNote(pool: PoolView, tf: Timeframe, nowMs = clockNow()): string | null {
   const w = pool.windows?.[tf];
   if (!w) return null;
   if (pool.windowSource?.[tf] === 'onchain') {
@@ -64,7 +67,7 @@ export function windowNote(pool: PoolView, tf: Timeframe, nowMs = Date.now()): s
 }
 
 /** Volume tooltip by provenance (Meteora Data API, on-chain swap events, or the DEX's own 24 h API figure). */
-export function volumeNote(pool: PoolView, tf: Timeframe, nowMs = Date.now()): string {
+export function volumeNote(pool: PoolView, tf: Timeframe, nowMs = clockNow()): string {
   const label = TIMEFRAME_LABEL_SHORT[tf];
   const note = windowNote(pool, tf, nowMs);
   const src = pool.windowSource?.[tf] ?? null;
@@ -170,13 +173,15 @@ export function UpdatedCell({ pool }: { pool: PoolView }) {
 /** One freshness stamp for a pools block ("live · 9s"): the oldest fetch among the rows, ticking on the shared clock. */
 export function FreshnessStamp({ pools }: { pools: readonly PoolView[] }) {
   const now = useSecond();
-  const ats = pools.map((p) => p.liveAt).filter((t): t is number => t !== null);
+  // Only rows still showing values: a pool withdrawn after 15 minutes shows "—" and has no age on screen.
+  const ats = pools.map((p) => p.liveAt).filter((t): t is number => t !== null && now - t <= POOL_STALE_MAX_MS);
   if (ats.length === 0) return null;
   const oldest = Math.min(...ats);
   const stale = now - oldest > LIVE_MAX_AGE_MS;
+  const age = Math.max(0, now - oldest);
   return (
     <span className={`pools-fresh${stale ? ' is-stale' : ''}`} title={stale ? 'Age of the oldest value in these rows: a refresh is late or failing, so the last valid values are shown (withdrawn after 15 minutes). Each figure\'s measurement interval is in its tooltip.' : "Age of the oldest value in these rows (≤ 60 s while Solume's background refresh keeps up). Each figure's measurement interval is in its tooltip."}>
-      {stale ? 'stale' : 'live'} · {Math.max(0, Math.floor((now - oldest) / 1000))}s
+      {stale ? 'stale' : 'live'} · {age < 120_000 ? `${Math.floor(age / 1000)}s` : `${Math.floor(age / 60_000)}m`}
     </span>
   );
 }
@@ -336,9 +341,9 @@ export const PoolRow = memo(function PoolRow({ pool, timeframe, now, lpReady = t
   const r = poolRatios(p, timeframe);
   const mark = VENUE_MARK[p.family];
   const label = poolLabel(p);
-  const kept = retainedText(p, timeframe);
+  const kept = retainedText(p, timeframe, now);
   return (
-    <div className={`pool-row ${primary ? 'is-primary' : ''} ${kept ? 'is-retained' : ''}`.trim()} role="row">
+    <div className={`pool-row ${primary ? 'is-primary' : ''} ${kept ? 'is-retained' : ''} ${p.stale ? 'is-stale' : ''}`.replace(/\s+/g, ' ').trim()} role="row" {...(p.stale && p.liveAt !== null ? { title: `Stale: last refreshed ${new Date(p.liveAt).toISOString().slice(11, 19)} UTC — the latest refresh is late or failing, so these are the last valid values (withdrawn after 15 minutes).` } : {})}>
       <span className="pool-pair" role="cell" title={label.tooltip}>
         <span className={`dex-tag dex-${p.family}`}>
           {mark ? <img src={mark} alt="" width={12} height={12} decoding="async" /> : null}

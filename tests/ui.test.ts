@@ -415,9 +415,9 @@ describe('Markets UI (cards)', () => {
 
   it('header indicator: "Live · 23s" only while every visible part is ≤ 60 s; "Stale" while a refresh is late or failing; otherwise "Updating…" (values stay on screen)', () => {
     const now = 1_000_000_000;
-    expect(liveLabel([{ oldestAt: now - 23_000, refreshing: false }, { oldestAt: now - 5_000, refreshing: false }], now)).toEqual({ live: true, label: 'Live · 23s' });
-    expect(liveLabel([{ oldestAt: now - 61_000, refreshing: false }], now)).toEqual({ live: false, label: 'Stale · 61s' });
-    expect(liveLabel([{ oldestAt: now - 5_000, refreshing: false, stale: true }], now)).toEqual({ live: false, label: 'Stale' });
+    expect(liveLabel([{ oldestAt: now - 23_000, refreshing: false }, { oldestAt: now - 5_000, refreshing: false }], now)).toEqual({ live: true, label: 'Live · 23s', failing: null });
+    expect(liveLabel([{ oldestAt: now - 61_000, refreshing: false }], now)).toEqual({ live: false, label: 'Stale · 61s', failing: null });
+    expect(liveLabel([{ oldestAt: now - 5_000, refreshing: false, stale: true }], now)).toEqual({ live: false, label: 'Stale', failing: null });
     expect(liveLabel([{ oldestAt: now - 5_000, refreshing: true }], now).label).toBe('Updating…');
     expect(liveLabel([{ oldestAt: null, refreshing: false }], now).label).toBe('Updating…');
     // Fetch freshness vs measurement window: at 5M the indicator also names the complete interval the pools measure.

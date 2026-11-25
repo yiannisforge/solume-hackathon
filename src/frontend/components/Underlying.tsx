@@ -67,12 +67,13 @@ export function Tip({ text, label, ariaLabel, className = '' }: { text: string; 
  * session-aware divergence-risk badge based on the ABSOLUTE gap, the market session and the source +
  * timestamp. Reads as "—" with a reason when nothing defensible can be shown. Observational only.
  */
-export function UnderlyingBlock({ u, tokenLive }: { u: UnderlyingView; tokenLive: boolean }) {
+export function UnderlyingBlock({ u, tokenLive, tokenStale = false }: { u: UnderlyingView; tokenLive: boolean; tokenStale?: boolean }) {
   const now = useSecond();
   const ref = u.reference;
   const div = tokenLive ? u.divergence : null;
   const closeRef = ref?.isClose ?? false;
-  const reasonCode = u.unavailable ?? (!tokenLive && ref ? 'no_token_price' : null);
+  // The card's own clock can find the token snapshot overdue before the next answer says so (e.g. while refreshes fail).
+  const reasonCode = u.unavailable ?? (!tokenLive && ref ? (tokenStale ? 'stale_token_price' : 'no_token_price') : null);
   const reason = reasonCode ? UNAVAILABLE_TEXT[reasonCode] : null;
   const sessionText = sessionPhrase(u, now);
   const srcText = ref ? (closeRef ? `Last close · ${etStamp(ref.at)}` : `${ref.sourceLabel} · ${compactAge(ref.at, now)}`) : reasonCode ? SHORT_REASON[reasonCode] : '—';

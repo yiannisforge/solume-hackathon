@@ -16,6 +16,10 @@ export interface LivePart {
   refreshing: boolean;
   /** A value shown is the last valid snapshot of a late or failing refresh. */
   stale?: boolean;
+  /** This part's last refresh FAILED (its values are the last valid answer): since when, and the next automatic attempt. */
+  failing?: { since: number; retryAt: number | null } | null;
+  /** The part shows no pool at all (e.g. "include assets without matching pools" with none): it carries no age. */
+  empty?: boolean;
   /**
    * The measurement window of the visible timeframe when it is NOT rolling to the fetch (Meteora 5M = the last
    * complete 5-minute interval): shown beside "Live · Xs" so fetch freshness is not mistaken for window recency.
@@ -37,7 +41,17 @@ export function reportLive(key: string, part: LivePart | null): void {
     if (!prev) return;
     parts.delete(key);
   } else {
-    if (prev && prev.oldestAt === part.oldestAt && prev.refreshing === part.refreshing && (prev.stale ?? false) === (part.stale ?? false) && (prev.window?.end ?? null) === (part.window?.end ?? null)) return;
+    if (
+      prev &&
+      prev.oldestAt === part.oldestAt &&
+      prev.refreshing === part.refreshing &&
+      (prev.stale ?? false) === (part.stale ?? false) &&
+      (prev.empty ?? false) === (part.empty ?? false) &&
+      (prev.failing?.since ?? null) === (part.failing?.since ?? null) &&
+      (prev.failing?.retryAt ?? null) === (part.failing?.retryAt ?? null) &&
+      (prev.window?.end ?? null) === (part.window?.end ?? null)
+    )
+      return;
     parts.set(key, part);
   }
   emit();
@@ -74,14 +88,21 @@ export const isLiveAt = (at: number | null | undefined, now: number): boolean =>
 
 /**
  * "Live · 23s" while every visible pool value is ≤ 60 s old; "Updating…" while some value on screen has not been
- * fetched yet; "Stale · 2m" while a refresh is late or failing (the last valid values stay visible meanwhile).
+ * fetched yet; "Stale · 2m" while a refresh is late (the last valid values stay visible meanwhile); "Refresh failed ·
+ * 40s" while a request for what is on screen keeps failing (whatever the age of the values it left). A view showing no
+ * pool at all reads "Live" without an age. `failing` carries when the failures began and the next attempt.
  */
-export function liveLabel(list: LivePart[], now: number): { live: boolean; label: string } {
+export function liveLabel(all: LivePart[], now: number): { live: boolean; label: string; failing: { since: number; retryAt: number | null } | null } {
+  const failing = all.reduce<{ since: number; retryAt: number | null } | null>((m, p) => (!p.failing ? m : !m || p.failing.since < m.since ? p.failing : m), null);
+  const list = all.filter((p) => !p.empty);
   const oldest = list.reduce<number | null>((m, p) => (p.oldestAt === null ? m : m === null ? p.oldestAt : Math.min(m, p.oldestAt)), null);
-  if (list.some((p) => p.refreshing) && oldest === null) return { live: false, label: 'Updating…' };
-  if (list.some((p) => p.stale) || (oldest !== null && !isLiveAt(oldest, now))) return { live: false, label: oldest !== null && !isLiveAt(oldest, now) ? `Stale · ${ageText(now - oldest)}` : 'Stale' };
-  if (oldest === null || list.some((p) => p.refreshing)) return { live: false, label: 'Updating…' };
-  return { live: true, label: `Live · ${Math.max(0, Math.floor((now - oldest) / 1000))}s` };
+  const age = oldest !== null ? ageText(Math.max(0, now - oldest)) : null;
+  if (failing) return { live: false, label: age ? `Refresh failed · ${age}` : 'Refresh failed', failing };
+  if (list.length === 0 && all.length > 0) return { live: true, label: 'Live', failing: null };
+  if (list.some((p) => p.refreshing) && oldest === null) return { live: false, label: 'Updating…', failing: null };
+  if (list.some((p) => p.stale) || (oldest !== null && !isLiveAt(oldest, now))) return { live: false, label: oldest !== null && !isLiveAt(oldest, now) ? `Stale · ${age}` : 'Stale', failing: null };
+  if (oldest === null || list.some((p) => p.refreshing)) return { live: false, label: 'Updating…', failing: null };
+  return { live: true, label: `Live · ${Math.max(0, Math.floor((now - oldest) / 1000))}s`, failing: null };
 }
 
 const ageText = (ms: number) => (ms < 120_000 ? `${Math.floor(ms / 1000)}s` : `${Math.floor(ms / 60_000)}m`);

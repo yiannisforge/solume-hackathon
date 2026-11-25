@@ -3785,6 +3785,36 @@ html[data-scrolled] .scanner-bar::after {
   color: var(--muted);
   cursor: help;
 }
+/* Stale values — the last valid figures of a late or failing refresh: dimmed with a dotted amber underline, never
+   hidden, recoloured as data or moved; the reason and the fetch time are in the tooltip. Rows and score cells dim as a
+   whole (their links stay fully usable). */
+.is-stale {
+  opacity: 0.62;
+}
+.num.is-stale,
+.lpm-cell.is-stale .lpm-score,
+.range-pair.is-stale {
+  text-decoration: underline dotted var(--warn);
+  text-decoration-thickness: 1px;
+  text-underline-offset: 3px;
+}
+.pools-fresh.is-stale {
+  opacity: 1;
+  color: var(--warn);
+}
+.pool-row.is-stale {
+  opacity: 1;
+}
+.pool-row.is-stale > :not(.pool-links) {
+  opacity: 0.62;
+}
+.lpm-cell.is-withdrawn {
+  cursor: help;
+}
+.status-pill.is-failing .dot {
+  background: var(--down);
+  box-shadow: 0 0 0 3px rgba(251, 113, 133, 0.18);
+}
 /* A whole venue's state on one line (warming, verifying, not monitored) in place of its rows. */
 .pool-row.pool-state {
   grid-template-columns: 1fr;

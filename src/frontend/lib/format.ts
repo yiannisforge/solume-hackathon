@@ -1,4 +1,5 @@
 /** Number / time formatting for a dense screener. */
+import { clockNow } from './clock';
 
 export function formatUsdCompact(v: number | null | undefined): string {
   if (v === null || v === undefined || !Number.isFinite(v)) return '—';
@@ -37,7 +38,7 @@ export function changeClass(v: number | null | undefined): 'up' | 'down' | 'flat
   return s.startsWith('-') ? 'down' : 'up';
 }
 
-export function timeAgo(ts: number | null | undefined, now = Date.now()): string {
+export function timeAgo(ts: number | null | undefined, now = clockNow()): string {
   if (ts === null || ts === undefined) return '—';
   const s = Math.max(0, Math.round((now - ts) / 1000));
   if (s < 45) return 'just now';
@@ -71,7 +72,7 @@ export function safeHref(url: string | null | undefined): string | undefined {
  * Precise age for freshness labels: "43s ago", "1m 37s ago" (seconds kept below
  * 5 min, where Live / Delayed / Stale are decided), then "12m ago", "2h ago".
  */
-export function ageLabel(ts: number | null | undefined, now = Date.now()): string {
+export function ageLabel(ts: number | null | undefined, now = clockNow()): string {
   if (ts === null || ts === undefined) return '—';
   const s = Math.max(0, Math.floor((now - ts) / 1000));
   if (s < 60) return `${s}s ago`;

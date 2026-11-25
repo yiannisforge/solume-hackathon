@@ -11,7 +11,9 @@ import { sampledChangePending, sampledChangeText, staleTokenText, tokenChangeUna
 import { Address, Badge, ErrorBanner, Links, TokenIcon } from './common';
 import { Icon } from './Icon';
 import { LpMatrix, type VenueState } from './LpMatrix';
-import { PoolHead, PoolRow, VenueStateRow, venueState } from './PoolRows';
+import { FreshnessStamp, PoolHead, PoolRow, VenueStateRow, venueState } from './PoolRows';
+import { liveOnly, reportLive } from '../lib/live';
+import { clockNow } from '../lib/clock';
 import { TrendBox } from './Sparkline';
 import { TransferFeeText } from './TransferFee';
 import { DexVolume, tokenVolumeText } from './DexVolume';
@@ -88,7 +90,10 @@ function OtherPools({ a, timeframe, lpReady, onCount, dexes, quotes, minFees }: 
   const res = useApi<AssetPoolsResponse>(`/api/assets/${a.mint}/pools`, { timeframe, dex: dexParam(dexes, families) ?? '', ...(minFees > 0 ? { minFees: String(minFees) } : {}) }, POLL_MS);
   const [sort, setSort] = useState<PoolSort>('volume');
   const data = res.data && res.data.timeframe === timeframe ? res.data : null;
-  const byAddress = new Map((data?.pools ?? []).map((p) => [p.address, p]));
+  const now = useLiveExpiry(data?.pools.map((p) => p.liveAt) ?? []);
+  // The rows as displayed (stale after 60 s, values withdrawn after 15 min): the sort and the fee floor use exactly
+  // these, so a withdrawn pool never sorts by, or passes the floor with, figures it no longer shows.
+  const byAddress = new Map((data?.pools ?? []).map((p) => [p.address, liveOnly(p, now)]));
   // Per selected venue: everything but the venue's top USDC / SOL pool, in the selected quotes, at or above the fee floor.
   const otherPools = data
     ? (data.venues?.length ? filterVenues(data.venues, dexes).flatMap((v) => v.others) : data.meteora.others)
@@ -100,7 +105,15 @@ function OtherPools({ a, timeframe, lpReady, onCount, dexes, quotes, minFees }: 
     onCount(count);
     return () => onCount(null);
   }, [count, onCount]);
-  const now = useLiveExpiry(data?.pools.map((p) => p.liveAt) ?? []);
+  // The expanded pools count in the header indicator like the card's own rows (their age, a failing refresh).
+  const liveKey = `others:${a.mint}`;
+  const oldest = (otherPools ?? []).reduce<number | null>((m, p) => (p.liveAt === null ? m : m === null ? p.liveAt : Math.min(m, p.liveAt)), null);
+  const anyStale = (otherPools ?? []).some((p) => p.stale);
+  useEffect(() => {
+    if (!data) return reportLive(liveKey, res.error ? { oldestAt: null, refreshing: false, failing: { since: res.failedSince ?? clockNow(), retryAt: res.retryAt } } : { oldestAt: null, refreshing: true });
+    reportLive(liveKey, { oldestAt: oldest, refreshing: false, stale: anyStale, empty: oldest === null, failing: res.failing ? { since: res.failedSince ?? clockNow(), retryAt: res.retryAt } : null });
+  }, [liveKey, data, oldest, anyStale, res.error, res.failing, res.failedSince, res.retryAt]);
+  useEffect(() => () => reportLive(liveKey, null), [liveKey]);
   if (res.error && !data) return <ErrorBanner message={res.error} onRetry={res.reload} />;
   if (!data) return <div className="skeleton block small" />;
   const others = sortPoolsBy(otherPools ?? [], sort, timeframe);
@@ -119,6 +132,7 @@ function OtherPools({ a, timeframe, lpReady, onCount, dexes, quotes, minFees }: 
             {label}
           </button>
         ))}
+        <FreshnessStamp pools={others} />
       </div>
       {others.map((p) => (
         <PoolRow key={p.address} pool={p} timeframe={timeframe} now={now} lpReady={lpReady && data.lpReady} transferFee={a.transferFee} />
@@ -237,6 +251,15 @@ export const AssetCard = memo(function AssetCard({ a, timeframe, lpReady, others
   const changeTitle = sampled ? (a.headlineChangeWindow ? sampledChangeText(timeframe, tm, a.headlineChangeWindow) : sampledChangePending(timeframe, tm)) : `Price change over ${windowText}`;
   const change = live && changeWindow ? changeClass(a.priceChange) : 'flat';
   const scores = venueScores(a, dexes, lpReady);
+  // Each top pool row's state as displayed (live ≤ 60 s, stale, withdrawn after 15 min): the score cell naming that pool
+  // follows its row, so a score is never shown beside — or without — figures other than those it was computed from.
+  const rowStates = new Map<string, 'live' | 'stale' | 'withdrawn'>();
+  for (const p of allVenues.flatMap((v) => [v.usdc, v.sol])) {
+    if (!p) continue;
+    const l = liveOnly(p, now);
+    rowStates.set(p.address, l.liveAt === null ? 'withdrawn' : l.stale ? 'stale' : 'live');
+  }
+  const poolState = (address: string) => rowStates.get(address);
   // BEST: with two or three DEXes selected, each quote's highest venue score among them (a real pool, shown in the top
   // rows). One DEX: its venue row says it all. Only for exactly this selection (never an earlier selection's response).
   const selected = TRACKED_FAMILIES.filter((f) => dexes.includes(f));
@@ -324,10 +347,10 @@ export const AssetCard = memo(function AssetCard({ a, timeframe, lpReady, others
               )}
             </div>
           </dl>
-          <UnderlyingBlock u={a.underlying} tokenLive={live} />
+          <UnderlyingBlock u={a.underlying} tokenLive={live && !stale} tokenStale={stale} />
         </div>
         <div className="card-lp">
-          <LpMatrix venues={scores} best={best} quotes={quotes} timeframe={timeframe} transferFee={a.transferFee} states={states} now={now} minFees={minFees} />
+          <LpMatrix venues={scores} best={best} quotes={quotes} timeframe={timeframe} transferFee={a.transferFee} states={states} now={now} minFees={minFees} poolState={poolState} />
         </div>
       </div>
       {/* Section B — the timeframe highs / lows under the figures they describe, the trend under the matrix, the details. */}
