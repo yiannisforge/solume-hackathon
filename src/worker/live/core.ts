@@ -19,7 +19,7 @@
  */
 import { LIVE_MAX_AGE_MS, POOL_STALE_MAX_MS, TIMEFRAMES, TIMEFRAME_MS, type Timeframe } from '../../shared/domain';
 import { USDC_MINT, WSOL_MINT, dexFamily, eligibleQuote, type QuoteKind } from '../../shared/eligibility';
-import { LP_MIN_UNIVERSE_POOLS, LP_VENUES, MIN_SCORE_LIQUIDITY_USD, activeUniverseSize, canonicalVenues, isScoreable, maxTurnoverByAsset, scoreUniverse, type BestPool, type LpInput, type LpScore } from '../../shared/lp-score';
+import { ACTIVITY_INTERVALS, LP_MIN_UNIVERSE_POOLS, LP_VENUES, MIN_SCORE_LIQUIDITY_USD, activeUniverseSize, canonicalVenues, isScoreable, maxTurnoverByAsset, scoreUniverse, type BestPool, type LpInput, type LpScore, type TradingActivity } from '../../shared/lp-score';
 import { estimateLpFees, type FeeModel, type FeeValue } from '../../shared/pools';
 import type { UnderlyingView } from '../../shared/underlying';
 import type { UnderlyingMapping } from '../underlying/mapping';
@@ -152,6 +152,8 @@ export interface LivePool {
   fees: Partial<Record<Timeframe, FeeValue>> | null;
   /** Exact [start, end) behind windows built from the DEX's history buckets (Meteora 5m / 15m / 30m / 6h). */
   windows: Partial<Record<Timeframe, WindowBounds>> | null;
+  /** Meteora: trading consistency from the same published history bucket (not a scoring input). */
+  activity?: { end: number; counts: Record<number, { known: number; active: number }> } | null;
   liquidityUsd: number | null;
   basePriceUsd: number | null;
   quotePriceUsd: number | null;
@@ -925,6 +927,7 @@ export class LiveMarketCore {
       volume: m ? { ...m.volume } : { '5m': null, '15m': null, '30m': null, '1h': null, '6h': null, '24h': null },
       fees: m?.fees ?? null,
       windows: m?.windows ?? null,
+      ...(m?.activity ? { activity: m.activity } : {}),
       liquidityUsd: m?.liquidityUsd ?? null,
       basePriceUsd: m?.basePriceUsd ?? null,
       quotePriceUsd: m?.quotePriceUsd ?? null,
@@ -1676,5 +1679,19 @@ export function lpInputFor(p: LivePool, tf: Timeframe): LpInput | null {
   }
   const quoteMint = QUOTES.has(p.baseMint) ? p.baseMint : p.quoteMint;
   const quote: QuoteKind | null = quoteMint === USDC_MINT ? 'USDC' : quoteMint === WSOL_MINT ? 'SOL' : null;
-  return { address: p.address, assetMint, dexId: p.dexId, volumeUsd: volume, lpFees, liquidityUsd: p.liquidityUsd, window: p.windows?.[tf] ?? null, quote };
+  return { address: p.address, assetMint, dexId: p.dexId, volumeUsd: volume, lpFees, liquidityUsd: p.liquidityUsd, window: p.windows?.[tf] ?? null, quote, activity: activityFor(p, tf) };
+}
+
+/**
+ * The trading-consistency line of a Meteora pool for a timeframe, from the history bucket its row shows: the last 12
+ * intervals for 5M (an hour of context: one interval says little) and 1H, 3 / 6 / 72 for 15M / 30M / 6H, and 72 (the
+ * last 6 hours — all the history Meteora serves) for 24H. null without history.
+ */
+export function activityFor(p: Pick<LivePool, 'activity'>, tf: Timeframe): TradingActivity | null {
+  const a = p.activity;
+  if (!a) return null;
+  const n = ACTIVITY_INTERVALS[tf];
+  const c = a.counts[n];
+  if (!c) return null;
+  return { intervals: n, known: c.known, active: c.active, start: a.end - n * BUCKET_S, end: a.end };
 }

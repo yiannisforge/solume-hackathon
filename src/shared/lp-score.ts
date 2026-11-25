@@ -42,6 +42,26 @@ export function bestAmongVenues<T extends { family: string; lp: LpScore }>(candi
   return best;
 }
 
+/**
+ * Trading consistency of a pool (NOT a scoring input — never read by scoreUniverse): of the last `intervals` complete
+ * 5-minute buckets ending at `end`, how many had trades. Buckets without history are `intervals − known`: unknown,
+ * never counted as "no trading". Meteora only (from the same history the bucket windows come from).
+ */
+export interface TradingActivity {
+  /** Complete 5-minute intervals in the measurement period. */
+  intervals: number;
+  /** Intervals with history (a missing one is unknown, never counted as idle). */
+  known: number;
+  /** Of the known intervals, how many had trades (volume > 0). */
+  active: number;
+  /** The measurement period [start, end) in unix seconds. */
+  start: number;
+  end: number;
+}
+
+/** Intervals counted per timeframe: 5M uses the last hour as context; 24H the last 6 hours (Meteora's history range). */
+export const ACTIVITY_INTERVALS: Record<'5m' | '15m' | '30m' | '1h' | '6h' | '24h', number> = { '5m': 12, '15m': 3, '30m': 6, '1h': 12, '6h': 72, '24h': 72 };
+
 export interface LpInput {
   address: string;
   assetMint: string;
@@ -56,6 +76,8 @@ export interface LpInput {
   window?: LpWindowBounds | null;
   /** The pool's quote side (canonical USDC or WSOL shown as SOL); the asset's scores are kept per quote. */
   quote?: 'USDC' | 'SOL' | null;
+  /** Trading consistency for the timeframe's measurement period: carried to the published score, never scored. */
+  activity?: TradingActivity | null;
 }
 
 /** [start, end] in unix seconds; partial = the in-progress bucket is included (current to the fetch); otherwise the interval ended at `end`. */
@@ -87,6 +109,11 @@ export interface LpScore {
   thin: boolean;
   /** The measurement window of the inputs when it is a bucketed interval (Meteora 5m: the last complete bucket; 6h: rolling to the fetch). */
   window: LpWindowBounds | null;
+  /**
+   * Trading consistency from the same published history as the score (Meteora; absent elsewhere and in checkpoints
+   * restored after a restart). Shown in the tooltip only; it is not an input of the score.
+   */
+  activity?: TradingActivity | null;
 }
 
 /**

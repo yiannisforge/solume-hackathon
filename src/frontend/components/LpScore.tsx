@@ -65,6 +65,7 @@ export function lpTitle(lp: LpScore, timeframe: Timeframe, transferFee?: Transfe
     `Current liquidity (TVL): ${formatUsdCompact(lp.liquidityUsd)} — the pool's state at its last refresh, the denominator for every timeframe`,
     `Fee source: ${SOURCE_LABEL[lp.feeSource]}${lp.feeSource === 'estimate' ? ' (live volume × fixed fee rate × LP share)' : ''}`,
     `Percentiles among ${lp.universe} eligible ${venueName(lp.family)} pools that traded in the last ${tf}: fee yield ${lp.percentiles.feeYield} · turnover ${lp.percentiles.turnover} · LP fees ${lp.percentiles.fees ?? '—'} · volume ${lp.percentiles.volume}`,
+    activityText(lp, timeframe),
     '',
     `LP Activity Score: a comparison of this pool's observed activity in the selected timeframe with the other scoreable ${venueName(lp.family)} pools (${weights}). The absolute-fee component means a few dollars of fees on a tiny pool cannot outrank pools that actually pay LPs. A score is published only when at least ${LP_MIN_UNIVERSE_POOLS} ${venueName(lp.family)} pools traded in the timeframe. A high score means the pool ranked highly over that interval — it is not a prediction of future fees or profitability, and a high score is no guide to future results.${multiDex ? ` The same formula is used on every DEX, but each DEX is its own percentile universe: a ${venueName(lp.family)} score is not claimed to be equivalent to the same score on another DEX.` : ''}`,
     lp.volumeUsd === 0 ? `No ${tf} volume: an idle pool ranks below every active pool (score 0).` : null,
@@ -74,6 +75,29 @@ export function lpTitle(lp: LpScore, timeframe: Timeframe, transferFee?: Transfe
   ]
     .filter((l): l is string => l !== null)
     .join('\n');
+}
+
+/**
+ * The trading-consistency line (not part of the score): how many of the period's 5-minute intervals had trades, with
+ * the period named — for 5M the last hour (context), for 24H the last 6 hours (Meteora's history range). Intervals
+ * without history are said, never counted as idle. null when the score carries none (other DEXes, restored rankings).
+ */
+export function activityText(lp: Pick<LpScore, 'activity'>, timeframe: Timeframe): string | null {
+  const a = lp.activity;
+  if (!a) return null;
+  const hm = (s: number) => new Date(s * 1000).toISOString().slice(11, 16);
+  const period = `${hm(a.start)}–${hm(a.end)} UTC`;
+  const scope =
+    timeframe === '5m'
+      ? `the last hour (${period}), as context for the 5M score`
+      : timeframe === '24h'
+        ? `the last 6 hours (${period}) — Meteora's history covers 6 hours, not the whole 24H window`
+        : timeframe === '1h'
+          ? `the last 12 complete intervals (${period})`
+          : `${period}`;
+  const missing = a.intervals - a.known;
+  const unknown = missing > 0 ? ` ${missing} ${missing === 1 ? 'interval has' : 'intervals have'} no history and ${missing === 1 ? 'is' : 'are'} not counted.` : '';
+  return `Trading consistency (not part of the score): traded in ${a.active} of ${a.known === a.intervals ? 'the' : `${a.known} known of`} ${a.intervals} five-minute intervals in ${scope}.${unknown}`;
 }
 
 export function noScoreReason(timeframe: Timeframe, ready: boolean, liquidityUsd?: number | null): string {

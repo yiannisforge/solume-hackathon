@@ -893,6 +893,13 @@ export function AboutPage() {
                   Transfer fees and thin liquidity (under $2,000) are flagged beside the score, never folded into it. The premium/discount badge does not
                   feed it either. The MIN LP FEES filter only changes which pools are eligible to be shown; it never recomputes a score.
                 </Row>
+                <Row term="Trading consistency">
+                  In the score’s tooltip ({dex} pools): how many of the period’s 5-minute intervals had trades — so a score earned by one burst can be
+                  told from one earned steadily. It is not part of the score. It comes from the same {dex} history and the same snapshot as the
+                  score (no extra requests). The period is named: 3, 6 and 72 intervals at 15M, 30M and 6H; the last 12 complete intervals at 1H;
+                  the last hour at 5M (one interval says little); and the last 6 hours at 24H, because {dex}’s history covers 6 hours. An interval
+                  without history is said and not counted — never treated as no trading.
+                </Row>
               </dl>
             </Sub>
 

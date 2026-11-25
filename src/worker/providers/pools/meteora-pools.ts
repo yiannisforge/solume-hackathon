@@ -249,7 +249,22 @@ export interface MeteoraWindows {
    * in-progress bucket at E (current to the fetch). `buckets` = complete buckets found (missing ones of a dense series count as 0).
    */
   h6: { volume: number; fees: number | null; start: number; end: number; buckets: number } | null;
+  /**
+   * Trading consistency over the last n complete buckets before `end` (n = 3, 6, 12, 72): how many have history
+   * (`known`; Meteora serves a dense series with explicit zeros, so a missing bucket is unknown) and how many of
+   * those traded (volume > 0). Not a scoring input.
+   */
+  activity?: BucketActivity | null;
 }
+
+export interface BucketActivity {
+  /** The bucket boundary the counts end at (unix s). */
+  end: number;
+  counts: Record<number, { known: number; active: number }>;
+}
+
+/** Bucket counts the activity line uses (see ACTIVITY_INTERVALS in shared/lp-score.ts). */
+export const ACTIVITY_SPANS = [3, 6, 12, 72] as const;
 
 /**
  * The interval to ask for. `boundary` (E) is the start of the current, in-progress
@@ -306,11 +321,24 @@ export function windowsFromHistory(buckets: readonly HistoryBucket[], nowMs: num
   };
   for (const b of byTs.values()) add(b);
   if (partial) add(partial);
+  const counts: BucketActivity['counts'] = {};
+  for (const n of ACTIVITY_SPANS) {
+    let known = 0;
+    let active = 0;
+    for (let i = 1; i <= n; i++) {
+      const b = byTs.get(boundary - i * BUCKET_S);
+      if (!b) continue; // no history for this interval: unknown, not idle
+      known++;
+      if (vol(b) > 0) active++;
+    }
+    counts[n] = { known, active };
+  }
   return {
     m5: { volume: vol(last), fees: num(last.fees), start: boundary - BUCKET_S, end: boundary },
     m15: complete(BUCKET_WINDOWS['15m']),
     m30: complete(BUCKET_WINDOWS['30m']),
     h6: { volume, fees, start, end: Math.floor(nowMs / 1000), buckets: byTs.size },
+    activity: { end: boundary, counts },
   };
 }
 
@@ -343,6 +371,7 @@ export function applyMeteoraWindows(p: NormalizedPool, w: MeteoraWindows): void 
     if (x.fees !== null) m.fees = { ...(m.fees ?? {}), [tf]: { usd: m.volume[tf] === 0 ? 0 : x.fees, estimated: false } };
     m.windows = { ...(m.windows ?? {}), [tf]: { start: x.start, end: x.end, buckets: BUCKET_WINDOWS[tf], partial: false } };
   }
+  if (w.activity) m.activity = w.activity;
   if (w.h6) {
     if (m.volume['24h'] !== 0) m.volume['6h'] = w.h6.volume;
     if (w.h6.fees !== null) m.fees = { ...(m.fees ?? {}), '6h': { usd: m.volume['6h'] === 0 ? 0 : w.h6.fees, estimated: false } };

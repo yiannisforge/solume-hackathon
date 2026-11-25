@@ -38,6 +38,8 @@ export interface PoolMarketData {
    * DEX's historical buckets rather than reported as a rolling figure (Meteora 5m / 6h).
    */
   windows?: Partial<Record<Timeframe, WindowBounds>> | null;
+  /** Meteora: trading consistency from the history buckets the windows came from (not a scoring input). */
+  activity?: { end: number; counts: Record<number, { known: number; active: number }> } | null;
 }
 
 export interface WindowBounds {

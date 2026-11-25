@@ -79,7 +79,8 @@ export function rankingFrom(tf: Timeframe, family: string, at: number, universe:
   const pools: RankedPool[] = [];
   for (const p of inputs) {
     const s = scores.get(p.address);
-    if (s) pools.push({ address: p.address, dexId: p.dexId, assetMint: p.assetMint, quote: p.quote ?? null, score: s });
+    // The trading-consistency line travels with the score it was published with (same snapshot); it is not scored.
+    if (s) pools.push({ address: p.address, dexId: p.dexId, assetMint: p.assetMint, quote: p.quote ?? null, score: p.activity ? { ...s, activity: p.activity } : s });
   }
   return publishRanking({ tf, family, at, universe, pools });
 }
