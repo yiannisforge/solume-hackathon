@@ -137,6 +137,8 @@ interface Entry {
   mint: string;
   hasPools: boolean;
   pinned: boolean;
+  /** In the asset universe (setUniverse). A token only pinned (SOL, the display-currency reference) is never written to D1. */
+  inUniverse?: boolean;
   /** Next token-info refresh. */
   nextAt: number;
   failures: number;
@@ -235,13 +237,22 @@ export class TokenScheduler {
     for (const r of rows) {
       wanted.add(r.mint);
       const e = this.entries.get(r.mint);
-      if (e) e.hasPools = r.hasPools;
-      else this.entries.set(r.mint, this.entry(r.mint, r.hasPools, false));
+      if (e) {
+        e.hasPools = r.hasPools;
+        e.inUniverse = true;
+      } else this.entries.set(r.mint, { ...this.entry(r.mint, r.hasPools, false), inUniverse: true });
     }
-    for (const [mint, e] of this.entries) if (!wanted.has(mint) && !e.pinned) this.entries.delete(mint);
+    for (const [mint, e] of this.entries) {
+      if (!wanted.has(mint) && !e.pinned) this.entries.delete(mint);
+      else if (!wanted.has(mint)) e.inUniverse = false;
+    }
   }
 
-  /** A token kept current regardless of the universe (e.g. SOL for the on-chain collector), at the hot cadence. */
+  /**
+   * A token kept current regardless of the universe, at the hot cadence — SOL, the display-currency reference (and the
+   * on-chain collector's USD valuation). It rides in the provider's existing batches; unless it is also a universe asset
+   * it is held in memory only (never written to D1).
+   */
   pin(mint: string): void {
     const e = this.entries.get(mint);
     if (e) e.pinned = true;
@@ -566,6 +577,8 @@ export class TokenScheduler {
       const t = this.deps.store.get(mint);
       if (!t || t.source !== this.deps.provider.id) continue;
       const e = this.entries.get(mint);
+      // A pinned reference token outside the asset universe (SOL) is memory-only: no row, no price-series point.
+      if (e?.pinned && !e.inUniverse) continue;
       const stats = this.persistable(t.stats);
       const fp = snapshotFingerprint(stats);
       const prev = this.persisted.get(mint);

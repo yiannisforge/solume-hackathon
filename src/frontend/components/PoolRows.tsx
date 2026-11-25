@@ -8,7 +8,8 @@ import { familiesText } from '../../shared/venues';
 import { useSecond } from '../hooks/useNow';
 import { useDexes } from '../lib/dexes';
 import { bucketWindowText, bucketsText } from '../lib/timeframes';
-import { formatDate, formatUsdCompact } from '../lib/format';
+import { formatDate } from '../lib/format';
+import { useMoney } from '../lib/money';
 import { liveOnly } from '../lib/live';
 import { Badge, ServiceLink } from './common';
 import { Icon } from './Icon';
@@ -78,6 +79,7 @@ export function volumeNote(pool: PoolView, tf: Timeframe, nowMs = clockNow()): s
 }
 
 export function FeeCell({ fee, tf, timeframe, pool, now }: { fee: FeeValue | null; tf: string; timeframe: Timeframe; pool: PoolView; now: number }) {
+  const money = useMoney();
   const onchain = pool.onchain.includes(timeframe);
   const exact = pool.lpFeeExact?.includes(timeframe) ?? false;
   const share = pct(pool.lpFeeShare);
@@ -121,7 +123,7 @@ export function FeeCell({ fee, tf, timeframe, pool, now }: { fee: FeeValue | nul
             : `Estimated ${tf} LP fees: live ${tf} volume × the pool's fixed fee rate${share ? ` × the LP share of its fees (${share})` : ''} — the same figure the LP Score uses; not a DEX-reported figure`
         }
       >
-        ≈{formatUsdCompact(fee.usd)}
+        ≈{money.compact(fee.usd)}
       </span>
     );
   }
@@ -135,7 +137,7 @@ export function FeeCell({ fee, tf, timeframe, pool, now }: { fee: FeeValue | nul
       : note
         ? `${tf} LP fees collected on Meteora ${note}`
         : `${tf} LP fees reported by the DEX (rolling ${tf} to the fetch; Meteora's protocol share is reported separately and not included)`;
-  return <span title={title}>{formatUsdCompact(fee.usd)}</span>;
+  return <span title={title}>{money.compact(fee.usd)}</span>;
 }
 
 /** Native DEX first (highlighted), then GMGN · DEX Screener · Solscan — as service logos. */
@@ -336,6 +338,7 @@ export function poolLabel(p: PoolView): { quote: string; detail: string | null; 
 
 /** One tracked pool (Meteora, Raydium or Orca): venue and quote, selected-timeframe volume, LP fees, TVL, its venue-relative LP Score and ratios; only live (≤ 60 s) values. */
 export const PoolRow = memo(function PoolRow({ pool, timeframe, now, lpReady = true, transferFee, primary = false, best = false }: PoolRowProps) {
+  const money = useMoney();
   const tf = TIMEFRAME_LABEL_SHORT[timeframe];
   const p = liveOnly(pool, now);
   const r = poolRatios(p, timeframe);
@@ -365,7 +368,7 @@ export const PoolRow = memo(function PoolRow({ pool, timeframe, now, lpReady = t
       </span>
       <span className="num strong" role="cell" data-label="Vol">
         {p.volumes[timeframe] !== null ? (
-          <Tip className="tip-value" label={formatUsdCompact(p.volumes[timeframe])} ariaLabel={`How the ${tf} pool volume is measured`} text={volumeNote(p, timeframe, now)} />
+          <Tip className="tip-value" label={money.compact(p.volumes[timeframe])} ariaLabel={`How the ${tf} pool volume is measured`} text={[volumeNote(p, timeframe, now), money.note].filter(Boolean).join('\n\n')} />
         ) : p.warming.includes(timeframe) ? (
           <span className="muted small" title={`Measured on-chain; shown once the whole ${tf} window has been observed (${warmingText(p, timeframe)})`}>
             {warmingText(p, timeframe)}
@@ -384,7 +387,7 @@ export const PoolRow = memo(function PoolRow({ pool, timeframe, now, lpReady = t
         <FeeCell fee={p.fees[timeframe]} tf={tf} timeframe={timeframe} pool={p} now={now} />
       </span>
       <span className="num" role="cell" data-label="TVL">
-        {formatUsdCompact(p.liquidityUsd)}
+        {money.compact(p.liquidityUsd)}
       </span>
       <span className="num" role="cell" data-label="LP Score">
         <LpScoreCell lp={p.lp} timeframe={timeframe} ready={p.family === 'meteora' ? lpReady : true} transferFee={transferFee} liquidityUsd={p.liquidityUsd} reason={p.lpReason} />

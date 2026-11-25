@@ -1,0 +1,57 @@
+import { useSecond } from '../hooks/useNow';
+import { formatPrice } from '../lib/format';
+import { SOL_SIGN, referenceState, useCurrency, useMoney, useSolReference, type DisplayCurrency } from '../lib/money';
+import type { SolReferenceView } from '../../shared/api-types';
+
+const hms = (ms: number) => new Date(ms).toISOString().slice(11, 19);
+
+/** The SOL/USD reference's tooltip: price, source, both times, freshness, what it is used for. Always in USD. */
+export function solReferenceText(ref: SolReferenceView | null, now: number, chosen: DisplayCurrency): string {
+  if (!ref) return `SOL/USD reference: not available yet (Jupiter, refreshed about every minute by Solume's background jobs).${chosen === 'SOL' ? ' Figures are shown in USD until it is.' : ''}`;
+  const state = referenceState(ref, now);
+  return [
+    `SOL/USD reference: ${formatPrice(ref.priceUsd)} — SOL's price from Jupiter, fetched by Solume at ${hms(ref.at)} UTC${ref.sourceAt ? ` (Jupiter last updated it at ${hms(ref.sourceAt)} UTC)` : ''}.`,
+    state === 'live' ? `Current until ${hms(ref.freshUntil)} UTC (refreshed about every minute).` : `Not current: its refresh is overdue (it was due by ${hms(ref.freshUntil)} UTC).${chosen === 'SOL' ? ' Figures are shown in USD until a current price arrives — never converted with an outdated rate.' : ''}`,
+    `Always shown in USD. With SOL selected, each USD figure is shown as its SOL equivalent at this one price (${SOL_SIGN} = USD ÷ ${formatPrice(ref.priceUsd)}); highs, lows, volume, fees and trends are not historical SOL-denominated values, and price changes stay USD-based.`,
+  ].join('\n');
+}
+
+/**
+ * Toolbar group: the display-currency toggle (USD / SOL — a display choice only: it never filters pools or changes a
+ * sort) and the SOL/USD reference price with the Solana mark, always in USD.
+ */
+export function CurrencyControl() {
+  const { currency, setCurrency } = useCurrency();
+  const money = useMoney();
+  const ref = useSolReference();
+  const now = useSecond();
+  const state = referenceState(ref, now);
+  const fallback = currency === 'SOL' && money.currency === 'USD';
+  const text = solReferenceText(ref, now, currency);
+  return (
+    <div className="filter-group filter-ccy" role="group" aria-label="Display currency">
+      <span className="ctl-label" aria-hidden="true">
+        Currency
+      </span>
+      <div className="tf-select ccy-select">
+        {(['USD', 'SOL'] as const).map((c) => (
+          <button
+            key={c}
+            type="button"
+            className={`${c === currency ? 'active' : ''} ${c === 'SOL' && fallback ? 'is-fallback' : ''}`.trim() || undefined}
+            aria-pressed={c === currency}
+            title={c === 'USD' ? 'Show amounts in US dollars (as measured)' : fallback ? `SOL selected, but the SOL/USD price is not current: amounts are shown in USD.\n\n${text}` : 'Show amounts as SOL equivalents at the current SOL/USD price (display only; percentages stay USD-based)'}
+            onClick={() => setCurrency(c)}
+          >
+            {c === 'SOL' ? `${SOL_SIGN} SOL` : '$ USD'}
+          </button>
+        ))}
+      </div>
+      <span className={`sol-ref ${state === 'live' ? '' : 'is-stale'}`.trim()} title={text} aria-label={`SOL price ${ref ? formatPrice(ref.priceUsd) : 'unavailable'}${state === 'stale' ? ', not current' : ''}`}>
+        <img src="/icons/quote-sol.svg" alt="" width={14} height={14} decoding="async" />
+        <span className="sol-ref-k">SOL</span>
+        <span className="sol-ref-v num">{ref ? formatPrice(ref.priceUsd) : '—'}</span>
+      </span>
+    </div>
+  );
+}

@@ -408,6 +408,53 @@ function faqGroups(dexes: readonly string[], tmLabel: string): FaqGroup[] {
             </>
           ),
         },
+        {
+          q: 'Can I see figures in SOL instead of USD?',
+          a: (
+            <>
+              Yes: the USD / SOL switch in the toolbar. Every money figure is divided by the current SOL/USD reference from {tmLabel}, shown beside
+              the switch. The choice is kept on this device; switching makes no new request. See <Jump to="currency">Display currency</Jump>.
+            </>
+          ),
+        },
+        {
+          q: 'Are SOL figures the asset’s performance in SOL?',
+          a: (
+            <>
+              No. Every SOL figure — including volume, fees and highs and lows from earlier in the window — is the USD figure converted at the{' '}
+              <em>current</em> SOL rate. It is not the SOL value at the time of each trade and not how the asset moved against SOL; when SOL moves,
+              every SOL figure moves with it.
+            </>
+          ),
+        },
+        {
+          q: 'Why do percentage changes stay in USD when SOL is selected?',
+          a: (
+            <>
+              They are the USD price changes {tmLabel} reports. A change measured in SOL would mix the asset’s move with SOL’s own, so Solume shows
+              the USD change and labels it <em>USD</em> in SOL mode. LP Scores, fee %, Vol/TVL, the premium / discount and the transfer fee do not
+              depend on the currency.
+            </>
+          ),
+        },
+        {
+          q: 'Does SOL display show only SOL pools?',
+          a: (
+            <>
+              No. The display currency and the SOL / USDC pool-quote filter are independent: the currency changes how amounts are written, the
+              quote filter changes which pools are shown and scored.
+            </>
+          ),
+        },
+        {
+          q: 'Why does the token volume tile not cover every asset?',
+          a: (
+            <>
+              It adds up only the assets with a current {tmLabel} volume for the timeframe (the line under it says how many). An asset whose
+              figure is withheld, stale or not reported is left out rather than counted as zero, so the tile can be lower than the true total.
+            </>
+          ),
+        },
       ],
     },
     {
@@ -986,6 +1033,68 @@ export function AboutPage() {
                   be shared.
                 </Row>
                 <Row term="Search">Symbol, name, underlying ticker, or an exact mint address.</Row>
+                <Row term="Currency · SOL reference">
+                  Show money figures in US dollars (the default) or in SOL; see <Jump to="currency">Display currency</Jump>. The chip beside it is the
+                  current SOL/USD reference price, always in USD. Your choice is remembered on this device.
+                </Row>
+              </dl>
+            </Sub>
+            <Sub id="currency" title="Display currency (USD / SOL)">
+              <dl className="about-rows">
+                <Row term="What changes">
+                  Every money figure on the page: token and underlying prices, on-chain and market highs and lows, token volume, pool volume, LP fees
+                  and TVL, the money in the LP Score summary and tooltips, the summary tiles, the price-trend tooltips and the expanded pools. Switching
+                  is instant: the page already holds the SOL reference, so it makes no new request and does not reload.
+                </Row>
+                <Row term="What does not change">
+                  The LP Score (its formula, weights, thresholds and rankings are computed in USD on the server and are identical in both modes),
+                  trading consistency, fee %, the premium / discount, Vol/TVL, the transfer fee, every percentage change, sorting, filters and the
+                  data Solume stores. Fixed USD thresholds — the $1–$100 fee filter, the $2,000 THIN mark, the $100 minimum liquidity — stay in
+                  USD because that is how they are applied.
+                </Row>
+                <Row term="SOL reference">
+                  The current price of wrapped SOL in USD from {tm.label}, requested inside the same token batches as every listed asset (about every
+                  55 seconds, no extra request of its own). The chip’s tooltip gives its fetch time and how long it stays current; one reference serves the whole page, the newest the page
+                  has received.
+                </Row>
+                <Row term="How a figure is converted">
+                  SOL figure = USD figure ÷ current SOL/USD reference. Values from earlier in the window (volume, fees, highs and lows) are converted
+                  at the <em>current</em> rate too, so a SOL figure is the SOL equivalent of the USD figure today — not what the same activity was worth
+                  in SOL at the time, and not the asset’s performance measured in SOL. Every converted tooltip names the rate and its time.
+                </Row>
+                <Row term="Percentages stay USD">
+                  Price changes are the USD price change reported by {tm.label} (or Solume’s USD samples at 15M and 30M). A SOL-denominated change
+                  would also move with SOL itself, so Solume does not recompute it; in SOL mode the change is labelled <em>USD</em>. The price-trend
+                  line is likewise the USD price movement.
+                </Row>
+                <Row term="Missing or stale reference">
+                  If the SOL reference is missing, invalid or older than its freshness limit, the page shows every figure in USD (the SOL button
+                  carries an amber dot and the chip’s price turns amber with a dotted underline, its tooltip saying why) rather than convert with an outdated rate or mix the two currencies. It returns to
+                  SOL by itself once a current reference arrives.
+                </Row>
+                <Row term="Not the pool quote">
+                  The display currency is independent of the SOL / USDC pool-quote filter: choosing SOL display never hides USDC pools, and choosing
+                  SOL pools never changes the currency figures are shown in.
+                </Row>
+                <Row term="Precision">
+                  Small amounts keep significant digits (◎0.0042), large ones are compacted (◎12.3k, ◎1.2m), a non-zero value is never rounded to
+                  zero (&lt; ◎0.0001), and a true zero (◎0) is distinct from an unavailable figure (—).
+                </Row>
+              </dl>
+            </Sub>
+            <Sub id="summary" title="Summary tiles">
+              <dl className="about-rows">
+                <Row term="Assets">The number of assets in the current view, after the quote, DEX and filter selection.</Row>
+                <Row term="Token volume">
+                  The sum of {tm.label}’s token volume for the selected timeframe over the assets that have a current figure; the line beneath says how
+                  many. Assets with no figure (withheld, stale or not reported) are left out, never counted as $0, so the total covers only part of
+                  the view when some figures are unavailable. Not available at 15M and 30M, where {tm.label} has no volume window.
+                </Row>
+                <Row term="Live now">
+                  Assets whose token-market snapshot is within its scheduled refresh (about every 55 seconds for listed assets); the rest are shown
+                  with their fetch time, marked stale.
+                </Row>
+                <Row term="US markets">The US stock-market session the underlying prices follow, with its local time.</Row>
               </dl>
             </Sub>
           </Section>
@@ -1007,7 +1116,7 @@ export function AboutPage() {
                   </>,
                   <>Token price (USD), volume and price change for the 5M, 1H, 6H and 24H windows, the time the token was last updated, and an icon.</>,
                   <>Market-data aggregator (Jupiter indexes Solana venues).</>,
-                  <>Price, Change, Token volume, Price trend, On-chain H/L (from Solume’s samples of the price), the token side of the premium.</>,
+                  <>Price, Change, Token volume, Price trend, On-chain H/L (from Solume’s samples of the price), the token side of the premium, and the SOL/USD reference for the SOL display currency.</>,
                   <>
                     No 15M or 30M window (Solume computes those price changes from its own samples of the price; no 15M or 30M volume). Updated
                     asynchronously per window, so Solume withholds inconsistent or outdated windows. Requested in batches
@@ -1156,6 +1265,7 @@ export function AboutPage() {
                 ['Pool state (volume, fees, TVL)', <>Every 30 s for every tracked pool, in the background; each refresh published at once, with the rankings</>, <>≤ 60 s after the fetch</>, <>Marked stale; withdrawn after 15 min without a refresh</>],
                 ['Pool 5-minute history', <>Once per 5-minute bucket, starting 20 s after it closes, paced (backs off if Meteora rate-limits)</>, <>The newest complete bucket, once every pool has it</>, <>Every row keeps the previous bucket until the pass completes, never older</>],
                 ['Token price, change, volume', <>~55 s for assets with pools or active trading; 5 min for quieter tokens; 30 min for dormant ones</>, <>Until the next scheduled refresh + 60 s</>, <>Marked stale with its fetch time; never zeroed or substituted</>],
+                ['SOL/USD reference', <>~55 s, inside the existing token batches</>, <>Until the next scheduled refresh + 60 s</>, <>SOL display falls back to USD, marked, until a current reference arrives</>],
                 ['LP Score rankings', <>Every timeframe with each pool refresh (~30 s) and each complete history bucket</>, <>While its pool figures are live (≤ 60 s); bucketed: the bucket the rows show</>, <>Reads refreshing; withdrawn with its pool figures after 15 min</>],
                 ['Underlying reference', <>Every 20 s in a US session, 30 s overnight, 30 min while closed</>, <>Age shown beside it</>, <>Last close carried over while closed, labelled</>],
                 ['Market 1-minute bars', <>Every 60 s (IEX) and 5 min (SIP) during a session; none while closed</>, <>Coverage shown on the line</>, <>≈ partial with its share; — when a feed is unavailable</>],

@@ -5,7 +5,7 @@ import { familiesText } from '../../shared/venues';
 import { tokenVolumeText } from './DexVolume';
 import { Icon, type IconName } from './Icon';
 import { useDexes, useTokenMarket } from '../lib/dexes';
-import { formatUsdCompact } from '../lib/format';
+import { useMoney } from '../lib/money';
 import { localClock } from '../lib/time';
 import { tokenVolumeUnavailable } from '../lib/timeframes';
 
@@ -76,6 +76,7 @@ export function SummaryCards({
   markets: MarketStatusResponse | null;
   now: number;
 }) {
+  const money = useMoney();
   const families = useDexes();
   const tm = useTokenMarket();
   const tf = TIMEFRAME_SHORT[timeframe];
@@ -94,9 +95,9 @@ export function SummaryCards({
       <Card
         icon="chart"
         label={`${tf} token volume`}
-        value={stats && tokenWindow ? formatUsdCompact(stats.totalVolume) : '—'}
+        value={stats && tokenWindow ? money.compact(stats.totalVolume) : '—'}
         sub={stats && tokenWindow ? `${tm.label} · ${stats.volumeCount ?? stats.liveCount} assets` : tokenWindow ? 'loading' : 'not available at this window'}
-        title={tokenWindow ? volumeTileText(tm.label, stats, tokenVolumeText(families, tm.label)) : tokenVolumeUnavailable(timeframe, tm)}
+        title={tokenWindow ? [volumeTileText(tm.label, stats, tokenVolumeText(families, tm.label)), money.note].filter(Boolean).join(' ') : tokenVolumeUnavailable(timeframe, tm)}
       />
       <Card
         icon="pulse"

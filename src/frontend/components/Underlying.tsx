@@ -3,6 +3,7 @@ import type { UnderlyingView } from '../../shared/underlying';
 import { DIVERGENCE_TOOLTIP, RISK_TOOLTIP, UNAVAILABLE_TEXT, US_SESSION_LABEL, divergenceBasis, divergenceRisk } from '../../shared/underlying';
 import { useSecond } from '../hooks/useNow';
 import { formatPct, formatPrice } from '../lib/format';
+import { useMoney } from '../lib/money';
 import { compactAge, etStamp, localClock } from '../lib/time';
 import { Icon } from './Icon';
 
@@ -68,6 +69,7 @@ export function Tip({ text, label, ariaLabel, className = '' }: { text: string; 
  * timestamp. Reads as "—" with a reason when nothing defensible can be shown. Observational only.
  */
 export function UnderlyingBlock({ u, tokenLive, tokenStale = false }: { u: UnderlyingView; tokenLive: boolean; tokenStale?: boolean }) {
+  const money = useMoney();
   const now = useSecond();
   const ref = u.reference;
   const div = tokenLive ? u.divergence : null;
@@ -79,10 +81,11 @@ export function UnderlyingBlock({ u, tokenLive, tokenStale = false }: { u: Under
   const srcText = ref ? (closeRef ? `Last close · ${etStamp(ref.at)}` : `${ref.sourceLabel} · ${compactAge(ref.at, now)}`) : reasonCode ? SHORT_REASON[reasonCode] : '—';
   const refTitle = [
     u.symbol ? `${u.symbol}${u.name ? ` — ${u.name}` : ''}` : null,
-    ref ? `${ref.sourceLabel}: ${formatPrice(ref.price)} at ${new Date(ref.at).toISOString().slice(0, 19).replace('T', ' ')} UTC${ref.sessionDate ? ` (session ${ref.sessionDate})` : ''}` : null,
+    ref ? `${ref.sourceLabel}: ${formatPrice(ref.price)}${money.currency === 'SOL' ? ` (${money.price(ref.price)})` : ''} at ${new Date(ref.at).toISOString().slice(0, 19).replace('T', ' ')} UTC${ref.sessionDate ? ` (session ${ref.sessionDate})` : ''}` : null,
     ref && !closeRef ? 'IEX / SIP values are references, not the official price.' : null,
     closeRef ? 'The exchange is not in a live session: this is the last close, carried over on purpose, not stale live data.' : null,
     reason,
+    money.note,
     u.provenance ? `Mapping: ${u.provenance}` : null,
   ]
     .filter(Boolean)
@@ -96,7 +99,7 @@ export function UnderlyingBlock({ u, tokenLive, tokenStale = false }: { u: Under
       <div>
         <dt>{closeRef ? 'Underlying ref' : 'Underlying'}</dt>
         <dd className="num" title={refTitle}>
-          {ref ? formatPrice(ref.price) : '—'}
+          {ref ? money.price(ref.price) : '—'}
         </dd>
         <dd className="under-src" title={refTitle}>
           {srcText}

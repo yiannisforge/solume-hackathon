@@ -168,9 +168,26 @@ export interface AppConfigResponse {
   tokenMarket?: { provider: TokenMarketProviderId; label: string; timeframes: Timeframe[]; changeTimeframes?: Timeframe[] };
 }
 
+/**
+ * The SOL/USD reference for the USD/SOL display currency: SOL's price from the token-market source (Jupiter), kept in
+ * the same central cache and schedule as every token price. Always a USD price; display conversion only.
+ */
+export interface SolReferenceView {
+  priceUsd: number;
+  /** When Solume fetched it (ms). */
+  at: number;
+  /** The provider's own update time for SOL (ms), when it reports one. */
+  sourceAt: number | null;
+  /** Current until this time (its scheduled refresh + grace); later it must not be used for conversion. */
+  freshUntil: number;
+  source: string;
+}
+
 export interface AssetListResponse {
   timeframe: Timeframe;
   generatedAt: number;
+  /** SOL/USD reference from the same read as the page (null: not fetched yet). Absent in older responses. */
+  solReference?: SolReferenceView | null;
   total: number;
   limit: number;
   offset: number;
@@ -384,6 +401,7 @@ export interface AssetPoolsResponse {
   symbol: string;
   timeframe: Timeframe;
   generatedAt: number;
+  solReference?: SolReferenceView | null;
   /** Eligible pools, Meteora first, each group by selected-timeframe volume (desc). */
   pools: PoolView[];
   /** Meteora selection by selected-timeframe volume (addresses into `pools`). */

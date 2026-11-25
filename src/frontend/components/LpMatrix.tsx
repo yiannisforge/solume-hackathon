@@ -2,7 +2,7 @@ import type { BestLpView, LpBestQuoteView, LpBestView, LpVenueView, PoolMetricVi
 import { TIMEFRAME_LABEL_SHORT, type Timeframe } from '../../shared/domain';
 import { LP_MIN_UNIVERSE_POOLS } from '../../shared/lp-score';
 import { QUOTE_KINDS, type QuoteKind } from '../../shared/venues';
-import { formatUsdCompact } from '../lib/format';
+import { useMoney, type Money } from '../lib/money';
 import { formatTurnover, lpTier, lpTitle, scoreText, venuesText } from './LpScore';
 import { useDexes } from '../lib/dexes';
 import { Tip } from './Underlying';
@@ -203,6 +203,7 @@ function BestRow({ best, quotes, timeframe, transferFee, minFees, poolState }: {
 }
 
 function BestCell({ part, quote, scope, timeframe, transferFee, minFees, state }: { part: LpBestQuoteView; quote: QuoteKind; scope: readonly string[]; timeframe: Timeframe; transferFee?: TransferFeeView | null; minFees: number; state?: PoolRowState | undefined }) {
+  const money = useMoney();
   const multiDex = useDexes().length > 1;
   const tf = TIMEFRAME_LABEL_SHORT[timeframe];
   const floor = feeFloorText(minFees, tf);
@@ -222,9 +223,9 @@ function BestCell({ part, quote, scope, timeframe, transferFee, minFees, state }
     `The highest venue LP Score among the ${quote} pools on ${across}: this pool's own ${best.dexName} score, ranked within ${best.dexName} only. Not a cross-DEX ranking.`,
     floor,
     unranked,
-    ...metricLines(part, tf, across),
+    ...metricLines(part, tf, across, money),
     '',
-    lpTitle(best.lp, timeframe, transferFee, multiDex),
+    lpTitle(best.lp, timeframe, transferFee, multiDex, money),
   ]
     .filter((l): l is string => l !== null)
     .join('\n');
@@ -236,7 +237,7 @@ function BestCell({ part, quote, scope, timeframe, transferFee, minFees, state }
         <span className={`lpm-src dex-${best.family}`}>{best.dexName}</span>
         <span className="lpm-fees" title={`${tf} LP-attributable fees of that pool`}>
           {best.lp.estimated ? '≈' : ''}
-          {formatUsdCompact(best.lp.lpFeesUsd)}
+          {money.compact(best.lp.lpFeesUsd)}
         </span>
       </span>
     </span>
@@ -244,17 +245,18 @@ function BestCell({ part, quote, scope, timeframe, transferFee, minFees, state }
 }
 
 /** The highest single-pool LP fees, volume and Vol/TVL of the quote among the selected DEXes, each with its pool. */
-function metricLines(part: LpBestQuoteView, tf: string, across: string): string[] {
+function metricLines(part: LpBestQuoteView, tf: string, across: string, money: Money): string[] {
   const where = (m: PoolMetricView) => `${m.dexName}${m.pair ? ` · ${m.pair}` : ''}`;
   const out: string[] = [];
   if (part.lpFees || part.poolVolume || part.volTvl) out.push('', `Highest single pool across ${across}:`);
-  if (part.lpFees) out.push(`${tf} LP fees ${formatUsdCompact(part.lpFees.value)} — ${where(part.lpFees)}`);
-  if (part.poolVolume) out.push(`${tf} pool volume ${formatUsdCompact(part.poolVolume.value)} — ${where(part.poolVolume)}`);
+  if (part.lpFees) out.push(`${tf} LP fees ${money.compact(part.lpFees.value)} — ${where(part.lpFees)}`);
+  if (part.poolVolume) out.push(`${tf} pool volume ${money.compact(part.poolVolume.value)} — ${where(part.poolVolume)}`);
   if (part.volTvl) out.push(`${tf} Vol/TVL ${formatTurnover(part.volTvl.value)} — ${where(part.volTvl)}`);
   return out;
 }
 
 function MatrixCell({ best, venue, quote, timeframe, transferFee, ranked, minFees, state }: { best: BestLpView | null; venue: LpVenueView; quote: QuoteKind; timeframe: Timeframe; transferFee?: TransferFeeView | null; ranked: string | null; minFees: number; state?: PoolRowState | undefined }) {
+  const money = useMoney();
   const multiDex = useDexes().length > 1;
   const tf = TIMEFRAME_LABEL_SHORT[timeframe];
   const floor = feeFloorText(minFees, tf);
@@ -268,15 +270,15 @@ function MatrixCell({ best, venue, quote, timeframe, transferFee, ranked, minFee
   if (state === 'withdrawn') return <WithdrawnCell />;
   const where = best.pair ? `${best.pair} · ${best.dexName}` : best.dexName;
   return (
-    <span className={`lpm-cell${state === 'stale' ? ' is-stale' : ''}`} role="cell" title={`${state === 'stale' ? `${STALE_TEXT}\n\n` : ''}${where}${floor ? `\n${floor}` : ''}\n\n${lpTitle(best.lp, timeframe, transferFee, multiDex)}${ranked ? `\n\n${ranked}` : ''}`}>
+    <span className={`lpm-cell${state === 'stale' ? ' is-stale' : ''}`} role="cell" title={`${state === 'stale' ? `${STALE_TEXT}\n\n` : ''}${where}${floor ? `\n${floor}` : ''}\n\n${lpTitle(best.lp, timeframe, transferFee, multiDex, money)}${ranked ? `\n\n${ranked}` : ''}`}>
       <span className={`lpm-score lp-score ${lpTier(best.lp.score)} ${best.lp.estimated ? 'is-est' : ''}`}>{scoreText(best.lp)}</span>
       <span className="lpm-sub">
         <span className="lpm-fees" title={`${tf} LP-attributable fees of that pool`}>
           {best.lp.estimated ? '≈' : ''}
-          {formatUsdCompact(best.lp.lpFeesUsd)}
+          {money.compact(best.lp.lpFeesUsd)}
         </span>
         <span className="lpm-tvl" title="Liquidity (TVL) of that pool: the figure the score was computed with — the same as its row">
-          {formatUsdCompact(best.lp.liquidityUsd)}
+          {money.compact(best.lp.liquidityUsd)}
         </span>
       </span>
     </span>

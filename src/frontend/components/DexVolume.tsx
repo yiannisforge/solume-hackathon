@@ -3,7 +3,7 @@ import { TIMEFRAME_LABEL_SHORT, isBucketWindow, type Timeframe } from '../../sha
 import { dexFamilyName } from '../../shared/eligibility';
 import { TRACKED_FAMILIES, familiesText, volumeAttribution } from '../../shared/venues';
 import { useDexes, useTokenMarket } from '../lib/dexes';
-import { formatUsdCompact } from '../lib/format';
+import { useMoney } from '../lib/money';
 import { Tip } from './Underlying';
 
 /** What the DEX shares cover: the tracked venues switched on, never all of Solana. */
@@ -34,6 +34,7 @@ export const TOKEN_SOURCE_COMPATIBLE = false;
  * is never used as the denominator.
  */
 export function DexVolume({ split, tokenVolume, timeframe, tokenLive }: { split: VolumeSplitView | null; tokenVolume: number | null; timeframe: Timeframe; tokenLive: boolean }) {
+  const money = useMoney();
   const families = useDexes();
   const tm = useTokenMarket();
   const TRACKED_COVERAGE_TEXT = trackedCoverageText(families);
@@ -63,22 +64,22 @@ export function DexVolume({ split, tokenVolume, timeframe, tokenLive }: { split:
     <div className="dexvol" role="note">
       {label}
       {attribution.rows.map((r) => (
-        <span key={r.family} className={`dexvol-row dex-${r.family}`} title={`${r.name}: ${formatUsdCompact(r.volume)} of ${formatUsdCompact(attribution.trackedTotal)} tracked ${tf} pool volume`}>
+        <span key={r.family} className={`dexvol-row dex-${r.family}`} title={`${r.name}: ${money.compact(r.volume)} of ${money.compact(attribution.trackedTotal)} tracked ${tf} pool volume`}>
           <span className="dexvol-name">{r.name}</span>
-          <span className="num">{formatUsdCompact(r.volume)}</span>
+          <span className="num">{money.compact(r.volume)}</span>
           <span className="num dexvol-share">{Math.round(r.share * 100)}%</span>
         </span>
       ))}
       {attribution.residual ? (
         <span className="dexvol-row dex-other" title="Token volume beyond the tracked pools (only shown when the two figures are comparable)">
           <span className="dexvol-name">Other / unattributed</span>
-          <span className="num">{formatUsdCompact(attribution.residual.volume)}</span>
+          <span className="num">{money.compact(attribution.residual.volume)}</span>
           <span className="num dexvol-share">{Math.round(attribution.residual.share * 100)}%</span>
         </span>
       ) : (
         <span className="dexvol-row dexvol-total" title={`Σ live ${tf} volume over the asset's tracked ${families.map(dexFamilyName).join(' / ')} pools. ${TRACKED_COVERAGE_TEXT} ${TOKEN_VOLUME_TEXT}`}>
           <span className="dexvol-name">Tracked DEX volume</span>
-          <span className="num">{formatUsdCompact(attribution.trackedTotal)}</span>
+          <span className="num">{money.compact(attribution.trackedTotal)}</span>
         </span>
       )}
       {attribution.unmeasured.length > 0 ? (

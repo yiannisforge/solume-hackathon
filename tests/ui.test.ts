@@ -445,7 +445,7 @@ describe('About page and site chrome', () => {
     expect(h2s).toEqual(['What is Solume?', 'Understanding the dashboard', 'Data sources', 'Timeframes and availability', 'Freshness and accuracy', 'Risks and limitations', 'FAQ']);
     expect((about.match(/<section class="about-section" aria-labelledby="about-/g) ?? []).length).toBe(7);
     const h3s = [...about.matchAll(/<h3>([^<]+)<\/h3>/g)].map((m) => m[1]);
-    expect(h3s).toEqual(['Asset overview', 'Highs and lows', 'LP Score', 'Pool table', 'Labels, badges, verification and the toolbar', 'General', 'Data and timeframes', 'Liquidity pools', 'Verification and coverage']);
+    expect(h3s).toEqual(['Asset overview', 'Highs and lows', 'LP Score', 'Pool table', 'Labels, badges, verification and the toolbar', 'Display currency (USD / SOL)', 'Summary tiles', 'General', 'Data and timeframes', 'Liquidity pools', 'Verification and coverage']);
     // Tables carry a caption and column headers; cells carry their column name for the phone layout.
     expect(about.match(/<table class="about-table about-table-[a-z]+"><caption>/g)).toHaveLength(3);
     expect(about).toContain('<th scope="col">5M</th>');

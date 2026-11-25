@@ -10,13 +10,13 @@
  * data (pool identity, DEX, type, bin/tick, configured fee, creation time) comes from D1 and is never erased by a
  * missing live value.
  */
-import type { AssetListItem, AssetListResponse, AssetPoolsResponse, BestLpView, LpBestQuoteView, LpBestView, LpVenueView, PoolMetricView, PoolEnrichmentView, PoolView, SparkPoint, VenueView, VolumeSplitView } from '../../shared/api-types';
+import type { AssetListItem, AssetListResponse, AssetPoolsResponse, SolReferenceView, BestLpView, LpBestQuoteView, LpBestView, LpVenueView, PoolMetricView, PoolEnrichmentView, PoolView, SparkPoint, VenueView, VolumeSplitView } from '../../shared/api-types';
 import { LP_MIN_UNIVERSE_POOLS, LP_VENUES, MIN_SCORE_LIQUIDITY_USD, bestAmongVenues, type BestPool, type LpRankingState } from '../../shared/lp-score';
 import { NOT_MONITORED_REASON } from '../../shared/venues';
 import type { UnderlyingUnavailable, UnderlyingView } from '../../shared/underlying';
 import { mapUnderlying, type UnderlyingMapping } from '../underlying/mapping';
 import { LIVE_MAX_AGE_MS, LP_SORT_ALIASES, POOL_STALE_MAX_MS, TIMEFRAMES, TIMEFRAME_MS, TIMEFRAME_LABEL_SHORT, TOKEN_MARKET_INFO, hasTokenChange, hasTokenMarket, isSampledChange, type Timeframe, type TokenMarketProviderId, parsePoolSort, parseVenueSort, type AssetSortField } from '../../shared/domain';
-import { dexDisplayName, dexFamily, dexFamilyName, displayPair, isEligiblePool } from '../../shared/eligibility';
+import { WSOL_MINT, dexDisplayName, dexFamily, dexFamilyName, displayPair, isEligiblePool } from '../../shared/eligibility';
 import { computeVolumeSplit, selectMeteoraPools, type SplitPoolInput } from '../../shared/markets';
 import { TRACKED_FAMILIES, isTrackedFamily, selectVenuePools, parseDexParam, parseQuoteParam } from '../../shared/venues';
 import { NO_FEES, dexInfoSummary, poolFees, poolLinks, type FeeModel } from '../../shared/pools';
@@ -579,6 +579,17 @@ async function trendsFor(db: D1Database, live: LiveResponse, mints: readonly str
   return out;
 }
 
+/**
+ * The SOL/USD reference of a live read (SOL is pinned in the token-market schedule): its price, fetch time, the provider's
+ * own update time and its freshness. null when SOL has not been fetched (yet) or carries no price.
+ */
+export function solReferenceOf(live: LiveResponse): SolReferenceView | null {
+  const t = live.tokens[WSOL_MINT];
+  const price = t?.stats?.priceUsd ?? null;
+  if (!t || price === null || !Number.isFinite(price) || price <= 0) return null;
+  return { priceUsd: price, at: t.at, sourceAt: t.stats?.providerUpdatedAt ?? null, freshUntil: t.freshUntil ?? t.at + LIVE_MAX_AGE_MS, source: t.source ?? 'market:jupiter' };
+}
+
 export async function listAssetsLive(
   db: D1Database,
   liveService: LiveService,
@@ -619,7 +630,8 @@ export async function listAssetsLive(
   let rowsByAsset = new Map<string, PoolWithStateRow[]>();
   let poolQualifies: (p: Pick<PoolWithStateRow, 'address' | 'dex_id' | 'quote_kind'>) => boolean = () => true;
   for (let attempt = 0; attempt < 3; attempt++) {
-    headline = await liveService.request({ tf, tokens: tokenMints, assets: [], mode: 'visible', dexes: [...scopeDexes], ...minFees });
+    // SOL rides along in the same read: the display-currency reference comes from the snapshot the page is built from.
+    headline = await liveService.request({ tf, tokens: [...tokenMints, WSOL_MINT], assets: [], mode: 'visible', dexes: [...scopeDexes], ...minFees });
 
     // 1b. Minimum LP fees (selected timeframe, LP-attributable, live): an asset stays only with a matching pool (selected
     //     DEX and quote) whose fees reach the floor. Pools without a fee figure never qualify; nothing is estimated here.
@@ -717,6 +729,7 @@ export async function listAssetsLive(
   return {
     timeframe: tf,
     generatedAt: t,
+    solReference: solReferenceOf(headline),
     total: rows.length,
     limit: q.limit,
     offset: q.offset,
@@ -804,7 +817,7 @@ export async function assetPoolsLive(
   rowsByAsset.set(mint, rows);
   // Expanded: the live service refreshes this asset's pools now (Meteora first) before answering.
   const scopeDexes: readonly string[] = dexes.filter((f) => (scope.dexes as readonly string[]).includes(f));
-  const live = await liveService.request({ tf, tokens: [mint], assets: [liveRequestAsset(mint, rows, scope)], mode: 'expanded', dexes: [...scopeDexes], ...(minFees > 0 ? { minFees } : {}) });
+  const live = await liveService.request({ tf, tokens: [mint, WSOL_MINT], assets: [liveRequestAsset(mint, rows, scope)], mode: 'expanded', dexes: [...scopeDexes], ...(minFees > 0 ? { minFees } : {}) });
   persist(live, rowsByAsset);
   const now = live.now;
 
@@ -828,6 +841,7 @@ export async function assetPoolsLive(
     symbol,
     timeframe: tf,
     generatedAt: now,
+    solReference: solReferenceOf(live),
     pools,
     meteora: { usdc: meteora.usdc?.address ?? null, sol: meteora.sol?.address ?? null, others: meteora.others.map((p) => p.address) },
     venues,

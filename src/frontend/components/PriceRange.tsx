@@ -4,7 +4,7 @@ import type { UnderlyingView } from '../../shared/underlying';
 import { UNAVAILABLE_TEXT } from '../../shared/underlying';
 import type { Timeframe } from '../../shared/domain';
 import { TIMEFRAME_LABEL_SHORT } from '../../shared/domain';
-import { formatPrice } from '../lib/format';
+import { USD_MONEY, useMoney, type Money } from '../lib/money';
 import { compactAge } from '../lib/time';
 
 const utc = (t: number) => new Date(t).toISOString().slice(11, 16);
@@ -45,32 +45,35 @@ const REASON_TEXT: Record<RangeReason, (tf: string) => string> = {
 const FEED_TEXT: Record<'iex' | 'sip', string> = { sip: 'the consolidated tape (SIP, 15 min delayed)', iex: 'IEX (one exchange, real time)' };
 
 /** The on-chain tooltip: source, sampling, window, coverage, freshness and the two extremes with their times. */
-export function onchainRangeText(r: OnchainRangeView, tf: string, providerLabel: string, now: number): string {
+export function onchainRangeText(r: OnchainRangeView, tf: string, providerLabel: string, now: number, money: Money = USD_MONEY): string {
   const lines = [
     `On-chain high / low over the last ${tf} (${utcRange(r.window)}): the highest and lowest ${providerLabel} token prices Solume sampled, about every ${r.intervalSec} s (${r.observations} samples).`,
     'Sampled, not trade-by-trade candles: an extreme between two samples is not captured.',
     `Coverage: ${r.status === 'complete' ? 'complete' : r.status === 'partial' ? 'partial' : 'unavailable'} (${pct(r.coverage)} of the window).${r.reason ? ` ${REASON_TEXT[r.reason](tf)}` : ''}`,
     r.asOf !== null ? `Newest sample ${compactAge(r.asOf, now)} ago${r.stale ? ' (stale: the refresh is late or failing)' : ''}.` : null,
-    r.high !== null && r.low !== null ? `High ${formatPrice(r.high)} at ${utc(r.highAt!)} UTC · low ${formatPrice(r.low)} at ${utc(r.lowAt!)} UTC.` : null,
+    r.high !== null && r.low !== null ? `High ${money.price(r.high)} at ${utc(r.highAt!)} UTC · low ${money.price(r.low)} at ${utc(r.lowAt!)} UTC.` : null,
+    money.note,
   ];
   return lines.filter(Boolean).join('\n');
 }
 
 /** The market tooltip: feeds, sessions inside the window, coverage, freshness and the extremes. */
-export function underlyingRangeText(r: UnderlyingRangeView, tf: string, market: string, now: number): string {
+export function underlyingRangeText(r: UnderlyingRangeView, tf: string, market: string, now: number, money: Money = USD_MONEY): string {
   const feeds = r.feeds.length > 0 ? r.feeds.map((f) => FEED_TEXT[f]).join(' and ') : 'the covered feeds';
   const lines = [
     `${market} high / low over the last ${tf} (${utcRange(r.window)}): the highest and lowest 1-minute bars from ${feeds}, over the US sessions inside the window only (${r.observations} bars).`,
     r.sessions.length > 0 ? `Sessions in the window: ${sessionRangeDetail(r.sessions)} (${r.tradingMinutes} min of trading).` : null,
     `Coverage: ${r.status === 'complete' ? 'complete' : r.status === 'partial' ? 'partial' : 'unavailable'}${r.tradingMinutes > 0 ? ` (${pct(r.coverage)} of the trading time)` : ''}.${r.reason ? ` ${REASON_TEXT[r.reason](tf)}` : ''}`,
     r.asOf !== null ? `Bars known up to ${utc(r.asOf)} UTC (${compactAge(r.asOf, now)} ago)${r.stale ? ' — stale: the bar refresh is late or failing' : ''}.` : null,
-    r.high !== null && r.low !== null ? `High ${formatPrice(r.high)} (bar ${utc(r.highAt!)} UTC) · low ${formatPrice(r.low)} (bar ${utc(r.lowAt!)} UTC).` : null,
+    r.high !== null && r.low !== null ? `High ${money.price(r.high)} (bar ${utc(r.highAt!)} UTC) · low ${money.price(r.low)} (bar ${utc(r.lowAt!)} UTC).` : null,
+    money.note,
   ];
   return lines.filter(Boolean).join('\n');
 }
 
 /** "H $208.90 L $207.10" (≈ and the coverage when partial; the stale mark), or "—" with the short reason. */
 function Pair({ r, title }: { r: OnchainRangeView | UnderlyingRangeView; title: string }) {
+  const money = useMoney();
   if (r.status === 'unavailable' || r.high === null || r.low === null) {
     return (
       <dd className="num hl-pair na" title={title}>
@@ -82,9 +85,9 @@ function Pair({ r, title }: { r: OnchainRangeView | UnderlyingRangeView; title: 
     <dd className={`num hl-pair${r.stale ? ' is-stale' : ''}`} title={title}>
       {r.status === 'partial' ? <span className="range-approx">≈</span> : null}
       <span className="hl-k hl-high">H</span>
-      <span className="hl-v">{formatPrice(r.high)}</span>
+      <span className="hl-v">{money.price(r.high)}</span>
       <span className="hl-k hl-low">L</span>
-      <span className="hl-v">{formatPrice(r.low)}</span>
+      <span className="hl-v">{money.price(r.low)}</span>
       {r.status === 'partial' ? <span className="range-tag">partial {pct(r.coverage)}</span> : null}
     </dd>
   );
@@ -97,7 +100,8 @@ function Pair({ r, title }: { r: OnchainRangeView | UnderlyingRangeView; title: 
 export function OnchainRangeLine({ range, timeframe, providerLabel, now }: { range: OnchainRangeView | null | undefined; timeframe: Timeframe; providerLabel: string; now: number }) {
   const tf = TIMEFRAME_LABEL_SHORT[timeframe];
   const on = range ?? null;
-  const title = on ? onchainRangeText(on, tf, providerLabel, now) : `On-chain high / low over the last ${tf}: not available in this response`;
+  const money = useMoney();
+  const title = on ? onchainRangeText(on, tf, providerLabel, now, money) : `On-chain high / low over the last ${tf}: not available in this response`;
   return (
     <div className="hl hl-onchain">
       <dt title={title}>
@@ -123,7 +127,8 @@ export function MarketRangeLine({ range, timeframe, underlying, now }: { range: 
   const market = underlying.marketLabel ?? (underlying.symbol ? 'Market' : 'Underlying');
   const under = range ?? null;
   const noUnderlying = underlying.unavailable && !under ? UNAVAILABLE_TEXT[underlying.unavailable] : null;
-  const title = under ? underlyingRangeText(under, tf, market, now) : (noUnderlying ?? `${market} high / low over the last ${tf}`);
+  const money = useMoney();
+  const title = under ? underlyingRangeText(under, tf, market, now, money) : (noUnderlying ?? `${market} high / low over the last ${tf}`);
   return (
     <div className="hl hl-market">
       <dt title={title}>

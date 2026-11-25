@@ -2,6 +2,7 @@ import type { BestLpView, TransferFeeView } from '../../shared/api-types';
 import { TIMEFRAME_LABEL_SHORT, type Timeframe } from '../../shared/domain';
 import { LP_MIN_UNIVERSE_POOLS, LP_VENUES, LP_WEIGHTS, MIN_SCORE_LIQUIDITY_USD, THIN_LIQUIDITY_USD, type LpScore } from '../../shared/lp-score';
 import { formatUsdCompact } from '../lib/format';
+import { USD_MONEY, useMoney, type Money } from '../lib/money';
 import { useDexes } from '../lib/dexes';
 import { bucketMinutes, bucketsText } from '../lib/timeframes';
 import { Icon } from './Icon';
@@ -51,7 +52,7 @@ export function venuesText(families: readonly string[]): string {
 }
 
 /** `multiDex`: more than one DEX is switched on (only then is the cross-DEX caveat relevant). */
-export function lpTitle(lp: LpScore, timeframe: Timeframe, transferFee?: TransferFeeView | null, multiDex = true): string {
+export function lpTitle(lp: LpScore, timeframe: Timeframe, transferFee?: TransferFeeView | null, multiDex = true, money: Money = USD_MONEY): string {
   const tf = TIMEFRAME_LABEL_SHORT[timeframe];
   const w = (x: number) => `${Math.round(x * 100)}%`;
   const weights = `${w(LP_WEIGHTS.feeYield)} fee yield, ${w(LP_WEIGHTS.turnover)} turnover, ${w(LP_WEIGHTS.fees)} absolute LP fees, ${w(LP_WEIGHTS.volume)} volume percentiles`;
@@ -60,9 +61,10 @@ export function lpTitle(lp: LpScore, timeframe: Timeframe, transferFee?: Transfe
     lpWindowText(lp, timeframe),
     `${tf} LP fee yield: ${formatYield(lp.feeYield)}`,
     `${tf} Volume / TVL: ${formatTurnover(lp.turnover)}`,
-    `${tf} Volume: ${formatUsdCompact(lp.volumeUsd)}`,
-    `${tf} LP fees: ${formatUsdCompact(lp.lpFeesUsd)}`,
-    `Current liquidity (TVL): ${formatUsdCompact(lp.liquidityUsd)} — the pool's state at its last refresh, the denominator for every timeframe`,
+    `${tf} Volume: ${money.compact(lp.volumeUsd)}`,
+    `${tf} LP fees: ${money.compact(lp.lpFeesUsd)}`,
+    `Current liquidity (TVL): ${money.compact(lp.liquidityUsd)} — the pool's state at its last refresh, the denominator for every timeframe`,
+    money.note,
     `Fee source: ${SOURCE_LABEL[lp.feeSource]}${lp.feeSource === 'estimate' ? ' (live volume × fixed fee rate × LP share)' : ''}`,
     `Percentiles among ${lp.universe} eligible ${venueName(lp.family)} pools that traded in the last ${tf}: fee yield ${lp.percentiles.feeYield} · turnover ${lp.percentiles.turnover} · LP fees ${lp.percentiles.fees ?? '—'} · volume ${lp.percentiles.volume}`,
     activityText(lp, timeframe),
@@ -181,6 +183,7 @@ export function LpScoreCell({
   /** The server's exact reason for no score (takes precedence over the generic one). */
   reason?: string | null;
 }) {
+  const money = useMoney();
   const multiDex = useDexes().length > 1;
   if (!lp) {
     const why = reason ?? noScoreReason(timeframe, ready, liquidityUsd);
@@ -191,7 +194,7 @@ export function LpScoreCell({
     );
   }
   return (
-    <span className="lp-cell" title={lpTitle(lp, timeframe, transferFee, multiDex)}>
+    <span className="lp-cell" title={lpTitle(lp, timeframe, transferFee, multiDex, money)}>
       <ThinBadge lp={lp} />
       <TaxMark fee={transferFee} />
       <ScoreMeter score={lp.score} />
@@ -202,6 +205,7 @@ export function LpScoreCell({
 
 /** Markets LP SCORE cell: the asset's best Meteora pool score; tooltip names the pool ("TTWO / USDC · Meteora"). */
 export function BestLpCell({ best, timeframe, ready, transferFee, reason }: { best: BestLpView | null; timeframe: Timeframe; ready: boolean; transferFee?: TransferFeeView | null; reason?: string | null }) {
+  const money = useMoney();
   const multiDex = useDexes().length > 1;
   if (!best) {
     return (
@@ -212,7 +216,7 @@ export function BestLpCell({ best, timeframe, ready, transferFee, reason }: { be
   }
   const where = best.pair ? `${best.pair} · ${best.dexName}` : best.dexName;
   return (
-    <span className="lp-cell" title={`${where}\n\n${lpTitle(best.lp, timeframe, transferFee, multiDex)}`}>
+    <span className="lp-cell" title={`${where}\n\n${lpTitle(best.lp, timeframe, transferFee, multiDex, money)}`}>
       <TaxMark fee={transferFee} />
       <span className={`lp-score ${lpTier(best.lp.score)} ${best.lp.estimated ? 'is-est' : ''}`}>{scoreText(best.lp)}</span>
     </span>

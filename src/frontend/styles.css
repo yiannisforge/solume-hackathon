@@ -3235,6 +3235,63 @@ html[data-scrolled] .scanner-bar::after {
   }
 }
 
+/* ---------- Display currency (USD / SOL) and the SOL/USD reference: the timeframe pill's chrome, at the bar's end ---------- */
+.filter-ccy {
+  margin-left: auto;
+}
+.ccy-select button {
+  min-width: 0;
+  padding: 0 9px;
+  font-variant-numeric: tabular-nums;
+}
+/* SOL chosen while the reference is not current: amounts fall back to USD — the SOL segment says so with an amber dot. */
+.ccy-select button.is-fallback::after {
+  content: '';
+  display: inline-block;
+  width: 5px;
+  height: 5px;
+  margin-left: 5px;
+  border-radius: 50%;
+  background: var(--warn);
+  vertical-align: middle;
+}
+.sol-ref {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  height: var(--h-ctl);
+  padding: 0 11px;
+  border-radius: var(--r-full);
+  background: rgba(255, 255, 255, 0.05);
+  border: 1px solid var(--line-2);
+  color: var(--muted);
+  white-space: nowrap;
+  cursor: help;
+}
+.sol-ref img {
+  flex: none;
+}
+.sol-ref-k {
+  font-size: 11px;
+  font-weight: 600;
+  letter-spacing: 0.06em;
+}
+.sol-ref-v {
+  color: var(--text);
+  font-weight: 600;
+}
+.sol-ref.is-stale .sol-ref-v {
+  color: var(--warn);
+  text-decoration: underline dotted var(--warn);
+  text-underline-offset: 3px;
+}
+/* "1H CHANGE USD": price changes stay USD-based while SOL equivalents are shown. */
+.ccy-tag {
+  margin-left: 4px;
+  color: var(--faint);
+  font-size: 0.9em;
+}
+
 /* ---------- Scanner bar: popovers, sort menu, filters panel, selection chip ---------- */
 .scanner-bar .toolbar-primary {
   gap: var(--sp-3) var(--sp-4);
@@ -4225,6 +4282,13 @@ html[data-scrolled] .scanner-bar::after {
     flex: 1 1 auto;
     max-width: none;
   }
+  .filter-ccy {
+    order: 5;
+    margin-left: 0;
+  }
+  .filter-ccy .ctl-label {
+    display: none;
+  }
   .filters-toggle {
     order: 4;
     display: inline-flex;
@@ -4310,6 +4374,24 @@ html[data-scrolled] .scanner-bar::after {
     flex: 0 0 auto;
     min-width: 40px;
     height: 36px;
+  }
+  /* Currency: one row — the compact switch, then the SOL reference at the row's end. */
+  .filter-ccy {
+    flex-direction: row;
+    align-items: center;
+    gap: var(--sp-2);
+  }
+  .filter-ccy .tf-select {
+    width: auto;
+  }
+  .filter-ccy .tf-select button {
+    flex: 0 0 auto;
+    min-width: 64px;
+    height: 36px;
+  }
+  .filter-ccy .sol-ref {
+    height: 36px;
+    margin-left: auto;
   }
   .selection-chip {
     flex: 0 0 auto;

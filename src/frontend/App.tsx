@@ -3,6 +3,7 @@ import { Icon, type IconName } from './components/Icon';
 import { navigate, usePathname } from './hooks/useRouter';
 import { useNow } from './hooks/useNow';
 import { DexesProvider, TokenMarketProvider, useAppConfig } from './lib/dexes';
+import { CurrencyProvider } from './lib/money';
 import { liveLabel, useLiveParts, windowLabel, windowParts } from './lib/live';
 import { requestRefresh, useRefresh } from './lib/refresh';
 import { AboutPage } from './pages/AboutPage';
@@ -175,7 +176,9 @@ export function App() {
       <main>
         {config ? (
           <DexesProvider value={config.dexes}>
-            <TokenMarketProvider value={config.tokenMarket}>{page}</TokenMarketProvider>
+            <TokenMarketProvider value={config.tokenMarket}>
+              <CurrencyProvider>{page}</CurrencyProvider>
+            </TokenMarketProvider>
           </DexesProvider>
         ) : null}
       </main>

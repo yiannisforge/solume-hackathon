@@ -7,6 +7,7 @@ import type { QueryParams } from '../lib/api';
 import { POOL_STALE_MAX_MS } from '../../shared/domain';
 import { clockNow } from '../lib/clock';
 import { reportLive } from '../lib/live';
+import { noteSolReference } from '../lib/money';
 import { BATCH, dedupe, type BatchSummary } from '../lib/paging';
 import { TIMEFRAME_SHORT } from './TimeframeSelect';
 import { AssetCard } from './AssetCard';
@@ -67,6 +68,8 @@ export function AssetBatch({ filterKey, offset, params, timeframe, openMint, onT
   const shownTf: Timeframe = shown?.timeframe ?? timeframe;
   const { reload, refreshing, error, failing, failedSince, retryAt } = res;
   const items = shown ? dedupe(shown.items, exclude) : [];
+  // The SOL/USD reference this answer was built with joins the page's one shared reference (kept if newer).
+  useEffect(() => noteSolReference(shown?.solReference), [shown]);
   // Whether this batch holds the opened asset is only known from its own response: adjust the state during render
   // (the documented pattern for state derived from props and data), so the next render polls accordingly.
   const holds = openMint !== null && (shown?.items.some((a) => a.mint === openMint) ?? false);

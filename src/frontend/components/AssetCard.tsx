@@ -5,7 +5,8 @@ import { QUOTE_KINDS, TRACKED_FAMILIES, dexParam, type QuoteKind, type TrackedFa
 import { dexFamilyName } from '../../shared/eligibility';
 import { useApi } from '../hooks/useApi';
 import { useLiveExpiry } from '../hooks/useNow';
-import { changeClass, formatDate, formatPct, formatPrice, formatUsdCompact, timeAgo } from '../lib/format';
+import { changeClass, formatDate, formatPct, timeAgo } from '../lib/format';
+import { noteSolReference, useMoney } from '../lib/money';
 import { useDexes, useTokenMarket } from '../lib/dexes';
 import { sampledChangePending, sampledChangeText, staleTokenText, tokenChangeUnavailable, tokenVolumeTip, tokenVolumeUnavailable, tokenWindowText } from '../lib/timeframes';
 import { Address, Badge, ErrorBanner, Links, TokenIcon } from './common';
@@ -91,6 +92,7 @@ function OtherPools({ a, timeframe, lpReady, onCount, dexes, quotes, minFees }: 
   const [sort, setSort] = useState<PoolSort>('volume');
   const data = res.data && res.data.timeframe === timeframe ? res.data : null;
   const now = useLiveExpiry(data?.pools.map((p) => p.liveAt) ?? []);
+  useEffect(() => noteSolReference(data?.solReference), [data]);
   // The rows as displayed (stale after 60 s, values withdrawn after 15 min): the sort and the fee floor use exactly
   // these, so a withdrawn pool never sorts by, or passes the floor with, figures it no longer shows.
   const byAddress = new Map((data?.pools ?? []).map((p) => [p.address, liveOnly(p, now)]));
@@ -210,6 +212,8 @@ interface CardProps {
 export const AssetCard = memo(function AssetCard({ a, timeframe, lpReady, othersOpen, onToggleOthers, dexes = TRACKED_FAMILIES, quotes = QUOTE_KINDS, includeAll = false, minFees = 0 }: CardProps) {
   // The DEXes switched on: with one, there is no DEX share to attribute (its pools are the whole tracked volume).
   const families = useDexes();
+  // The display currency (USD, or SOL equivalents at the shared reference): every amount on the card goes through it.
+  const money = useMoney();
   const [verOpen, setVerOpen] = useState(false);
   // Other pools as loaded (null until open); the list's count may trail a pool discovered on opening.
   const [loadedOthers, setLoadedOthers] = useState<number | null>(null);
@@ -311,12 +315,15 @@ export const AssetCard = memo(function AssetCard({ a, timeframe, lpReady, others
           <dl className="card-market">
             <div>
               <dt title={`Token price (${tm.label})`}>Price</dt>
-              <dd className={`num${staleCls}`} title={staleText ?? undefined}>
-                {live ? formatPrice(a.priceUsd) : '—'}
+              <dd className={`num${staleCls}`} title={[staleText, money.note].filter(Boolean).join('\n') || undefined}>
+                {live ? money.price(a.priceUsd) : '—'}
               </dd>
             </div>
             <div>
-              <dt title={changeUnavailable ?? changeTitle}>{tf} change</dt>
+              {/* Price changes are USD-based (the provider's USD price): said beside the value while SOL figures are shown. */}
+              <dt title={[changeUnavailable ?? changeTitle, money.currency === 'SOL' ? 'USD-based: the change of the USD price, not of the price in SOL.' : null].filter(Boolean).join('\n')}>
+                {tf} change
+              </dt>
               {changeUnavailable ? (
                 <dd className="num na" title={changeUnavailable}>
                   —
@@ -324,6 +331,7 @@ export const AssetCard = memo(function AssetCard({ a, timeframe, lpReady, others
               ) : (
                 <dd className={`num ${change}${staleCls}`} title={staleText ?? (sampled ? changeTitle : undefined)}>
                   {live ? formatPct(a.priceChange) : '—'}
+                  {live && money.currency === 'SOL' ? <span className="ccy-tag">USD</span> : null}
                 </dd>
               )}
             </div>
@@ -341,8 +349,8 @@ export const AssetCard = memo(function AssetCard({ a, timeframe, lpReady, others
                   —
                 </dd>
               ) : (
-                <dd className={`num strong${staleCls}`} title={live && a.volumeIssue ? VOLUME_ISSUE_TEXT[a.volumeIssue](tf) : (staleText ?? undefined)}>
-                  {live ? formatUsdCompact(a.volume) : '—'}
+                <dd className={`num strong${staleCls}`} title={live && a.volumeIssue ? VOLUME_ISSUE_TEXT[a.volumeIssue](tf) : ([staleText, money.note].filter(Boolean).join('\n') || undefined)}>
+                  {live ? money.compact(a.volume) : '—'}
                 </dd>
               )}
             </div>

@@ -14,6 +14,7 @@ import { SummaryCards } from '../components/SummaryCards';
 import { Popover } from '../components/Popover';
 import { SortMenu, resolveSort, sortOptions, substituteSort } from '../components/SortMenu';
 import { TimeframeSelect } from '../components/TimeframeSelect';
+import { CurrencyControl } from '../components/CurrencyControl';
 import type { MarketStatusResponse } from '../../shared/underlying';
 import { useApi } from '../hooks/useApi';
 import { useNow } from '../hooks/useNow';
@@ -264,6 +265,8 @@ export function MarketsPage() {
           </label>
           <SortMenu timeframe={timeframe} dexes={dexes} quotes={quotes} sort={sort} requested={savedSort} direction={direction} onChange={onSort} />
           <FiltersPanel timeframe={timeframe} values={filterValues} options={filters.data ?? undefined} resultCount={total} onChange={onFilterChange} onClear={clearSecondary} />
+          {/* Display currency (USD / SOL equivalents) and the SOL/USD reference: display only, independent of every filter. */}
+          <CurrencyControl />
         </div>
       </div>
 
