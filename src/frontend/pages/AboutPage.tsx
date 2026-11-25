@@ -1054,8 +1054,9 @@ export function AboutPage() {
                 </Row>
                 <Row term="SOL reference">
                   The current price of wrapped SOL in USD from {tm.label}, about every 55 seconds. It is never a request of its own: it rides in a
-                  token-market call Solume is making anyway, in a slot no asset that is due needs. The chip’s tooltip gives its fetch time and how
-                  long it stays current; one reference serves the whole page, the newest the page has received.
+                  token-market call Solume is making anyway, normally in a slot no asset that is due needs (if full calls keep it out for 15 seconds,
+                  it takes one call’s last slot and that asset moves to the next call). The chip’s tooltip gives its fetch time and how long it stays
+                  current; one reference serves the whole page, the newest the page has received.
                 </Row>
                 <Row term="How a figure is converted">
                   SOL figure = USD figure ÷ current SOL/USD reference. Values from earlier in the window (volume, fees, highs and lows) are converted
