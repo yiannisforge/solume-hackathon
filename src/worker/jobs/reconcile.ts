@@ -1,6 +1,6 @@
 /**
  * Pool discovery (every 15 minutes) on the free DEX-native sources. Meteora
- * DLMM and DAMM v2: a quarter of every verified / corroborated asset per run in
+ * DLMM, DLMM Pro and DAMM v2: a quarter of every verified / corroborated asset per run in
  * batched listings (the whole universe each hour, Jupiter activity not needed),
  * plus the assets active in the last hour. Raydium / Orca (per asset): the assets
  * Jupiter shows trading, active ones every 30 minutes, quieter ones every 6 hours.

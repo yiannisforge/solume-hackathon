@@ -29,6 +29,7 @@ const LINKS = {
   jupiterSite: 'https://jup.ag/',
   meteoraDlmm: 'https://docs.meteora.ag/overview/products/dlmm/what-is-dlmm',
   meteoraDamm: 'https://docs.meteora.ag/overview/products/damm-v2/what-is-damm-v2',
+  meteoraDlmmPro: 'https://docs.meteora.ag/core-products/dlmm-pro/what-is-dlmm-pro',
   meteoraApi: 'https://docs.meteora.ag/',
   alpaca: 'https://docs.alpaca.markets/docs/about-market-data-api',
   alpacaFeeds: 'https://docs.alpaca.markets/docs/real-time-stock-pricing-data',
@@ -475,9 +476,11 @@ function faqGroups(dexes: readonly string[], tmLabel: string): FaqGroup[] {
           q: 'What is DLMM Pro?',
           a: (
             <>
-              Meteora’s separate tick-based concentrated-liquidity protocol. Solume labels these pools as DLMM Pro with tick spacing and the base fee,
-              uses Meteora’s reported LP fees (excluding protocol and limit-order fees), and includes eligible SOL and USDC pools in the same Meteora rankings.
-              {' '}<Ext href="https://github.com/MeteoraAg/dlmm-pro-sdk">Meteora’s DLMM Pro SDK</Ext>.
+              Meteora’s separate concentrated-liquidity protocol built on price <em>ticks</em> instead of bins, where limit orders sit in the same
+              pool as LP liquidity. Solume labels these pools <em>DLMM Pro</em> with their base fee (the tick spacing is in the tooltip) and ranks
+              eligible SOL and USDC pools in the same Meteora universe. Their fees are the fees earned by liquidity providers only: Meteora’s
+              protocol share and the fees paid to limit-order makers are left out, and nothing is estimated.{' '}
+              <Ext href={LINKS.meteoraDlmmPro}>Meteora’s DLMM Pro documentation</Ext>.
             </>
           ),
         },
@@ -548,8 +551,8 @@ function faqGroups(dexes: readonly string[], tmLabel: string): FaqGroup[] {
           a: (
             <>
               The LP-attributable trading fees the pool earned in the selected timeframe, as reported by Meteora (Meteora’s protocol share is reported
-              separately and excluded). 1H and 24H are Meteora’s own rolling figures; 5M, 15M, 30M and 6H are summed from Meteora’s 5-minute fee
-              history. They are pool-wide totals, not what any one LP earned.
+              separately and excluded; so are the fees a DLMM Pro pool pays to limit-order makers). 1H and 24H are Meteora’s own rolling figures; 5M,
+              15M, 30M and 6H are summed from Meteora’s 5-minute fee history. They are pool-wide totals, not what any one LP earned.
             </>
           ),
         },
@@ -963,8 +966,9 @@ export function AboutPage() {
             <Sub id="pools" title="Pool table">
               <dl className="about-rows">
                 <Row term="Pool">
-                  Venue, quote (SOL or USDC) and pool type with its base fee, for example <em>DLMM 0.10 %</em> (DLMM bin step in the tooltip). The two
-                  rows the card is built around carry a violet edge; <em>View other pools</em> loads the rest on demand.
+                  Venue, quote (SOL or USDC) and pool type with its base fee, for example <em>DLMM 0.10 %</em> (a DLMM pool’s bin step or a DLMM
+                  Pro pool’s tick spacing is in the tooltip). The two rows the card is built around carry a violet edge;{' '}
+                  <em>View other pools</em> loads the rest on demand.
                 </Row>
                 <Row term="Volume">
                   Trading volume inside this pool for the selected timeframe. 1H and 24H are Meteora’s rolling figures to the fetch; 5M, 15M and 30M
@@ -972,7 +976,8 @@ export function AboutPage() {
                   72 complete intervals plus the in-progress one. The exact interval is in the tooltip.
                 </Row>
                 <Row term="Fees">
-                  LP-attributable trading fees earned by the pool in the same window, as reported by Meteora (Meteora’s protocol share is excluded).
+                  LP-attributable trading fees earned by the pool in the same window, as reported by Meteora (Meteora’s protocol share is excluded,
+                  and for a DLMM Pro pool the fees paid to limit-order makers).
                   The 5M–6H figures are summed from Meteora’s 5-minute fee history. <em>≈</em> marks an estimate, used only when a fixed-fee DAMM v2
                   pool reports volume but no fee for the window: volume × the pool’s fixed fee rate × the LP share Meteora reports for that pool (its
                   LP fees ÷ LP plus protocol fees, shown in the tooltip). The row and the LP Score use the same estimate, so the ≈ figure shown is

@@ -189,7 +189,7 @@ log();
   log();
   log(`## Current TVL (pool rows vs Meteora Data API, same instant; identical across timeframes)`);
   log();
-  const datapi = (p) => (p.dexId === 'meteora-damm-v2' ? 'https://damm-v2.datapi.meteora.ag' : 'https://dlmm.datapi.meteora.ag');
+  const datapi = (p) => (p.dexId === 'meteora-damm-v2' ? 'https://damm-v2.datapi.meteora.ag' : p.dexId === 'meteora-dlmm-pro' ? 'https://dlmm-pro.datapi.meteora.ag' : 'https://dlmm.datapi.meteora.ag');
   const cmp = [];
   const tfPairs = [];
   for (const symbol of ASSETS) {
@@ -371,7 +371,7 @@ log();
 log();
 
 // ---- Per-asset: pools, 5M / 6H fees vs Meteora history, LP Scores --------------------------
-const meteoraApi = { meteora: 'https://dlmm.datapi.meteora.ag', 'meteora-damm-v2': 'https://damm-v2.datapi.meteora.ag' };
+const meteoraApi = { meteora: 'https://dlmm.datapi.meteora.ag', 'meteora-damm-v2': 'https://damm-v2.datapi.meteora.ag', 'meteora-dlmm-pro': 'https://dlmm-pro.datapi.meteora.ag' };
 const feeSnapshots = [];
 const feeTargets = []; // pools whose 5M / 6H figures are reconciled against Meteora's history
 for (const symbol of ASSETS) {
@@ -442,7 +442,9 @@ for (const symbol of ASSETS) {
   // Values vs native APIs (24h, 1h)
   for (const p of d.pools.filter((x) => x.family === 'meteora' && x.liveAt).slice(0, 2)) {
     const m = await get(`${meteoraApi[p.dexId]}/pools/${p.address}`);
-    check(near(p.volumes['24h'], m.volume['24h'], 0.05) && near(p.fees['24h']?.usd ?? null, m.fees['24h'], 0.05), `Meteora ${p.pair} \`${p.address.slice(0, 8)}…\`: 24H vol ${usd(p.volumes['24h'])} fees ${usd(p.fees['24h']?.usd)} — Meteora API ${usd(m.volume['24h'])} / ${usd(m.fees['24h'])} (LP fees; protocol fees ${usd(m.protocol_fees?.['24h'])} reported separately, excluded)`);
+    // DLMM Pro's rolling `fees` include its limit-order maker fees; Solume shows the LP fees (fees − limit_order_fees).
+    const lpFees24h = m.fees['24h'] - (p.dexId === 'meteora-dlmm-pro' ? (m.limit_order_fees?.['24h'] ?? 0) : 0);
+    check(near(p.volumes['24h'], m.volume['24h'], 0.05) && near(p.fees['24h']?.usd ?? null, lpFees24h, 0.05), `Meteora ${p.pair} \`${p.address.slice(0, 8)}…\`: 24H vol ${usd(p.volumes['24h'])} fees ${usd(p.fees['24h']?.usd)} — Meteora API ${usd(m.volume['24h'])} / ${usd(lpFees24h)} (LP fees; protocol fees ${usd(m.protocol_fees?.['24h'])} reported separately, excluded)`);
   }
   // Jupiter's keyless lite API allows ~0.5 req/s per IP: wait and retry a 429 once rather than abort the run.
   let jup = null;

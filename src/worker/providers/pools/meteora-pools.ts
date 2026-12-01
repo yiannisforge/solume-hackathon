@@ -42,6 +42,14 @@
  * to the fetch. 5m cannot be rolling (the oldest bucket cannot be trimmed), so it
  * is the last COMPLETE 5-minute interval [E − 5 min, E), which ended 0–5 minutes
  * before the fetch; it is labelled as such everywhere.
+ *
+ * DLMM Pro (ticks, not bins; every pool also takes limit orders) reports fees in two ways (its OpenAPI description,
+ * confirmed on live pools 2026-12-01: a window whose only fees came from limit orders has fees = limit_order_fees on
+ * the pool endpoint while its history buckets read fees 0): the pool endpoint's rolling `fees` are "LP and limit-order
+ * maker fees … (protocol share excluded)" with `limit_order_fees` "already included", whereas a history bucket's `fees`
+ * are the LP fees alone, its `limit_order_fees` beside them. Solume's fee figures are LP fees, so the rolling 1h / 24h
+ * figures of a Pro pool are fees − limit_order_fees and the bucket figures are taken as they are: all six timeframes
+ * carry the same thing, and neither the protocol share nor limit-order maker fees are ever counted.
  */
 import { z } from 'zod';
 import { BUCKET_WINDOWS, type Timeframe } from '../../../shared/domain';
@@ -64,11 +72,15 @@ const poolSchema = z.object({
   volume: z.record(z.string(), z.number().nullish()).nullish(),
   fees: z.record(z.string(), z.number().nullish()).nullish(),
   protocol_fees: z.record(z.string(), z.number().nullish()).nullish(),
+  /** DLMM Pro only: limit-order maker fees per window, already included in `fees`. */
+  limit_order_fees: z.record(z.string(), z.number().nullish()).nullish(),
   pool_config: z
     .object({
       bin_step: z.number().nullish(),
-      tick_spacing: z.number().int().positive().nullish(),
-      base_fee_mode: z.number().int().nullish(),
+      // One flavour's label fields stay lenient (they are checked where they are used): the three APIs share this
+      // schema, and an unexpected value here must not make a pool unreadable.
+      tick_spacing: z.number().nullish(),
+      base_fee_mode: z.number().nullish(),
       base_fee_pct: z.number().nullish(),
       max_fee_pct: z.number().nullish(),
       protocol_fee_pct: z.number().nullish(),
@@ -95,6 +107,8 @@ interface Flavor {
   /** Solume dex id ("meteora" = DLMM, matching the id used since V1). */
   dexId: string;
   poolType: 'DLMM' | 'DAMM v2' | 'DLMM Pro';
+  /** Batched listing calls: per-call timeout and in-request retries (default 15 s, 2 retries). */
+  list?: { timeoutMs: number; retries: number };
 }
 
 export const DLMM: Flavor = { id: 'pools:meteora', label: 'Meteora DLMM Data API (pools)', base: 'https://dlmm.datapi.meteora.ag', dexId: 'meteora', poolType: 'DLMM' };
@@ -111,18 +125,33 @@ export const DLMM_PRO: Flavor = {
   base: 'https://dlmm-pro.datapi.meteora.ag',
   dexId: 'meteora-dlmm-pro',
   poolType: 'DLMM Pro',
+  // One short attempt per listing call. The live pool pass publishes every Meteora pool together when its slowest
+  // source has answered, and the discovery sweep lists each batch on every source in turn: with the default 3 × 15 s a
+  // slow Pro API would hold both for the few pools it serves. A failed batch keeps its last snapshots (live pass, asked
+  // again 30 s later) or is retried at the end of the run (sweep).
+  list: { timeoutMs: 6_000, retries: 0 },
 };
 export const METEORA_POOLS_ID = DLMM.id;
 
 /**
- * LP fees per window: Meteora's rolling 1h / 24h `fees` (LP share; `protocol_fees`
- * are reported separately and excluded), the 5m / 15m / 30m / 6h fees collected in the
- * history buckets, and 0 wherever the pool had no volume.
+ * A rolling window's LP fees as the pool endpoint reports them: `fees` (the protocol share is reported separately
+ * and excluded) — for DLMM Pro less the limit-order maker fees it includes (never below 0).
  */
-export function meteoraFees(p: MeteoraPool, volume: Record<Timeframe, number | null>, windows?: MeteoraWindows | null): Partial<Record<Timeframe, FeeValue>> | null {
+function rollingLpFees(p: MeteoraPool, window: '1h' | '24h', flavor: Flavor): number | null {
+  const fees = num(p.fees?.[window]);
+  if (fees === null || flavor.poolType !== 'DLMM Pro') return fees;
+  return Math.max(0, fees - (num(p.limit_order_fees?.[window]) ?? 0));
+}
+
+/**
+ * LP fees per window: Meteora's rolling 1h / 24h `fees` (LP share; `protocol_fees`
+ * are reported separately and excluded, and so are DLMM Pro's limit-order maker fees), the 5m / 15m / 30m / 6h fees
+ * collected in the history buckets, and 0 wherever the pool had no volume.
+ */
+export function meteoraFees(p: MeteoraPool, volume: Record<Timeframe, number | null>, windows?: MeteoraWindows | null, flavor: Flavor = DLMM): Partial<Record<Timeframe, FeeValue>> | null {
   const out: Partial<Record<Timeframe, FeeValue>> = {};
-  const h1 = num(p.fees?.['1h']);
-  const d1 = num(p.fees?.['24h']);
+  const h1 = rollingLpFees(p, '1h', flavor);
+  const d1 = rollingLpFees(p, '24h', flavor);
   if (h1 !== null) out['1h'] = { usd: h1, estimated: false };
   if (d1 !== null) out['24h'] = { usd: d1, estimated: false };
   if (windows?.m5 && windows.m5.fees !== null) out['5m'] = { usd: windows.m5.fees, estimated: false };
@@ -138,8 +167,8 @@ export function meteoraFees(p: MeteoraPool, volume: Record<Timeframe, number | n
  * `protocol_fees` separately (verified: fee_tvl_ratio = fees / tvl; protocol / (fees + protocol) ≈ 10 %).
  * The configured protocol_fee_pct does not reliably match the observed split, so it is not used.
  */
-function observedLpShare(p: MeteoraPool): number | null {
-  const lp = num(p.fees?.['24h']);
+function observedLpShare(p: MeteoraPool, flavor: Flavor = DLMM): number | null {
+  const lp = rollingLpFees(p, '24h', flavor);
   const protocol = num(p.protocol_fees?.['24h']);
   if (lp === null || protocol === null || lp <= 0) return null;
   const share = lp / (lp + protocol);
@@ -163,23 +192,25 @@ export function meteoraEnrichment(p: MeteoraPool, flavor: Flavor = DLMM): PoolEn
     };
   }
   if (flavor.poolType === 'DLMM Pro') {
-    // Pro uses tick-based CLMM, not DLMM bins. Its fees are reported separately from
-    // protocol and limit-order fees, so never estimate missing LP fees from a rate.
+    // Pro is a tick-based concentrated-liquidity pool, not DLMM bins: tick spacing (1–256), never a bin step. Its LP
+    // fees are reported (see meteoraFees), so a missing figure is never estimated from a rate: the fee model is
+    // 'dynamic' (a volatility fee on top of the base fee, or a base-fee schedule) or left unknown — never 'fixed'.
     const variable = c.dynamic_fee_initialized !== false || c.base_fee_mode !== 0;
+    const tickSpacing = num(c.tick_spacing);
     return {
       source: flavor.id,
       status: 'ok',
       poolType: 'DLMM Pro',
       binStep: null,
       feeInfo: {
-        tickSpacing: num(c.tick_spacing),
+        tickSpacing: tickSpacing !== null && Number.isInteger(tickSpacing) && tickSpacing > 0 ? tickSpacing : null,
         feeRatePct: base,
         feeModel: variable ? 'dynamic' : null,
         variableFee: variable ? 'dynamic' : null,
         baseFeePct: base,
         protocolFeePct: num(c.protocol_fee_pct),
       },
-      metadata: { name: p.name ?? null, dynamicFeePct: num(p.dynamic_fee_pct), lpFeeShare: observedLpShare(p) },
+      metadata: { name: p.name ?? null, dynamicFeePct: num(p.dynamic_fee_pct), lpFeeShare: observedLpShare(p, flavor) },
     };
   }
   // DAMM v2: a dynamic-fee component or an active fee scheduler makes the rate variable.
@@ -247,7 +278,7 @@ export function normalizeMeteoraPool(p: MeteoraPool, capturedAt: number, windows
       liquidityUsd: num(p.tvl),
       fdvUsd: null,
       transactions: null,
-      fees: meteoraFees(p, volume, windows),
+      fees: meteoraFees(p, volume, windows, flavor),
       windows: Object.keys(bounds).length > 0 ? bounds : null,
     },
     source: flavor.id,
@@ -452,7 +483,7 @@ export async function listMeteoraPoolsForMints(http: HttpClient, flavor: Flavor,
       const paced = onCall?.();
       if (paced) await paced;
       const filter = encodeURIComponent(`${side}=[${mints.join(',')}]`);
-      const json = await http.getJson(`${flavor.base}/pools?filter_by=${filter}&page_size=${LIST_PAGE_SIZE}&page=${page}`, { provider: flavor.id, timeoutMs: 15_000, retries: 2 });
+      const json = await http.getJson(`${flavor.base}/pools?filter_by=${filter}&page_size=${LIST_PAGE_SIZE}&page=${page}`, { provider: flavor.id, timeoutMs: flavor.list?.timeoutMs ?? 15_000, retries: flavor.list?.retries ?? 2 });
       const parsed = listSchema.safeParse(json);
       if (!parsed.success) throw new Error(`${flavor.label}: unexpected response shape`);
       for (const raw of parsed.data.data) {
