@@ -1,0 +1,9 @@
+{"v":1,"t":1796126412,"tf":"1h","r":30,"sol":[142.31,12,103],"lp":[1,0,12,8],"tv":1,"tc":1,"a":["ALPHAx","Alpha Industries xStock",421.2,-0.677,50000,79,41,0,12,103,16,"Stock"],"o":0,"total":5,
+  "pools": [
+    ["u1juPKVsHF5bj3u5qjoTPXRKuPsPoVVuDTfdFf9dXV33",0,0,20,0.2,5000,10,40000,79,12,0,0],
+    ["s3F11ZhV5m5KRBou1d7ubhj1d5sy3uDB1HdZ59bBhRd1",0,1,10,0.1,3000,3,100000,39,12,0,0],
+    ["DuBKTMdR3fPVj1yKsZ355VuVqFDyDosM3uRy1KKZKq5j",1,0,4,0.04,2000,1.5,10000,58,12,4,0],
+    ["qs3PHMRZD9VMKBuByPqw7D33FP9qX73VRFoM9yV3jfwd",2,1,null,0.25,800,1.6,20000,41,12,3,0],
+    ["V3uVqXBo77yXuuwsw3jXPH5mHjZPDhZ9PMHjXXbVwXqw",0,1,200,0.8,5,0.04,50,null,12,0,4]
+  ]
+}

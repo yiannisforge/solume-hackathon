@@ -4,7 +4,8 @@
  *   collection (jobs/) ──► D1 ◄── read-model ◄── routes ◄── accessControl ◄── request
  *
  * Public:  /api/assets, /api/assets/:mint, /api/assets/:mint/pools, /api/filters, /api/support, /api/health,
- *          /api/markets/status (global market-status strip).
+ *          /api/markets/status (global market-status strip), /api/badge/v1/* (the same Markets data in the compact
+ *          form the Solana Breakpoint badge app reads: shared/badge.ts).
  * Owner (Bearer ADMIN_TOKEN; 404 when none is configured): /api/status (provider and job health),
  * /api/candidates, /api/live/onchain (collector diagnostics), /api/underlying/diagnostics, POST /api/admin/*.
  *
@@ -15,6 +16,7 @@ import { Hono, type Context } from 'hono';
 import type { z } from 'zod';
 import type { ApiErrorBody, AppConfigResponse, AssetDetailResponse, StatusResponse, SupportConfigResponse } from '../../shared/api-types';
 import type { MarketStatusResponse } from '../../shared/underlying';
+import { BADGE_APP_ID } from '../../shared/badge';
 import { LIVE_MAX_AGE_MS, TOKEN_MARKET_INFO } from '../../shared/domain';
 import { USDC_MINT } from '../../shared/eligibility';
 import { SUPPORT_LABEL, SUPPORT_MESSAGE } from '../../shared/support';
@@ -34,9 +36,11 @@ import type { PoolWithStateRow } from '../db/pools';
 import { createRwaSources } from '../providers/rwa/registry';
 import { tokenLinks } from './links';
 import { accessControl, tokensEqual } from './access';
+import { badgeAsset, badgeMarkets } from './badge';
+import { createBadgeVerifier, type BadgeVerifier } from './badge-auth';
 import { assetItemLive, assetPoolsLive, listAssetsLive, type LiveService } from './live-view';
 import { getAsset, getEvidence, getFilters, getStatusBase, listCandidates, statusView } from './read-model';
-import { assetListQuery, candidateListQuery, mintParam, timeframeQuery } from './schemas';
+import { assetListQuery, badgeAssetQuery, badgeMarketsQuery, candidateListQuery, mintParam, timeframeQuery } from './schemas';
 import { ApiError, type AppEnv } from './types';
 
 export const SECURITY_HEADERS: Record<string, string> = {
@@ -56,6 +60,9 @@ export const MAX_URL_LENGTH = 2048;
 
 /** The heavier public routes (asset detail, an asset's pools) get their own, lower ceiling. */
 export const HEAVY_PATH = /^\/api\/assets\/[1-9A-HJ-NP-Za-km-z]{32,44}(\/pools)?$/;
+/** The badge API, and its asset detail (an asset and its pools: the heavier ceiling, like the web's). */
+export const BADGE_PATH = /^\/api\/badge\//;
+export const BADGE_HEAVY_PATH = /^\/api\/badge\/v1\/assets\/[1-9A-HJ-NP-Za-km-z]{32,44}$/;
 /** Seconds a limited client is told to wait (the limiter's own window is 60 s; a poll retries after that anyway). */
 export const RATE_LIMIT_RETRY_AFTER = '10';
 
@@ -76,6 +83,8 @@ export const CACHE_PARAMS = {
   assets: ['timeframe', 'sort', 'direction', 'type', 'issuer', 'dex', 'quote', 'status', 'search', 'markets', 'minFees', 'fee', 'new', 'limit', 'offset'],
   asset: ['timeframe'],
   pools: ['timeframe', 'dex', 'minFees'],
+  badgeMarkets: ['tf', 's', 'o', 'n'],
+  badgeAsset: ['tf', 'o', 'n', 'pool'],
   none: [],
 } as const;
 
@@ -99,7 +108,7 @@ export function cacheKeyUrl(url: string, allowed: readonly string[]): string {
 export function rateLimitBucket(path: string, owner: boolean): 'admin' | 'heavy' | 'api' | null {
   if (path === '/api/health') return null;
   if (owner) return 'admin';
-  return HEAVY_PATH.test(path) ? 'heavy' : 'api';
+  return HEAVY_PATH.test(path) || BADGE_HEAVY_PATH.test(path) ? 'heavy' : 'api';
 }
 
 /**
@@ -146,6 +155,8 @@ export interface AppOptions {
   live?: (env: Env) => LiveService;
   /** Market-status source; defaults to the LiveMarket object (Alpaca calendar). Tests may omit it (embedded calendars only). */
   marketStatus?: (env: Env) => Promise<MarketStatusResponse>;
+  /** Verifies the badge server's request signature for the rate limiter (api/badge-auth.ts). Tests inject one. */
+  badgeVerifier?: BadgeVerifier;
 }
 
 const durableLive = (env: Env): LiveService => env.LIVE.get(env.LIVE.idFromName(LIVE_OBJECT_NAME));
@@ -154,6 +165,7 @@ const durableMarketStatus = (env: Env): Promise<MarketStatusResponse> => env.LIV
 export function createApp(opts: AppOptions = {}) {
   const app = new Hono<AppEnv>();
   const liveFor = opts.live ?? durableLive;
+  const verifyBadge = opts.badgeVerifier ?? createBadgeVerifier();
   const marketStatusFor = opts.marketStatus ?? (opts.live ? async () => ({ generatedAt: Date.now(), markets: allMarketStatus(null, Date.now()), us: null }) : durableMarketStatus);
 
   /**
@@ -182,7 +194,10 @@ export function createApp(opts: AppOptions = {}) {
     const bucket = rateLimitBucket(path, owner);
     const limiter = bucket === 'admin' ? c.env.ADMIN_RL : bucket === 'heavy' ? c.env.API_RL_HEAVY : bucket === 'api' ? c.env.API_RL : undefined;
     if (limiter) {
-      const { success } = await limiter.limit({ key: c.req.header('cf-connecting-ip') ?? 'unknown' });
+      // Counted per client IP — except a badge, which reaches Solume through the badge server like every other badge:
+      // a request that server signed is counted under its own badge id (api/badge-auth.ts), anything else per IP.
+      const caller = BADGE_PATH.test(path) && c.req.header('x-badge-signature') ? await verifyBadge(c.req.raw, BADGE_APP_ID) : null;
+      const { success } = await limiter.limit({ key: caller ? `badge:${caller.badge}` : (c.req.header('cf-connecting-ip') ?? 'unknown') });
       if (!success) {
         c.header('retry-after', RATE_LIMIT_RETRY_AFTER);
         throw new ApiError(429, 'rate_limited', 'Too many requests. Please slow down and try again shortly.');
@@ -283,6 +298,26 @@ export function createApp(opts: AppOptions = {}) {
     const config = c.get('config');
     return c.json(await assetPoolsLive(c.env.DB, liveFor(c.env), mint, asset.symbol, tf, noPersist, config, parseDexParam(c.req.query('dex'), config.dexes), minFees));
   }));
+
+  // Badge API (shared/badge.ts): the Markets list, and an asset with its Meteora pools, in the compact form a Solana
+  // Breakpoint badge can receive (under 3 KB, paginated). Public and read-only like the routes above, behind the same
+  // maintenance switch, ceilings and edge cache; it reads the same cached values and adds no upstream call or D1 write.
+  app.get('/api/badge/v1/markets', (c) =>
+    cached(c, EDGE_TTL.live, CACHE_PARAMS.badgeMarkets, async () => {
+      const q = parse(badgeMarketsQuery, query(c));
+      return c.json(await badgeMarkets(c.env.DB, liveFor(c.env), q, c.get('config'), Date.now()));
+    }),
+  );
+
+  app.get('/api/badge/v1/assets/:mint', (c) =>
+    cached(c, EDGE_TTL.live, CACHE_PARAMS.badgeAsset, async () => {
+      const mint = parse(mintParam, c.req.param('mint'));
+      const q = parse(badgeAssetQuery, query(c));
+      const body = await badgeAsset(c.env.DB, liveFor(c.env), mint, q, c.get('config'), Date.now());
+      if (!body) throw new ApiError(404, 'not_found', 'Asset not found');
+      return c.json(body);
+    }),
+  );
 
   /** Public support configuration: intentionally public values only (Payment Link, receiving address, USDC mint). */
   app.get('/api/support', (c) => {

@@ -1,5 +1,6 @@
 /** Validation for public API inputs. Everything user-supplied passes through here. */
 import { z } from 'zod';
+import { BADGE_PAGE, BADGE_SORT_CODES } from '../../shared/badge';
 import { ASSET_TYPES, CANDIDATE_STATUSES, TIMEFRAMES, isValidSort } from '../../shared/domain';
 
 const csv = <T extends z.ZodType<unknown, string>>(item: T, max: number) =>
@@ -54,6 +55,25 @@ export const assetListQuery = z.object({
   offset: z.coerce.number().int().min(0).max(10_000).optional().default(0),
 });
 export type AssetListQuery = z.infer<typeof assetListQuery>;
+
+/** Badge API (GET /api/badge/v1/*): short parameter names, one badge screen per page. */
+export const badgeMarketsQuery = z.object({
+  tf: timeframeQuery,
+  /** Sort code (shared/badge.ts BADGE_SORTS). */
+  s: z.enum(BADGE_SORT_CODES).optional().default('vol'),
+  o: z.coerce.number().int().min(0).max(10_000).optional().default(0),
+  n: z.coerce.number().int().min(1).max(BADGE_PAGE.markets.max).optional().default(BADGE_PAGE.markets.default),
+});
+export type BadgeMarketsQuery = z.infer<typeof badgeMarketsQuery>;
+
+export const badgeAssetQuery = z.object({
+  tf: timeframeQuery,
+  o: z.coerce.number().int().min(0).max(10_000).optional().default(0),
+  n: z.coerce.number().int().min(1).max(BADGE_PAGE.pools.max).optional().default(BADGE_PAGE.pools.default),
+  /** One pool of the asset by address (the pool detail screen). */
+  pool: z.string().regex(/^[1-9A-HJ-NP-Za-km-z]{32,44}$/, 'invalid pool address').optional(),
+});
+export type BadgeAssetQuery = z.infer<typeof badgeAssetQuery>;
 
 export const candidateListQuery = z.object({
   status: csv(z.enum(CANDIDATE_STATUSES), CANDIDATE_STATUSES.length),
