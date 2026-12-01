@@ -23,6 +23,8 @@ export function nativePoolLink(dexId: string, address: string, poolType?: string
     case 'meteora':
       // Solume's "meteora" id is Meteora DLMM.
       return poolType && poolType !== 'DLMM' ? null : { label: 'Meteora', url: `https://app.meteora.ag/dlmm/${address}`, native: true };
+    case 'meteora-dlmm-pro':
+      return { label: 'Meteora', url: `https://app.meteora.ag/dlmm-pro/${address}`, native: true };
     case 'meteora-damm-v2':
       return { label: 'Meteora', url: `https://app.meteora.ag/dammv2/${address}`, native: true };
     case 'raydium-clmm':

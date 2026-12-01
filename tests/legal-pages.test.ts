@@ -72,7 +72,7 @@ describe('policy pages', () => {
     for (const s of [
       'The LP Activity Score: a 0–100 comparison of a pool’s observed activity',
       'Score = 0.45 × fees-÷-TVL percentile + 0.20 × volume-÷-TVL percentile + 0.25 × LP-fees percentile + 0.10 × volume percentile, rounded',
-      'DLMM and DAMM v2 together',
+      'DLMM, DLMM Pro and DAMM v2 together',
       'Why do LP Scores differ between timeframes?',
       'Does a higher LP Score mean I will earn more?',
       'only liquidity in the active price bins earns fees',

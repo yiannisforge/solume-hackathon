@@ -76,7 +76,7 @@ export const meteoraDlmmEnrichment: DexEnrichmentProvider = {
   candidateDexIds: ['meteora'],
 
   supports(pool) {
-    return pool.network === 'solana' && (pool.dexId === 'meteora' || pool.dexId.startsWith('meteora-dlmm'));
+    return pool.network === 'solana' && (pool.dexId === 'meteora' || (pool.dexId.startsWith('meteora-dlmm') && pool.dexId !== 'meteora-dlmm-pro'));
   },
 
   async enrich(pool, { http }) {

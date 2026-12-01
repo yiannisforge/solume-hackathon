@@ -30,11 +30,11 @@ export type JobName = (typeof JOB_NAMES)[number];
 export const JOB_LABELS: Record<JobName, string> = {
   'market-tick': 'Background pool state',
   'source-sync': 'Tokenized-asset source sync + DEX enrichment + transfer fees',
-  reconcile: 'Pool discovery (Meteora DLMM / DAMM v2, Raydium, Orca)',
+  reconcile: 'Pool discovery (Meteora DLMM / DLMM Pro / DAMM v2, Raydium, Orca)',
   housekeeping: 'Housekeeping',
 };
 
-const DISCOVERY_NAMES: Record<string, string> = { meteora: 'Meteora DLMM / DAMM v2', raydium: 'Raydium', orca: 'Orca' };
+const DISCOVERY_NAMES: Record<string, string> = { meteora: 'Meteora DLMM / DLMM Pro / DAMM v2', raydium: 'Raydium', orca: 'Orca' };
 
 /** The label describes the job's actual scope: the DEXes switched on (e.g. Meteora only). */
 export function jobLabel(name: JobName, config: Pick<AppConfig, 'dexes'>): string {

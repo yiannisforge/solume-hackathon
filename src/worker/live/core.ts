@@ -33,7 +33,7 @@ import { chunk, mapWithConcurrency } from '../lib/util';
 import { LP_PENDING_MAX, LP_RETAIN_MS, publishRanking, rankingFrom, type LpRanking, type LpRankingState, type PublishedRanking } from './lp-rankings';
 import type { PoolEnrichment } from '../providers/dex/types';
 import type { NormalizedPool, WindowBounds } from '../providers/market/types';
-import { BUCKET_S, DAMM_V2, DLMM, MINTS_PER_LIST_CALL, applyMeteoraWindows, fetchHistoryWindows, fetchMeteoraPool, historyRange, listEligibleMeteoraPools, listMeteoraPoolsForMints, type MeteoraWindows } from '../providers/pools/meteora-pools';
+import { BUCKET_S, DAMM_V2, DLMM, DLMM_PRO, MINTS_PER_LIST_CALL, applyMeteoraWindows, fetchHistoryWindows, fetchMeteoraPool, historyRange, listEligibleMeteoraPools, listMeteoraPoolsForMints, type MeteoraWindows } from '../providers/pools/meteora-pools';
 import type { LiveToken } from './token-scheduler';
 import { PriceSampleStore } from './price-samples';
 import type { PriceRangesView } from '../../shared/ranges';
@@ -327,6 +327,16 @@ export const LIVE_SOURCES: Source[] = [
     history: (http, address, now) => fetchHistoryWindows(http, DAMM_V2, address, now),
     fetchPool: (http, address, now) => fetchMeteoraPool(http, DAMM_V2, address, now),
     listMints: (http, mints, now, onCall) => listMeteoraPoolsForMints(http, DAMM_V2, mints, now, onCall),
+  },
+  {
+    id: DLMM_PRO.id,
+    priority: 0,
+    handles: (d) => d === DLMM_PRO.dexId,
+    kind: 'asset',
+    listAsset: (http, mint, now, interactive) => listEligibleMeteoraPools(http, DLMM_PRO, mint, now, interactive ? 6_000 : 12_000),
+    history: (http, address, now) => fetchHistoryWindows(http, DLMM_PRO, address, now),
+    fetchPool: (http, address, now) => fetchMeteoraPool(http, DLMM_PRO, address, now),
+    listMints: (http, mints, now, onCall) => listMeteoraPoolsForMints(http, DLMM_PRO, mints, now, onCall),
   },
   {
     id: raydiumPoolSource.id,

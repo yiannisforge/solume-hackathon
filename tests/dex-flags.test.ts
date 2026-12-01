@@ -47,9 +47,9 @@ describe('DEX feature flags: configuration', () => {
   });
 
   it('a sleeping DEX gets no scheduled discovery / refresh / enrichment, but its sources stay registered', () => {
-    expect(scheduledPoolSources(config(PRODUCTION_LIKE)).map((s) => s.family)).toEqual(['meteora', 'meteora']);
-    expect(freePoolSources.map((s) => s.family)).toEqual(['meteora', 'meteora', 'raydium', 'orca']);
-    expect(scheduledPoolSources(config({ ...PRODUCTION_LIKE, DEX_RAYDIUM: 'on', DEX_ORCA: 'on' })).map((s) => s.family)).toEqual(['meteora', 'meteora', 'raydium', 'orca']);
+    expect(scheduledPoolSources(config(PRODUCTION_LIKE)).map((s) => s.family)).toEqual(['meteora', 'meteora', 'meteora']);
+    expect(freePoolSources.map((s) => s.family)).toEqual(['meteora', 'meteora', 'meteora', 'raydium', 'orca']);
+    expect(scheduledPoolSources(config({ ...PRODUCTION_LIKE, DEX_RAYDIUM: 'on', DEX_ORCA: 'on' })).map((s) => s.family)).toEqual(['meteora', 'meteora', 'meteora', 'raydium', 'orca']);
   });
 });
 
@@ -76,7 +76,7 @@ describe('DEX feature flags: the UI shows only the DEXes switched on', () => {
     expect(html).not.toContain('<strong>Raydium</strong>');
     expect(html).not.toContain('<dt>BEST</dt>');
     expect(html).not.toContain('on another');
-    expect(html).toContain('Meteora</strong> (DLMM and DAMM v2)');
+    expect(html).toContain('Meteora</strong> (DLMM, DLMM Pro and DAMM v2)');
     expect(html).toContain('Why does Solume only show Meteora pools?');
     // Every DEX on: the multi-DEX page names each DEX as tracked and explains BEST.
     const all = renderToStaticMarkup(createElement(AboutPage));

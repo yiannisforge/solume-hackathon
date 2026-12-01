@@ -122,7 +122,7 @@ function Table({ caption, head, rows, kind }: { caption: string; head: readonly 
 }
 
 const DEX_POOL_TYPES: Record<string, string> = {
-  meteora: 'DLMM and DAMM v2',
+  meteora: 'DLMM, DLMM Pro and DAMM v2',
   raydium: 'CLMM, CPMM and the classic AMM',
   orca: 'Whirlpools and Splash pools',
 };
@@ -402,7 +402,7 @@ function faqGroups(dexes: readonly string[], tmLabel: string): FaqGroup[] {
           a: (
             <>
               An estimate. On a fee figure or an LP Score it means the pool reported no fee for that window and Solume used volume × the pool’s
-              fixed fee rate × the pool’s LP share instead (only possible for fixed-fee DAMM v2 pools; DLMM fees are never estimated). The fee shown
+              fixed fee rate × the pool’s LP share instead (only possible for fixed-fee DAMM v2 pools; DLMM and DLMM Pro fees are never estimated). The fee shown
               and the score’s fee input are the same estimate. On a high/low it means the window is only partly covered, with the coverage shown
               beside it.
             </>
@@ -472,6 +472,16 @@ function faqGroups(dexes: readonly string[], tmLabel: string): FaqGroup[] {
           ),
         },
         {
+          q: 'What is DLMM Pro?',
+          a: (
+            <>
+              Meteora’s separate tick-based concentrated-liquidity protocol. Solume labels these pools as DLMM Pro with tick spacing and the base fee,
+              uses Meteora’s reported LP fees (excluding protocol and limit-order fees), and includes eligible SOL and USDC pools in the same Meteora rankings.
+              {' '}<Ext href="https://github.com/MeteoraAg/dlmm-pro-sdk">Meteora’s DLMM Pro SDK</Ext>.
+            </>
+          ),
+        },
+        {
           q: 'What is DAMM v2?',
           a: (
             <>
@@ -506,7 +516,7 @@ function faqGroups(dexes: readonly string[], tmLabel: string): FaqGroup[] {
           a: (
             <>
               For the selected timeframe Solume takes four figures per pool: LP fees ÷ TVL, volume ÷ TVL, LP fees and volume. Each becomes a
-              percentile from 0 to 100 (pools with equal values share the average rank) among the {dex} pools — DLMM and DAMM v2 together — that
+              percentile from 0 to 100 (pools with equal values share the average rank) among the {dex} pools — DLMM, DLMM Pro and DAMM v2 together — that
               traded in that timeframe. Score = 0.45 × fees-÷-TVL percentile + 0.20 × volume-÷-TVL percentile + 0.25 × LP-fees percentile + 0.10 ×
               volume percentile, rounded. A pool needs valid volume and fees and at least $100 of TVL; a pool that did not trade scores 0; no score is
               published unless at least 20 pools traded. Full method in <Jump to="lp">LP Score</Jump>.
@@ -893,7 +903,7 @@ export function AboutPage() {
                 </Row>
                 <Row term="Method">
                   Each input is turned into a 0–100 mid-rank percentile among the pools of that DEX that traded (volume &gt; 0) in the timeframe —
-                  {dexes.includes('meteora') ? <> for {dexFamilyName('meteora')}, DLMM and DAMM v2 pools are ranked together as one universe —</> : null} then
+                  {dexes.includes('meteora') ? <> for {dexFamilyName('meteora')}, DLMM, DLMM Pro and DAMM v2 pools are ranked together as one universe —</> : null} then
                   weighted: fee efficiency (45 %), trading volume relative to liquidity (20 %), absolute LP fees earned (25 %) and absolute volume
                   (10 %). The result is rounded to a whole number. A scoreable pool with no volume scores 0 and is not counted in the population.
                   Percentiles keep the order but not the size of differences: a pool with six times the fees of the next one may score only a few
@@ -1127,7 +1137,7 @@ export function AboutPage() {
                 ],
                 [
                   <>
-                    <Ext href={LINKS.meteoraApi}>Meteora data API</Ext> (DLMM, DAMM v2)
+                    <Ext href={LINKS.meteoraApi}>Meteora data API</Ext> (DLMM, DLMM Pro, DAMM v2)
                   </>,
                   <>Pool listings per asset, each pool’s TVL, rolling 1H and 24H volume and LP fees, token prices, pool configuration, and 5-minute volume/fee history.</>,
                   <>Venue data (Meteora’s own figures for its pools).</>,

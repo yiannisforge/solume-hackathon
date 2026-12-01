@@ -3,8 +3,9 @@
  *
  *   DLMM     https://dlmm.datapi.meteora.ag
  *   DAMM v2  https://damm-v2.datapi.meteora.ag
+ *   DLMM Pro https://dlmm-pro.datapi.meteora.ag
  *
- * Both expose the same shape:
+ * All three expose the same listing and history shape:
  *   GET /pools?query=<mint>&page_size=100        all pools containing a mint
  *   GET /pools?filter_by=token_x=[m1,m2,…]       all pools whose X (or Y) token is one of many mints — measured
  *                                                2026-10-26: comma-separated lists work, the documented "|" does not;
@@ -66,6 +67,8 @@ const poolSchema = z.object({
   pool_config: z
     .object({
       bin_step: z.number().nullish(),
+      tick_spacing: z.number().int().positive().nullish(),
+      base_fee_mode: z.number().int().nullish(),
       base_fee_pct: z.number().nullish(),
       max_fee_pct: z.number().nullish(),
       protocol_fee_pct: z.number().nullish(),
@@ -91,7 +94,7 @@ interface Flavor {
   base: string;
   /** Solume dex id ("meteora" = DLMM, matching the id used since V1). */
   dexId: string;
-  poolType: 'DLMM' | 'DAMM v2';
+  poolType: 'DLMM' | 'DAMM v2' | 'DLMM Pro';
 }
 
 export const DLMM: Flavor = { id: 'pools:meteora', label: 'Meteora DLMM Data API (pools)', base: 'https://dlmm.datapi.meteora.ag', dexId: 'meteora', poolType: 'DLMM' };
@@ -101,6 +104,13 @@ export const DAMM_V2: Flavor = {
   base: 'https://damm-v2.datapi.meteora.ag',
   dexId: 'meteora-damm-v2',
   poolType: 'DAMM v2',
+};
+export const DLMM_PRO: Flavor = {
+  id: 'pools:meteora-dlmm-pro',
+  label: 'Meteora DLMM Pro Data API (pools)',
+  base: 'https://dlmm-pro.datapi.meteora.ag',
+  dexId: 'meteora-dlmm-pro',
+  poolType: 'DLMM Pro',
 };
 export const METEORA_POOLS_ID = DLMM.id;
 
@@ -149,6 +159,26 @@ export function meteoraEnrichment(p: MeteoraPool, flavor: Flavor = DLMM): PoolEn
       binStep: c.bin_step,
       feeInfo: { feeRatePct: base, feeModel: 'dynamic', variableFee: 'dynamic', baseFeePct: base, maxFeePct: num(c.max_fee_pct), protocolFeePct: num(c.protocol_fee_pct) },
       // Changes with every swap, so it is kept out of fee_info (whose changes trigger a rewrite).
+      metadata: { name: p.name ?? null, dynamicFeePct: num(p.dynamic_fee_pct), lpFeeShare: observedLpShare(p) },
+    };
+  }
+  if (flavor.poolType === 'DLMM Pro') {
+    // Pro uses tick-based CLMM, not DLMM bins. Its fees are reported separately from
+    // protocol and limit-order fees, so never estimate missing LP fees from a rate.
+    const variable = c.dynamic_fee_initialized !== false || c.base_fee_mode !== 0;
+    return {
+      source: flavor.id,
+      status: 'ok',
+      poolType: 'DLMM Pro',
+      binStep: null,
+      feeInfo: {
+        tickSpacing: num(c.tick_spacing),
+        feeRatePct: base,
+        feeModel: variable ? 'dynamic' : null,
+        variableFee: variable ? 'dynamic' : null,
+        baseFeePct: base,
+        protocolFeePct: num(c.protocol_fee_pct),
+      },
       metadata: { name: p.name ?? null, dynamicFeePct: num(p.dynamic_fee_pct), lpFeeShare: observedLpShare(p) },
     };
   }
@@ -465,3 +495,4 @@ function createSource(flavor: Flavor): PoolSource {
 
 export const meteoraPoolSource = createSource(DLMM);
 export const meteoraDammPoolSource = createSource(DAMM_V2);
+export const meteoraProPoolSource = createSource(DLMM_PRO);

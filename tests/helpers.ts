@@ -389,6 +389,7 @@ export interface DexApiScript {
   /** Meteora DLMM list per asset mint. */
   dlmm?: Record<string, unknown[]>;
   damm?: Record<string, unknown[]>;
+  pro?: Record<string, unknown[]>;
   raydium?: unknown[];
   orca?: unknown[];
   /** 5-minute history buckets per pool address (GET /pools/{address}/volume/history). */
@@ -396,7 +397,7 @@ export interface DexApiScript {
   /** Pools the LIST endpoint leaves out (search-index miss) although GET /pools/{address} still serves them. */
   omitFromList?: string[];
   /** Make a host fail (HTTP 503) for the next N calls. */
-  fail?: Partial<Record<'dlmm' | 'damm' | 'raydium' | 'orca', number>>;
+  fail?: Partial<Record<'dlmm' | 'damm' | 'pro' | 'raydium' | 'orca', number>>;
 }
 
 /** Fetch that serves the DEX APIs from a script and records every URL called. */
@@ -407,7 +408,7 @@ export function dexApis(script: DexApiScript, calls: string[] = []): FetchFn {
     script.fail![key] = n - 1;
     return true;
   };
-  const meteora = (url: URL, key: 'dlmm' | 'damm', lists: Record<string, unknown[]> | undefined) => {
+  const meteora = (url: URL, key: 'dlmm' | 'damm' | 'pro', lists: Record<string, unknown[]> | undefined) => {
     if (fail(key)) return new Response('unavailable', { status: 503 });
     const m = url.pathname.match(/^\/pools\/([^/]+)(\/volume\/history)?$/);
     if (m?.[2]) {
@@ -439,6 +440,7 @@ export function dexApis(script: DexApiScript, calls: string[] = []): FetchFn {
     calls.push(input);
     const url = new URL(input);
     if (url.host === 'dlmm.datapi.meteora.ag') return meteora(url, 'dlmm', script.dlmm);
+    if (url.host === 'dlmm-pro.datapi.meteora.ag') return meteora(url, 'pro', script.pro);
     if (url.host === 'damm-v2.datapi.meteora.ag') return meteora(url, 'damm', script.damm);
     if (url.host === 'api-v3.raydium.io') {
       if (fail('raydium')) return new Response('unavailable', { status: 503 });

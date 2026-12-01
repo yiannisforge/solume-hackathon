@@ -93,6 +93,7 @@ const shortMint = (mint: string) => `${mint.slice(0, 4)}…${mint.slice(-4)}`;
 /** Human DEX names for known ids; unknown ids are title-cased ("some-new-dex" → "Some New Dex"). */
 const DEX_NAMES: Record<string, string> = {
   meteora: 'Meteora',
+  'meteora-dlmm-pro': 'Meteora DLMM Pro',
   'meteora-damm-v2': 'Meteora DAMM v2',
   'meteora-damm': 'Meteora DAMM',
   raydium: 'Raydium',
