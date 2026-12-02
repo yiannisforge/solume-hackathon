@@ -42,12 +42,31 @@ const check = (ok, msg, detail) => {
 };
 const note = (msg) => { report.notes.push(msg); console.log(`     ${msg}`); };
 
-let lastAt = 0;
+let freeAt = 0;
+/** Requests are paced: `n` of them take `n` turns. */
+async function turn(n = 1) {
+  const wait = freeAt - Date.now();
+  if (wait > 0) await sleep(wait);
+  freeAt = Date.now() + PACE_MS * n;
+}
+
 /** One paced GET (or another method). A challenge or a block by Cloudflare itself ends the run: it is a finding. */
 async function get(path, init = {}) {
-  const wait = lastAt + PACE_MS - Date.now();
-  if (wait > 0) await sleep(wait);
-  lastAt = Date.now();
+  await turn();
+  return request(path, init);
+}
+
+/**
+ * Two answers built at the same moment, to compare: both at once, and both past the 5 s edge cache (the header the
+ * web app's own manual refresh sends), so neither is an older copy than the other.
+ */
+async function both(a, b) {
+  await turn(2);
+  const fresh = { headers: { 'x-solume-refresh': '1' } };
+  return Promise.all([request(a, fresh), request(b, fresh)]);
+}
+
+async function request(path, init = {}) {
   report.requests++;
   const res = await fetch(BASE + path, { redirect: 'manual', ...init, headers: { accept: 'application/json', ...(init.headers ?? {}) } });
   const text = await res.text();
@@ -159,8 +178,8 @@ for (const tf of TFS) {
     let result = null;
     let b = null;
     for (let attempt = 0; attempt < 3; attempt++) {
-      b = await get(path);
-      const w = await get(`/api/assets?timeframe=${tf}&sort=${encodeURIComponent(webSort)}&direction=desc&dex=meteora&limit=12&offset=0`);
+      let w;
+      [b, w] = await both(path, `/api/assets?timeframe=${tf}&sort=${encodeURIComponent(webSort)}&direction=desc&dex=meteora&limit=12&offset=0`);
       if (b.status !== 200 || w.status !== 200 || !b.json || !w.json) { result = { diffs: [`status ${b.status} / ${w.status}`], moved: 0, order: false }; continue; }
       result = compareMarkets(b.json, w.json, s);
       if (b.json.sol && w.json.solReference && sig(w.json.solReference.priceUsd, 7) !== b.json.sol[0] && sameTime(b.json.t, b.json.sol[1], w.json.solReference.at)) result.diffs.push(`SOL reference ${b.json.sol[0]} vs ${sig(w.json.solReference.priceUsd, 7)}`);
@@ -209,11 +228,12 @@ const allRows = [];
     const [sym, , price, change, volume, , , , status, age, freshFor] = row;
     tally.headline[HEADLINE[status]] = (tally.headline[HEADLINE[status]] ?? 0) + 1;
     const shown = status === 0 || status === 1;
-    const ok = shown ? price !== null && age !== null && freshFor !== null && (status === 0 ? age <= 180 : true) : price === null && change === null && volume === null && age === null;
+    const ok = shown ? age !== null && freshFor !== null && (status === 0 ? age <= 180 : true) : price === null && change === null && volume === null && age === null;
     if (!ok) { bad++; note(`row ${sym}: ${JSON.stringify(row)}`); }
+    if (shown && price === null) note(`${sym} is ${HEADLINE[status]} without a price (its source has none); volume ${volume}`);
     if (!/^[\x20-\x7e]{1,10}$/.test(sym)) { bad++; note(`symbol ${JSON.stringify(sym)}`); }
   }
-  check(bad === 0, `states: ${Object.entries(tally.headline).map(([k, v]) => `${v} ${k}`).join(', ')}; live and stale rows carry a price and its age, the others carry none`);
+  check(bad === 0, `states: ${Object.entries(tally.headline).map(([k, v]) => `${v} ${k}`).join(', ')}; live and stale rows carry their age, the others carry no figure`);
   void t;
 }
 
@@ -270,9 +290,9 @@ async function checkAsset(mint, tf, n = 10) {
   let b = null;
   let result = null;
   for (let attempt = 0; attempt < 3; attempt++) {
-    b = await get(path);
-    const w = await get(`/api/assets/${mint}/pools?timeframe=${tf}&dex=meteora`);
-    const d = await get(`/api/assets/${mint}?timeframe=${tf}`);
+    let w;
+    [b, w] = await both(path, `/api/assets/${mint}/pools?timeframe=${tf}&dex=meteora`);
+    const d = await get(`/api/assets/${mint}?timeframe=${tf}`, { headers: { 'x-solume-refresh': '1' } });
     if (b.status !== 200 || w.status !== 200 || d.status !== 200) { result = { diffs: [`status ${b.status} / ${w.status} / ${d.status}`], moved: 0 }; continue; }
     result = comparePools(b.json, w.json, tf);
     const item = d.json.asset;
