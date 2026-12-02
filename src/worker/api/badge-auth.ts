@@ -9,9 +9,18 @@
  *
  * Nothing else depends on this. The badge API is public and read-only: an unsigned or unverifiable request is served
  * like any other public request and counted per IP, so a failure here (the key cannot be fetched, the format changes)
- * can only fall back to the existing protection, never open anything. Replays are not tracked — a replayed request
- * reads public data under the replayed badge's own ceiling. Badge and user ids are the limiter key of one request and
- * are never logged or stored.
+ * can only fall back to the existing protection, never open anything.
+ *
+ * What is checked, in this order (the badge server's own recipe): the app id is Solume's; the headers are well formed;
+ * the time is within a minute of this clock; the signature verifies against the key the request names, over the
+ * method and the exact URL; and the request id has not been seen in that minute (a replay is counted per IP). The
+ * replay memory is this isolate's: Cloudflare runs several, so a copy sent to another one passes there once — which
+ * gains it a place under the replayed badge's own ceiling, to read public data. Badge and user ids are the limiter key
+ * of one request and are never logged or stored.
+ *
+ * The signing key is the one outbound request this makes: at most once a minute per isolate, only when a request
+ * names a key not held, shared by every request that waits for it, given up after two seconds, never followed
+ * through a redirect. No header a caller sends can make it happen more often.
  */
 
 /** The badge server's signing key (its API address, not the store's: the store answers scripts with a browser challenge). */
@@ -23,6 +32,8 @@ const KEY_REFETCH_MS = 60_000;
 const KEY_TIMEOUT_MS = 2_000;
 /** Keys kept (the badge server may replace its key; old ones age out). */
 const MAX_KEYS = 4;
+/** Request ids remembered at once (each for two minutes at most). Past it nothing new is remembered: counted per IP. */
+const MAX_SEEN = 50_000;
 /** SHA-256 of an empty body: every badge API request is a GET. */
 const EMPTY_BODY_SHA256 = 'e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855';
 
@@ -36,8 +47,14 @@ export interface BadgeCaller {
   user: string;
 }
 
-/** The verified badge behind a request from `app`, or null (unsigned, malformed, expired, unknown key, bad signature). */
-export type BadgeVerifier = (req: Request, app: string) => Promise<BadgeCaller | null>;
+/** How a signed request fared. Never carries an id: it is for a log line that says whether verification works at all. */
+export type BadgeOutcome = 'verified' | 'other-app' | 'malformed' | 'time' | 'no-key' | 'signature' | 'replay' | 'error';
+
+/**
+ * The verified badge behind a request from `app`, or null (unsigned, malformed, expired, unknown key, bad signature,
+ * replayed). `note` hears the outcome, at most once a minute for each kind.
+ */
+export type BadgeVerifier = (req: Request, app: string, note?: (outcome: BadgeOutcome) => void) => Promise<BadgeCaller | null>;
 
 export interface BadgeVerifierOptions {
   /** Fetches the signing key (default: the global fetch). Tests inject one. */
@@ -61,8 +78,23 @@ export function createBadgeVerifier(opts: BadgeVerifierOptions = {}): BadgeVerif
   let fetching: Promise<void> | null = null;
   let fetchedAt = Number.NEGATIVE_INFINITY;
 
+  /** Request id -> when it stops being acceptable (its time plus the window), oldest first. */
+  const seen = new Map<string, number>();
+
+  /** True the first time `id` comes; the check and the claim are one step (no await in between). */
+  function firstTime(id: string, time: number, at: number): boolean {
+    // Ids arrive in roughly the order of their times: those at the front are the ones that have run out.
+    for (const [k, until] of seen) {
+      if (until > at) break;
+      seen.delete(k);
+    }
+    if (seen.has(id) || seen.size >= MAX_SEEN) return false;
+    seen.set(id, time + MAX_CLOCK_SKEW_MS);
+    return true;
+  }
+
   async function loadKey(): Promise<void> {
-    const res = await fetchKey(BADGE_KEY_URL, { signal: AbortSignal.timeout(KEY_TIMEOUT_MS) });
+    const res = await fetchKey(BADGE_KEY_URL, { signal: AbortSignal.timeout(KEY_TIMEOUT_MS), redirect: 'manual' });
     if (!res.ok) throw new Error(`badge key: HTTP ${res.status}`);
     const k = (await res.json()) as { id?: unknown; alg?: unknown; key?: unknown };
     const raw = typeof k.key === 'string' ? fromBase64(k.key) : null;
@@ -85,27 +117,50 @@ export function createBadgeVerifier(opts: BadgeVerifierOptions = {}): BadgeVerif
     return keys.get(id) ?? null;
   }
 
-  return async (req, app) => {
+  /** When each outcome was last passed on: one line a minute for each tells whether verification works, and no more. */
+  const noted = new Map<BadgeOutcome, number>();
+
+  async function check(req: Request, app: string): Promise<[BadgeOutcome, BadgeCaller | null]> {
     try {
-      if (req.method !== 'GET' && req.method !== 'HEAD') return null;
+      if (req.method !== 'GET' && req.method !== 'HEAD') return ['malformed', null];
       const h = (name: string) => req.headers.get(name) ?? '';
       const badge = h('x-badge-id');
       const user = h('x-badge-user');
       const time = h('x-badge-time');
       const request = h('x-badge-request');
       const keyId = h('x-badge-key');
-      if (h('x-badge-app') !== app || !BADGE_ID.test(badge) || !TOKEN.test(user) || !TIME.test(time) || !TOKEN.test(request) || !TOKEN.test(keyId)) return null;
-      if (!(Math.abs(now() - Number(time)) < MAX_CLOCK_SKEW_MS)) return null;
+      if (h('x-badge-app') !== app) return ['other-app', null];
+      if (!BADGE_ID.test(badge) || !TOKEN.test(user) || !TIME.test(time) || !TOKEN.test(request) || !TOKEN.test(keyId)) return ['malformed', null];
+      if (!(Math.abs(now() - Number(time)) < MAX_CLOCK_SKEW_MS)) return ['time', null];
       const signature = fromBase64(h('x-badge-signature'));
-      if (!signature || signature.length !== 64) return null;
+      if (!signature || signature.length !== 64) return ['malformed', null];
       const key = await keyFor(keyId);
-      if (!key) return null;
+      if (!key) return ['no-key', null];
       // The nine signed lines: the URL is the one the badge asked for (Solume is served on it directly, never rewritten).
       const signed = ['badge-http-v1', req.method, req.url.split('#')[0], EMPTY_BODY_SHA256, app, badge, user, time, request].join('\n');
-      const ok = await crypto.subtle.verify({ name: 'Ed25519' }, key, signature, new TextEncoder().encode(signed));
-      return ok ? { badge, user } : null;
+      if (!(await crypto.subtle.verify({ name: 'Ed25519' }, key, signature, new TextEncoder().encode(signed)))) return ['signature', null];
+      // Verifying took time: the clock is read again, and the claim follows with nothing awaited in between.
+      const at = now();
+      if (!(Math.abs(at - Number(time)) < MAX_CLOCK_SKEW_MS)) return ['time', null];
+      return firstTime(request, Number(time), at) ? ['verified', { badge, user }] : ['replay', null];
     } catch {
-      return null;
+      return ['error', null];
     }
+  }
+
+  return async (req, app, note) => {
+    const [outcome, caller] = await check(req, app);
+    if (note) {
+      const at = now();
+      if (!(at - (noted.get(outcome) ?? Number.NEGATIVE_INFINITY) < KEY_REFETCH_MS)) {
+        noted.set(outcome, at);
+        try {
+          note(outcome);
+        } catch {
+          /* a log line must not decide how a request is counted */
+        }
+      }
+    }
+    return caller;
   };
 }

@@ -66,6 +66,9 @@
     // Shared per-data-centre cache in front of the public GET routes (5 s for live routes): many viewers polling the same
     // view cost one Durable Object read per data centre per interval. The values inside keep their own fetch times.
     "EDGE_CACHE": "on",
+    // The badge API (/api/badge/v1/*, read by the Solana Breakpoint badge app): off = 503 on those routes only, the
+    // website untouched. Editable in the dashboard without a deploy: the switch to reach for if badges cause trouble.
+    "BADGE_API": "on",
     "NEW_BADGE_HOURS": "24",
     // On-chain 5m/1h/6h volume for Raydium/Orca (free Solana WebSocket, inside LiveMarket):
     // off | shadow (collected, diagnostics only) | on (shown). Off: the Meteora-focused product shows no Raydium/Orca data.

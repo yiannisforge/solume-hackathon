@@ -31,6 +31,7 @@ import { TIMEFRAMES } from '../src/shared/domain';
 import { WSOL_MINT } from '../src/shared/eligibility';
 import { gmgnTokenLink, nativePoolLink } from '../src/shared/pools';
 import { BADGE_HEAVY_PATH, CACHE_HEADER, REFRESH_HEADER, cacheKeyUrl, CACHE_PARAMS, createApp, rateLimitBucket } from '../src/worker/api/app';
+import { fit } from '../src/worker/api/badge';
 import { BADGE_KEY_URL, createBadgeVerifier } from '../src/worker/api/badge-auth';
 import type { Env } from '../src/worker/env';
 import { persistLiveUniverse } from '../src/worker/services/live-persist';
@@ -217,6 +218,60 @@ describe('GET /api/badge/v1/markets', () => {
     // 12 rows of 44-character mints, 10-character symbols and seven-digit figures (addresses are 44 characters here).
     const widest = all.rows.map((r) => [r[0].padEnd(10, 'W'), r[1], 12345.67, -123.4567, 123456.7, 100, 100, 1234567, 1, 86400, -86400, 86400, 31]);
     expect(badgeBytes({ ...all, rows: Array.from({ length: BADGE_PAGE.markets.max }, (_, i) => widest[i % widest.length]) })).toBeLessThan(BADGE_MAX_BYTES);
+  });
+
+  it('the size that is kept under 3 KB is the size a badge receives: the body inside the badge server\'s JSON answer', async () => {
+    // The badge server passes the body on as a JSON string: each quote and backslash in it costs one more byte there.
+    const body = { v: 1, rows: [['A"B\\C', 'x']] };
+    const sent = new TextEncoder().encode(JSON.stringify(body)).length;
+    expect(badgeBytes(body)).toBe(new TextEncoder().encode(JSON.stringify({ body: JSON.stringify(body) })).length - '{"body":""}'.length);
+    expect(badgeBytes(body)).toBeGreaterThan(sent);
+    // The worst a page can be: every figure at its longest, symbols and names made of the characters that double.
+    const worstRow = (i: number) => ['"\\"\\"\\"\\"\\', addr(`worst-${i}`).padEnd(44, 'z'), -0.000123456, -123456.7, 1.23457e-7, 100, 100, -0.000123456, 3, 4294967, -4294967, 4294967, 31];
+    const envelope = { v: BADGE_API_VERSION, t: 4_294_967_295, tf: '15m', r: 600, sol: [0.000123456, 4294967, -4294967], lp: [1, 3, 4294967, 99999], tv: 1, tc: 2 };
+    const markets = (n: number) => ({ ...envelope, s: 'pvu', o: 10_000, total: 99_999, rows: Array.from({ length: n }, (_, i) => worstRow(i)) });
+    // A badge screen (8 rows) fits whatever is in it, and so does the largest page a caller may ask for (12).
+    expect(badgeBytes(markets(BADGE_PAGE.markets.default))).toBeLessThan(BADGE_MAX_BYTES);
+    expect(badgeBytes(markets(BADGE_PAGE.markets.max))).toBeLessThan(BADGE_MAX_BYTES);
+    const worstPool = (i: number) => [addr(`worst-pool-${i}`).padEnd(44, 'z'), 2, 1, 16384, 0.000123456, -0.000123456, 1.23457e-7, -0.000123456, 100, 4294967, 31, 8];
+    const head = ['"\\"\\"\\"\\"\\', '"\\'.repeat(20), -0.000123456, -123456.7, 1.23457e-7, 100, 100, 3, 4294967, -4294967, 31, 'Commodity token'];
+    const asset = (n: number) => ({ ...envelope, a: head, o: 10_000, total: 99_999, pools: Array.from({ length: n }, (_, i) => worstPool(i)) });
+    expect(badgeBytes(asset(BADGE_PAGE.pools.default))).toBeLessThan(BADGE_MAX_BYTES);
+    expect(badgeBytes(asset(BADGE_PAGE.pools.max))).toBeLessThan(BADGE_MAX_BYTES);
+    // With the envelope the badge server adds ({"status":200,"type":"application/json; charset=UTF-8","truncated":false,
+    // "body":"…"}: under 100 bytes), a full answer is far inside the 4,095 bytes the firmware keeps.
+    expect(BADGE_MAX_BYTES + 100).toBeLessThan(3_500);
+    // Through the routes, for every timeframe, sort and page size, and every asset: never over.
+    const { api } = await seed();
+    let largest = 0;
+    for (const tf of TIMEFRAMES) {
+      let page: BadgeMarketsResponse | undefined;
+      for (const s of BADGE_SORT_CODES) {
+        page = await api<BadgeMarketsResponse>(`/api/badge/v1/markets?tf=${tf}&s=${s}&n=${BADGE_PAGE.markets.max}`);
+        largest = Math.max(largest, badgeBytes(page));
+      }
+      for (const row of page!.rows) largest = Math.max(largest, badgeBytes(await api<BadgeAssetResponse>(`/api/badge/v1/assets/${row[1]}?tf=${tf}&n=${BADGE_PAGE.pools.max}`)));
+    }
+    expect(largest).toBeGreaterThan(300);
+    expect(largest).toBeLessThan(BADGE_MAX_BYTES);
+  });
+
+  it('no page the API can write is over the limit, so none is ever cut; the cut behind it works all the same', () => {
+    // Rows as long as a row can be, their symbols made of characters that double on the way to the badge.
+    const worst = (n: number) => Array.from({ length: n }, (_, i) => ['"\\"\\"\\"\\"\\', addr(`cut-${i}`).padEnd(44, 'z'), -0.000123456, -123456.7, 1.23457e-7, 100, 100, -0.000123456, 3, 4294967, -4294967, 4294967, 31]);
+    const body = (rows: unknown[]) => ({ v: BADGE_API_VERSION, t: 4_294_967_295, tf: '15m', r: 600, sol: [0.000123456, 4294967, -4294967], lp: [1, 3, 4294967, 99999], tv: 1, tc: 2, s: 'pvu', o: 0, total: 99_999, rows });
+    // The largest page anyone may ask for (12 rows), at its worst: under the limit with room to spare.
+    const largest = worst(BADGE_PAGE.markets.max);
+    expect(badgeBytes(body(largest))).toBeLessThan(2_500);
+    expect(fit(body(largest), largest).rows).toHaveLength(BADGE_PAGE.markets.max);
+    // Were a page ever larger (a longer row format, a larger page limit), rows are dropped from the end until it fits.
+    const many = worst(40);
+    expect(badgeBytes(body(many))).toBeGreaterThan(BADGE_MAX_BYTES);
+    const cut = fit(body(many), many);
+    expect(badgeBytes(cut)).toBeLessThanOrEqual(BADGE_MAX_BYTES);
+    expect(cut.rows.length).toBeGreaterThan(BADGE_PAGE.markets.max);
+    expect(cut.rows.length).toBeLessThan(40);
+    expect(cut.total).toBe(99_999);
   });
 
   it('rejects anything but its own parameters', async () => {
@@ -453,6 +508,34 @@ describe('the badge API changes nothing and exposes nothing else', () => {
     expect(ok.headers.get('content-type')).toContain('application/json');
   });
 
+  it('has its own switch: BADGE_API=off pauses the badge routes alone, warm cache or not, and the website is untouched', async () => {
+    const { core } = await seed();
+    await core.runCentralJobs(['meteora', 'raydium', 'orca']);
+    let verified = 0;
+    const app = createApp({ live: () => core, badgeVerifier: async () => (verified++, { badge: 'B', user: 'u' }) });
+    const on = { ...env, EDGE_CACHE: 'on' } as unknown as Env;
+    const off = { ...on, BADGE_API: 'off' } as unknown as Env;
+    const signed = { 'x-badge-signature': 'x' };
+    const list = '/api/badge/v1/markets?tf=24h&s=lpu';
+    expect((await app.request(list, { headers: signed }, on)).status).toBe(200); // and a copy is in the edge cache
+    expect(verified).toBe(1);
+    let liveCalls = 0;
+    const original = core.request.bind(core);
+    core.request = async (req) => (liveCalls++, original(req));
+    for (const path of [list, `/api/badge/v1/assets/${ALPHA}?tf=1h`, '/api/badge/v1/nothing']) {
+      const res = await app.request(path, { headers: signed }, off);
+      expect([res.status, res.headers.get('retry-after'), res.headers.get(CACHE_HEADER)], path).toEqual([503, '300', null]);
+      expect(((await res.json()) as { error: { code: string } }).error.code).toBe('maintenance');
+    }
+    expect([verified, liveCalls]).toEqual([1, 0]); // paused: no signature is checked, nothing is read
+    // Everything else answers as always.
+    expect((await app.request('/api/assets?timeframe=1h', {}, off)).status).toBe(200);
+    expect((await app.request(`/api/assets/${ALPHA}/pools?timeframe=1h`, {}, off)).status).toBe(200);
+    expect((await app.request('/api/health', {}, off)).status).toBe(200);
+    // Switched back on, the routes answer again.
+    expect((await app.request(list, {}, on)).status).toBe(200);
+  });
+
   it('shares the edge cache: identical polls cost one live read; a manual refresh bypasses the copy', async () => {
     const { core } = await seed();
     await core.runCentralJobs(['meteora', 'raydium', 'orca']);
@@ -490,8 +573,10 @@ describe('rate limiting: a badge is counted as itself, everything else per IP', 
     const fetches: string[] = [];
     const state = { fail: false };
     const fetchKey = async (url: string) => (fetches.push(url), state.fail ? new Response('down', { status: 503 }) : Response.json(key));
+    let serial = 0;
     const sign = async (path: string, over: Partial<Record<'app' | 'badge' | 'user' | 'time' | 'request' | 'key' | 'method' | 'signedUrl', string>> = {}) => {
-      const h = { app: 'solume', badge: '7K2Q9M', user: '2f1c8a3e-77aa-4c1d-9b1e-0a1b2c3d4e5f', time: String(Date.now()), request: '4c1f0e9a7b2d6e83', key: key.id, method: 'GET', ...over };
+      // Every request has its own id, as the badge server gives it (a repeated one is a replay: tests/badge-auth.test.ts).
+      const h = { app: 'solume', badge: '7K2Q9M', user: '2f1c8a3e-77aa-4c1d-9b1e-0a1b2c3d4e5f', time: String(Date.now()), request: (++serial).toString(16).padStart(16, '0'), key: key.id, method: 'GET', ...over };
       const emptyHash = [...new Uint8Array(await crypto.subtle.digest('SHA-256', new Uint8Array()))].map((b) => b.toString(16).padStart(2, '0')).join('');
       const signed = ['badge-http-v1', h.method, over.signedUrl ?? `http://localhost${path}`, emptyHash, h.app, h.badge, h.user, h.time, h.request].join('\n');
       const sig = new Uint8Array(await crypto.subtle.sign({ name: 'Ed25519' }, pair.privateKey, new TextEncoder().encode(signed)));

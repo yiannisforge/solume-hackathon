@@ -53,6 +53,12 @@ export interface Env {
    * their own fetch times and the ≤ 60 s rule. Off in tests.
    */
   EDGE_CACHE?: string;
+  /**
+   * The badge API (/api/badge/v1/*, read by the Solana Breakpoint badge app): on (default) | off. Off answers 503 with
+   * retry-after on those routes only — the app says "PAUSED" and keeps what it shows — and the website is untouched.
+   * A plain variable: changing it in the dashboard takes effect without a code deploy.
+   */
+  BADGE_API?: string;
   /** The Helius key in the on-chain RPC pool: on | off. One keyed endpoint ("helius") with its own pace and credit budget. */
   HELIUS_LANE?: string;
   /** The key's credit limits per UTC day / month: one number each (defaults 27000 / 850000). */

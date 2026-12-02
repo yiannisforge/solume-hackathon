@@ -207,7 +207,11 @@ export function badgeAge(at: number | null | undefined, t: number): number | nul
 }
 
 const utf8 = new TextEncoder();
-/** Bytes of a response body as it is sent. */
+/**
+ * Bytes of a response body as a badge receives it. The badge server hands the body on inside its own JSON answer, as
+ * a string, so every quote and backslash in it costs a byte more than on the way out of Solume; this is that larger
+ * count (the body as sent is never bigger). The firmware keeps 4,095 bytes of the badge server's answer in all.
+ */
 export function badgeBytes(body: unknown): number {
-  return utf8.encode(JSON.stringify(body)).length;
+  return utf8.encode(JSON.stringify(JSON.stringify(body))).length - 2;
 }

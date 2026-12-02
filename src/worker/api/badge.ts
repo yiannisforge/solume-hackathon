@@ -139,8 +139,11 @@ function marketRow(a: AssetListItem, s: BadgeSort, t: number): BadgeMarketRow {
   return [badgeText(a.symbol, 10), a.mint, h.price, h.change, h.volume, h.lpSol, h.lpUsdc, metricFor(a, s), h.status, h.age, h.freshFor, poolAge(a, t), h.flags];
 }
 
-/** Drop rows from the end until the body fits a badge answer (the app pages by the rows it received). */
-function fit<B, R>(body: B, rows: R[]): B {
+/**
+ * Drop rows from the end until the body fits a badge answer. A backstop: the largest page of the longest rows the API
+ * can write is about 2.4 KB (tests/badge-api.test.ts), so today nothing is ever dropped.
+ */
+export function fit<B, R>(body: B, rows: R[]): B {
   while (rows.length > 1 && badgeBytes(body) > BADGE_MAX_BYTES) rows.pop();
   return body;
 }

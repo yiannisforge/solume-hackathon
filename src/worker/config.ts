@@ -46,6 +46,8 @@ export interface AppConfig {
   publicAccess: boolean;
   /** EDGE_CACHE: shared per-data-centre cache in front of the public GET routes (a few seconds). */
   edgeCache: boolean;
+  /** BADGE_API: false = /api/badge/v1/* answers 503 (the website and every other route unaffected). */
+  badgeApi: boolean;
 }
 
 /** A Stripe hosted Payment Link (the only kind of support URL the UI will send people to). */
@@ -144,5 +146,6 @@ export function loadConfig(env: Env): AppConfig {
     researchRetentionMs: (vars.UNDERLYING_RESEARCH_RETENTION_DAYS ?? 90) * 86_400_000,
     publicAccess: (env.PUBLIC_ACCESS ?? 'on').trim().toLowerCase() !== 'off',
     edgeCache: (env.EDGE_CACHE ?? 'on').trim().toLowerCase() !== 'off',
+    badgeApi: (env.BADGE_API ?? 'on').trim().toLowerCase() !== 'off',
   };
 }

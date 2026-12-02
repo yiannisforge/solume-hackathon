@@ -60,8 +60,8 @@ export const MAX_URL_LENGTH = 2048;
 
 /** The heavier public routes (asset detail, an asset's pools) get their own, lower ceiling. */
 export const HEAVY_PATH = /^\/api\/assets\/[1-9A-HJ-NP-Za-km-z]{32,44}(\/pools)?$/;
-/** The badge API, and its asset detail (an asset and its pools: the heavier ceiling, like the web's). */
-export const BADGE_PATH = /^\/api\/badge\//;
+/** The badge API (v1), and its asset detail (an asset and its pools: the heavier ceiling, like the web's). */
+export const BADGE_PATH = /^\/api\/badge\/v1\//;
 export const BADGE_HEAVY_PATH = /^\/api\/badge\/v1\/assets\/[1-9A-HJ-NP-Za-km-z]{32,44}$/;
 /** Seconds a limited client is told to wait (the limiter's own window is 60 s; a poll retries after that anyway). */
 export const RATE_LIMIT_RETRY_AFTER = '10';
@@ -196,7 +196,13 @@ export function createApp(opts: AppOptions = {}) {
     if (limiter) {
       // Counted per client IP — except a badge, which reaches Solume through the badge server like every other badge:
       // a request that server signed is counted under its own badge id (api/badge-auth.ts), anything else per IP.
-      const caller = BADGE_PATH.test(path) && c.req.header('x-badge-signature') ? await verifyBadge(c.req.raw, BADGE_APP_ID) : null;
+      // Only on /api/badge/v1/*, and never for an owner route: no other path looks at a badge header.
+      // How verification fares is logged without any id, at most once a minute per outcome: it tells whether the badge
+      // server's signatures verify here at all (were they not to, every badge would share one IP ceiling).
+      const caller =
+        !owner && config.badgeApi && BADGE_PATH.test(path) && c.req.header('x-badge-signature')
+          ? await verifyBadge(c.req.raw, BADGE_APP_ID, (outcome) => createLogger(config.logLevel).info('badge.signature', { outcome }))
+          : null;
       const { success } = await limiter.limit({ key: caller ? `badge:${caller.badge}` : (c.req.header('cf-connecting-ip') ?? 'unknown') });
       if (!success) {
         c.header('retry-after', RATE_LIMIT_RETRY_AFTER);
@@ -209,6 +215,11 @@ export function createApp(opts: AppOptions = {}) {
     else if (!config.publicAccess) {
       c.header('retry-after', '300');
       throw new ApiError(503, 'maintenance', 'Solume is temporarily unavailable. Please try again later.');
+    }
+    // The badge API's own switch (BADGE_API=off): paused by itself, every other route as it was.
+    else if (!config.badgeApi && BADGE_PATH.test(path)) {
+      c.header('retry-after', '300');
+      throw new ApiError(503, 'maintenance', 'The Solume badge API is paused. Please try again later.');
     }
     await next();
     for (const [k, v] of Object.entries(SECURITY_HEADERS)) c.header(k, v);
