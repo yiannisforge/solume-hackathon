@@ -15,7 +15,11 @@
     "lint": "eslint .",
     "test": "vitest run",
     "test:watch": "vitest",
-    "check": "npm run typecheck && npm run lint && npm run test && npm run build && npm run check:brand && npm run check:bundle",
+    "test:badge": "node --test badge/tests/*.test.mjs",
+    "badge:zip": "node badge/scripts/build-zip.mjs",
+    "badge:vectors": "node badge/scripts/format-vectors.mjs",
+    "badge:preview": "node badge/scripts/preview.mjs",
+    "check": "npm run typecheck && npm run lint && npm run test && npm run test:badge && npm run build && npm run check:brand && npm run check:bundle",
     "check:brand": "node scripts/icon-check.mjs",
     "check:bundle": "node scripts/bundle-check.mjs",
     "check:release": "node scripts/bundle-check.mjs --strict",
@@ -51,6 +55,7 @@
     "typescript-eslint": "^8.71.2",
     "vite": "^8.3.4",
     "vitest": "~4.1.12",
+    "wasmoon": "1.16.0",
     "wrangler": "^4.151.2"
   },
   "engines": {

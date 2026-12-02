@@ -1,0 +1,2 @@
+# The badge app is built into a ZIP byte for byte: keep LF line endings on every platform.
+* text=auto eol=lf

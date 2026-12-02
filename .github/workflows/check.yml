@@ -1,4 +1,5 @@
 # Non-deploying checks on every push and pull request: typecheck, lint, the full test suite (workerd + local D1),
+# the badge app's tests (its Lua, run on a stand-in badge),
 # the production build, the brand-asset check, the client-bundle check (no secret names, no source maps) and the
 # production dependency audit. Nothing here deploys, touches Cloudflare or needs a secret.
 name: check
@@ -19,6 +20,7 @@ jobs:
       - run: npm run typecheck
       - run: npm run lint
       - run: npm test
+      - run: npm run test:badge
       - run: npm run build
       - run: npm run check:brand
       - run: npm run check:bundle

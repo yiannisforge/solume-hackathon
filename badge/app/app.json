@@ -1,0 +1,12 @@
+{
+  "id": "solume",
+  "name": "Solume",
+  "version": "1.0.0",
+  "author": "@yiannisonchain",
+  "summary": "Tokenized stocks and RWAs on Solana: prices, volume and Meteora LP scores, live.",
+  "icon": "list",
+  "accent": "9945FF",
+  "category": "tools",
+  "permissions": ["http"],
+  "hosts": ["solume.fun"]
+}
