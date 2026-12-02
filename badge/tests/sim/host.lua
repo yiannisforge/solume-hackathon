@@ -17,7 +17,7 @@
 local host = __host
 __host = nil
 
-local real_debug, real_loadfile, real_collect = debug, loadfile, collectgarbage
+local real_debug, real_loadfile, real_collect, real_open = debug, loadfile, collectgarbage, io.open
 local traceback = debug.traceback
 
 local LIMIT = {
@@ -246,10 +246,14 @@ end
 local THEME = { text = 0xFFFFFF, dim = 0x8E8C9E, bg = 0x000000, panel = 0x111116, border = 0x2A2935, purple = 0x9945FF, green = 0x14F195,
   pink = 0xEB54BC, lpurple = 0xB6B0FF, blue = 0x64A8F2, aqua = 0x80ECFF, lime = 0xACFF9B, yellow = 0xE8F180, orange = 0xFF754A }
 
+-- The Light theme (core/ui.c ui_col): surfaces and text swap, some accents get deeper shades.
+local LIGHT = { text = 0x000000, dim = 0x6B6880, bg = 0xFFFFFF, panel = 0xF4F3F8, border = 0xD5D2E0, green = 0x0A9E62, pink = 0xC8319A, lpurple = 0x6B5CF0,
+  blue = 0x2A76D2, aqua = 0x0089A8, lime = 0x3A9A28, yellow = 0x8F8A00, orange = 0xE04E1E }
+
 local function colour(v)
   if math.type(v) == "integer" then return v & 0xFFFFFF end
   if type(v) == "number" and v == math.floor(v) then return math.tointeger(v) & 0xFFFFFF end
-  if type(v) == "string" and THEME[v] then return THEME[v] end
+  if type(v) == "string" and THEME[v] then return sim.light and LIGHT[v] or THEME[v] end
   error("colour must be a theme name or 0xRRGGBB, not '" .. tostring(v) .. "'", 3)
 end
 
@@ -300,8 +304,9 @@ local common = {
     local o = target(self)
     o.x, o.y = whole(x, "x"), whole(y, "y")
   end,
-  show = function(self, show)
-    target(self).hidden = show == false
+  -- obj:show() shows; obj:show(nil) hides, like obj:show(false) (lua_ui.c: absent or truthy shows).
+  show = function(self, ...)
+    target(self).hidden = not (select("#", ...) == 0 or (...))
   end,
   remove = function(self)
     local o = type(self) == "table" and rawget(self, "__obj")
@@ -351,6 +356,7 @@ kind_methods("qr", {
     o.text = text
   end,
 })
+kind_methods("image", {})
 kind_methods("list", {
   items = function(self, items)
     local o = target(self, "list")
@@ -363,11 +369,31 @@ kind_methods("list", {
     if o.selected < 1 then return nil end
     return o.selected
   end,
+  -- Out of range is brought into it (core/ui.c ui_list_refresh).
   select = function(self, i)
     local o = target(self, "list")
     i = whole(i, "index")
-    if i >= 1 and i <= #o.items then o.selected = i end
+    if i > #o.items then i = #o.items end
+    if i < 1 then i = #o.items > 0 and 1 or 0 end
+    o.selected = i
   end,
+})
+-- A canvas keeps its pixels as the screen does: 16-bit colour (RGB565), read back as 0xRRGGBB.
+local function rgb565(c)
+  local r, g, b = (c >> 16 & 0xFF) >> 3, (c >> 8 & 0xFF) >> 2, (c & 0xFF) >> 3
+  return (r << 3 | r >> 2) << 16 | (g << 2 | g >> 4) << 8 | (b << 3 | b >> 2)
+end
+kind_methods("canvas", {
+  pixel = function(self, x, y, c)
+    local o = target(self, "canvas")
+    x, y = whole(x, "x"), whole(y, "y")
+    if x >= 0 and y >= 0 and x < o.pw and y < o.ph then o.px[y * o.pw + x] = rgb565(colour(c)) end
+  end,
+  get = function(self, x, y)
+    local o = target(self, "canvas")
+    return o.px[whole(y, "y") * o.pw + whole(x, "x")]
+  end,
+  clear = function(self) target(self, "canvas").px = {} end,
 })
 
 local SIZES = { [12] = true, [14] = true, [20] = true, [32] = true }
@@ -433,6 +459,36 @@ ui = {
     return object("qr", { x = whole(x, "x"), y = whole(y, "y"), w = size, h = size, text = text })
   end,
   hint = function(text) sim.hint = text ~= nil and text ~= "" and clip(text) or nil end,
+  -- A bundled PNG, as lua_img.c and lua_png.c take one: at most 1024 pixels a side, not interlaced.
+  image = function(x, y, src, opts)
+    if type(src) ~= "string" then error("ui.image: this stand-in shows bundled PNG files only", 2) end
+    if opts ~= nil and type(opts) ~= "table" then error("ui.image: options must be a table", 2) end
+    local scale = opts and opts.scale ~= nil and whole(opts.scale, "scale") or 1
+    if scale < 1 or scale > 16 then error("ui.image: scale must be 1 to 16", 2) end
+    if src == "" or src:sub(1, 1) == "/" or src:find("..", 1, true) or src == "main.lua" or src == "app.json" then
+      error("ui.image: " .. src .. " not found", 2)
+    end
+    local f = real_open("/app/" .. src, "rb")
+    if not f then error("ui.image: " .. src .. " not found", 2) end
+    local head = f:read(33) or ""
+    f:close()
+    if #head < 33 or head:sub(1, 8) ~= "\137PNG\r\n\26\n" or head:sub(13, 16) ~= "IHDR" then error("ui.image: " .. src .. ": not a PNG or GIF", 2) end
+    local w, h, depth, color, compression, filter, interlace = string.unpack(">I4I4BBBBB", head, 17)
+    if w < 1 or h < 1 or w > 1024 or h > 1024 then error("ui.image: " .. src .. ": too big (1024 x 1024 at most)", 2) end
+    local depths = ({ [0] = { 1, 2, 4, 8, 16 }, [2] = { 8, 16 }, [3] = { 1, 2, 4, 8 }, [4] = { 8, 16 }, [6] = { 8, 16 } })[color]
+    local valid = false
+    for _, d in ipairs(depths or {}) do valid = valid or d == depth end
+    if not valid or compression ~= 0 or filter ~= 0 then error("ui.image: " .. src .. ": not a valid PNG", 2) end
+    if interlace ~= 0 then error("ui.image: " .. src .. ": interlaced (save it without interlacing)", 2) end
+    return object("image", { x = whole(x, "x"), y = whole(y, "y"), w = w * scale, h = h * scale, path = src })
+  end,
+  -- A canvas, as far as the app uses one (a pixel written and read back: lib/theme.lua).
+  canvas = function(x, y, w, h, opts)
+    w, h = whole(w, "w"), whole(h, "h")
+    if w < 1 or h < 1 or w > 1024 or h > 1024 then error("ui.canvas: 1 to 1024 pixels per side", 2) end
+    local scale = type(opts) == "table" and opts.scale ~= nil and whole(opts.scale, "scale") or 1
+    return object("canvas", { x = whole(x, "x"), y = whole(y, "y"), w = w * scale, h = h * scale, pw = w, ph = h, px = {} })
+  end,
   toast = function(text)
     if type(text) ~= "string" then error("ui.toast: text must be a string", 2) end
     sim.toasts[#sim.toasts + 1] = text
@@ -514,6 +570,7 @@ storage = {
     end
     if total > LIMIT.STORAGE then error("storage is full (16 KB per app)", 2) end
     sim.storage[key] = raw
+    sim.storage_sets = (sim.storage_sets or 0) + 1
   end,
   remove = function(key) sim.storage[key] = nil end,
 }
@@ -585,16 +642,20 @@ function print(...)
   sim.prints[#sim.prints + 1] = table.concat(app_print, "\t", 1, parts.n)
 end
 
-local loaded = {}
+local loaded, loading = {}, {}
 function require(name)
-  if type(name) ~= "string" or name:find("[^%w_%.%-]") then error("bad module name", 2) end
+  -- Lowercase letters, digits, "_" and "-", with dots between folders (lua_fs.c).
+  if type(name) ~= "string" or name:find("[^a-z0-9_%.%-]") then error("bad module name", 2) end
   if loaded[name] ~= nil then return loaded[name] end
+  if loading[name] then error('require: module "' .. name .. '" requires itself', 2) end
+  loading[name] = true
   local path = "/app/" .. name:gsub("%.", "/") .. ".lua"
   local chunk, err = real_loadfile(path)
   if not chunk then error("module '" .. name .. "' not found: " .. tostring(err), 2) end
   local value = chunk()
   if value == nil then value = true end
   loaded[name] = value
+  loading[name] = nil
   return value
 end
 
@@ -607,7 +668,7 @@ end
 
 -- A badge app defines its callbacks as globals and nothing else: any other
 -- global written or read is a typo.
-local CALLBACKS = { on_key = true, on_tick = true, on_mesh = true, on_meet = true, on_exit = true }
+local CALLBACKS = { on_key = true, on_key_up = true, on_tick = true, on_mesh = true, on_meet = true, on_exit = true, on_service = true, on_mail = true }
 local ABSENT = { led = true, wifi = true, mesh = true, ble = true, lamps = true, items = true, profile = true, quest = true, rpc = true, ws = true,
   crypto = true, solana = true, fs = true }
 setmetatable(_G, {
@@ -644,8 +705,11 @@ function sim.key(key, rep)
   if sim.exited then return false end
   local list = focused_list()
   if list and (key == "up" or key == "down") then
+    -- A press past either end goes round to the other; a held key stops at the end (core/ui.c).
+    local n = #list.items
     local to = list.selected + (key == "up" and -1 or 1)
-    if to >= 1 and to <= #list.items then list.selected = to end
+    if to < 1 then to = rep and 1 or n elseif to > n then to = rep and n or 1 end
+    if n > 0 then list.selected = to end
     return true
   end
   if list and key == "select" and list.on_select and list.selected >= 1 then
@@ -733,6 +797,7 @@ function sim.configure()
   for k, v in pairs(c.storage or {}) do sim.storage[k] = v end
   if c.online ~= nil then sim.online = c.online end
   if c.unix ~= nil then sim.unix = c.unix or nil end
+  sim.light = c.light == true   -- the badge's Light theme
 end
 
 -- Text widths by the app's own estimate (lib/fmt.lua), for the layout checks: a JSON list in, a JSON list out.
@@ -757,7 +822,7 @@ function sim.state()
           items[i] = type(it) == "table" and { title = it.title, sub = it.sub, right = it.right } or { title = tostring(it) }
         end
         copy.items = items
-      elseif type(v) ~= "function" then
+      elseif type(v) ~= "function" and type(v) ~= "table" then
         copy[k] = v
       end
     end
@@ -773,10 +838,13 @@ function sim.state()
   for _ in pairs(sim.timers) do timers = timers + 1 end
   local stored = {}
   for k, v in pairs(sim.storage) do stored[#stored + 1] = { key = k, value = v } end
+  local modules = {}
+  for name in pairs(loaded) do modules[#modules + 1] = name end
+  table.sort(modules)
   return to_json({
     clock = sim.clock, objs = objs, bg = sim.bg or false, hint = sim.hint or false, text_total = sim.text_total,
-    waiting = waiting, sent = sim.sent, timers = timers, toasts = sim.toasts, prints = sim.prints,
-    storage = stored, peak = sim.peak, peak_in = sim.peak_in or "", exited = sim.exited,
+    waiting = waiting, sent = sim.sent, timers = timers, toasts = sim.toasts, prints = sim.prints, modules = modules,
+    storage = stored, storage_sets = sim.storage_sets or 0, peak = sim.peak, peak_in = sim.peak_in or "", exited = sim.exited,
   })
 end
 

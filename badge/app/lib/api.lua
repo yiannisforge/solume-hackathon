@@ -63,10 +63,12 @@ local function num(x)
   return nil
 end
 
+-- A whole number, or nil: also for a number too large to be one on the badge
+-- (its integers are 32-bit; a larger one arrives as a float and stays a float).
 local function int(x)
   local n = num(x)
   if not n then return nil end
-  return math.tointeger(n) or math.floor(n)
+  return math.tointeger(n) or math.tointeger(math.floor(n))
 end
 
 -- Text the badge's fonts can draw: printable ASCII, cut at `max` bytes.
@@ -266,11 +268,18 @@ end
 function A.explain(err)
   if err.kind == "net" then
     local c = err.code
-    if c == "offline" then return "OFFLINE", "No Wi-Fi: join a network in Settings" end
+    if c == "offline" then
+      -- The badge also says "offline" when it has Wi-Fi and its server does not answer.
+      if badge.online() then return "NO LINK", "The badge server did not answer" end
+      return "OFFLINE", "No Wi-Fi: join a network in Settings"
+    end
     if c == "not linked" then return "UNLINKED", "Claim this badge to go online" end
     if c == "denied" or c == "host not allowed" then return "DENIED", "The badge server refused the request" end
-    if c == "too fast" or c == "busy" then return "BUSY", "Too many requests: slowing down" end
+    if c == "too fast" or c == "busy" or c == "rate limited" then return "BUSY", "Too many requests: slowing down" end
     if c == "timeout" then return "TIMEOUT", "Solume did not answer in time" end
+    if c == "bad answer from the server" then return "ERROR", "The answer could not be read" end
+    -- A test run before publishing, from an account without X linked.
+    if c:find("Link X", 1, true) then return "LINK X", "Link X on your profile to test http" end
     return "NO LINK", "Solume could not be reached"
   end
   if err.kind == "http" then
@@ -288,7 +297,7 @@ end
 function A.retry_after(err, fails)
   if err.kind == "version" then return 600 end
   if err.kind == "http" and (err.status == 429 or err.status == 503) then return 60 end
-  if err.kind == "net" and (err.code == "too fast" or err.code == "busy") then return 60 end
+  if err.kind == "net" and (err.code == "too fast" or err.code == "busy" or err.code == "rate limited") then return 60 end
   local s = 10
   for _ = 2, fails do s = s * 2 end
   if s > 60 then s = 60 end

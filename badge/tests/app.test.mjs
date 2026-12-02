@@ -5,7 +5,7 @@
  */
 import assert from 'node:assert/strict';
 import { describe, it } from 'node:test';
-import { find, has, labels, launch, layoutProblems, screen } from './harness.mjs';
+import { SPLASH_MS, find, has, labels, launch, layoutProblems, screen } from './harness.mjs';
 import { address, marketRows, solume } from './server.mjs';
 
 const NAVY = 0x070b1e;
@@ -32,6 +32,11 @@ async function open(options = {}, prepare = () => undefined) {
   return { server, badge };
 }
 
+/**
+ * A test starts where the splash leaves, 1.5 s after launch (the first request went out at launch): `since(t)` is how
+ * long to wait from there for the badge's clock to read `t`.
+ */
+const since = (ms) => ms - SPLASH_MS;
 const lines = async (badge) => screen(await badge.state());
 const status = async (badge) => labels(await badge.state()).find((l) => l.y === 5 && l.align === 'right');
 /** The selected row (1-based) of a table starting at `top`, or null when the selection bar is hidden. */
@@ -59,12 +64,12 @@ describe('Markets', () => {
     const { server, badge } = await open();
     assert.deepEqual(server.log.map((r) => r.url), ['https://solume.fun/api/badge/v1/markets?tf=1h&s=vol&o=0&n=8']);
     assert.deepEqual(await lines(badge), [
-      'SOLUME | 1-5/5 | LIVE 12s',
+      'SOLUME | 1-5/5 | LIVE 13s', // 12 s old when it was answered, during the splash
       '1H | VOL | USD | REFRESH',
       'ASSET | PRICE | 1H% | VOL | LP S | LP U',
       'ALPHAx | $421.20 | -0.68% | $50.0k | 79 | ~41',
       'BRAVO | $0.0123 | 0.00% | $40.0k | -- | 71',
-      'CHARLIE | $12,346 | +2.50% | $30.0k | 99 | --',
+      'CHARLIE | $12,345.68 | +2.50% | $30.0k | 99 | --',
       'DELTA | $1.00 | -- | $20.0k | -- | 0',
       'POLYMARKET | $7.50 | 0.00% | $10.0k | -- | 14',
       'SELECT open   < > page   CANCEL exit',
@@ -107,7 +112,7 @@ describe('Markets', () => {
 
   it('refreshes by itself every 30 seconds, and ages what it shows in between', async () => {
     const { server, badge } = await open();
-    await badge.advance(10_000);
+    await badge.advance(since(10_000));
     assert.equal((await status(badge)).text, 'LIVE 22s');
     await badge.advance(19_000);
     assert.equal(server.count('/markets'), 1);
@@ -141,10 +146,10 @@ describe('Markets', () => {
     s = await badge.state();
     assert.ok(has(s, 'REFRESH') && !has(s, 'REFRESHING'));
     assert.equal((await status(badge)).text, 'LIVE 12s');
-    // The next automatic refresh is 30 s after the manual one.
+    // The next automatic refresh is 30 s after the manual one (the app looks once a second).
     await badge.advance(29_000);
     assert.equal(server.count('/markets'), 2);
-    await badge.advance(1_000);
+    await badge.advance(1_500);
     assert.equal(server.count('/markets'), 3);
     badge.close();
   });
@@ -271,6 +276,81 @@ describe('Markets', () => {
     odd.badge.close();
   });
 
+  it('a menu fills the room between header and footer (five rows of the badge list) and is legible in both badge themes', async () => {
+    // The badge's list writes in the theme's own colours. Dark theme: light text, straight on Solume's navy.
+    const dark = await open();
+    await toChip(dark.badge, 1);
+    await dark.badge.key('select');
+    let s = await dark.badge.state();
+    let list = s.objs.find((o) => o.kind === 'list');
+    assert.deepEqual([list.x, list.y, list.w, list.h, Math.floor(list.h / 36)], [0, 22, 320, 180, 5]);
+    assert.equal(s.objs.some((o) => o.kind === 'rect' && o.y === 22 && o.h === 180), false, 'nothing behind the list: the navy shows');
+    assert.equal(s.objs.some((o) => o.kind === 'canvas'), false, 'the pixel the theme was read from is gone');
+    assert.ok(s.objs.find((o) => o.kind === 'gradient').id > list.id, 'the hairline under the header is drawn over the list');
+    dark.badge.close();
+    // Light theme: the list's text is black, so the theme's own white is put behind it; Solume's bars stay navy.
+    const light = await open({ light: true });
+    await toChip(light.badge, 2);
+    await light.badge.key('select');
+    s = await light.badge.state();
+    list = s.objs.find((o) => o.kind === 'list');
+    const behind = s.objs.find((o) => o.kind === 'rect' && o.y === 22 && o.h === 180);
+    assert.deepEqual([behind.color, behind.x, behind.w], [0xffffff, 0, 320]);
+    assert.ok(behind.id < list.id, 'behind the list');
+    assert.equal(s.bg, NAVY);
+    assert.equal(s.objs.some((o) => o.kind === 'canvas'), false);
+    await clean(light.badge);
+    // Everything else is Solume's fixed colours in either theme.
+    await light.badge.key('back');
+    s = await light.badge.state();
+    assert.equal(find(s, 'ALPHAx').color, TEXT);
+    assert.equal(s.objs.some((o) => o.color === 0xffffff && o.kind === 'rect'), false);
+    light.badge.close();
+  });
+
+  it('the badge list goes round at its ends on a press, and stops there while a key is held', async () => {
+    const { server, badge } = await open();
+    await toChip(badge, 1);
+    await badge.key('select');
+    const at = async () => (await badge.state()).objs.find((o) => o.kind === 'list').selected;
+    assert.equal(await at(), 4); // 1 hour, the current one
+    await badge.keys('down', 'down');
+    assert.equal(await at(), 6);
+    await badge.key('down', true);
+    assert.equal(await at(), 6);
+    await badge.key('down');
+    assert.equal(await at(), 1);
+    await badge.key('up');
+    assert.equal(await at(), 6);
+    await badge.key('select');
+    await badge.advance(20, 20);
+    assert.equal(server.last().query.tf, '24h');
+    badge.close();
+  });
+
+  it('settings are written when one changes, and not otherwise', async () => {
+    const kept = { tf: '6h', sort: 'lps', cur: 'USD' };
+    const same = await open({ storage: { settings: kept } });
+    await same.badge.key('select');
+    await same.badge.keys('back', 'back'); // looked around, changed nothing, left
+    let s = await same.badge.state();
+    assert.deepEqual([s.exited, s.storage_sets, s.storage.settings], [true, 0, kept]);
+    same.badge.close();
+    const changed = await open({ storage: { settings: kept } });
+    await toChip(changed.badge, 3);
+    await changed.badge.key('select'); // SOL
+    await changed.badge.keys('down', 'back');
+    s = await changed.badge.state();
+    assert.deepEqual([s.exited, s.storage_sets, s.storage.settings], [true, 1, { ...kept, cur: 'SOL' }]);
+    changed.badge.close();
+    // A first launch leaves the defaults on the badge once.
+    const first = await open();
+    await first.badge.key('back');
+    s = await first.badge.state();
+    assert.deepEqual([s.storage_sets, s.storage.settings], [1, { tf: '1h', sort: 'vol', cur: 'USD' }]);
+    first.badge.close();
+  });
+
   it('CANCEL in a menu changes nothing', async () => {
     const { server, badge } = await open();
     await toChip(badge, 1);
@@ -297,9 +377,9 @@ describe('Markets', () => {
     assert.equal(find(await badge.state(), 'SOL').color, GREEN);
     assert.equal(s.storage.settings.cur, 'SOL');
     await clean(badge);
-    // The reference is current for 103 s more. Requests fail from now on: once it is overdue nothing is converted.
+    // The reference is current for 103 s after its answer. Requests fail from now on: once it is overdue nothing is converted.
     server.down = 'offline';
-    await badge.advance(103_000);
+    await badge.advance(since(103_000));
     assert.ok(has(await badge.state(), '2.9597'));
     await badge.advance(1_000);
     s = await badge.state();
@@ -358,10 +438,10 @@ describe('Markets', () => {
 
   it('when refreshes fail, the last values stay with their age: stale after 60 s, pool figures withdrawn after 15 minutes', async () => {
     const { server, badge } = await open();
-    server.down = 'offline';
-    await badge.advance(48_000);
+    server.down = 'offline'; // the badge has Wi-Fi, and its server does not answer
+    await badge.advance(since(48_000));
     let s = await badge.state();
-    assert.equal((await status(badge)).text, 'OFFLINE 60s');
+    assert.equal((await status(badge)).text, 'NO LINK 60s');
     assert.equal((await status(badge)).color, DOWN);
     assert.equal(find(s, '79').color, BLUE); // 60 s old: still live
     await badge.advance(1_000);
@@ -377,7 +457,7 @@ describe('Markets', () => {
     await badge.advance(5_000);
     s = await badge.state();
     assert.equal(screen(s)[3], 'ALPHAx | $421.20 | -0.68% | $50.0k | -- | --'); // past 15 minutes: scores withdrawn; the token's last snapshot stays, marked
-    assert.match((await status(badge)).text, /^OFFLINE$/);
+    assert.match((await status(badge)).text, /^NO LINK$/);
     // It kept trying, with a growing pause (10, 20, 40, then every 60 s): far below the 60 requests a minute a badge may make.
     assert.ok(server.count() > 10 && server.count() < 25, String(server.count()));
     // Back online: the next answer replaces everything.
@@ -399,7 +479,9 @@ describe('Markets', () => {
 
   it('says why there is nothing to show, and keeps trying', async () => {
     const cases = [
-      [(s) => (s.down = 'offline'), 'OFFLINE', 'No Wi-Fi: join a network in Settings', 10],
+      [(s) => (s.down = 'offline'), 'NO LINK', 'The badge server did not answer', 10],
+      [(s) => (s.down = 'rate limited'), 'BUSY', 'Too many requests: slowing down', 60],
+      [(s) => (s.down = 'bad answer from the server'), 'ERROR', 'The answer could not be read', 10],
       [(s) => (s.down = 'not linked'), 'UNLINKED', 'Claim this badge to go online', 10],
       [(s) => (s.down = 'denied'), 'DENIED', 'The badge server refused the request', 10],
       [(s) => (s.down = 'too fast'), 'BUSY', 'Too many requests: slowing down', 60],
@@ -418,10 +500,11 @@ describe('Markets', () => {
     for (const [prepare, word, why, retry] of cases) {
       const { server, badge } = await open({}, prepare);
       const s = await badge.state();
-      assert.deepEqual([(await status(badge)).text, screen(s).slice(3, 5)], [word, [why, `Trying again in ${retry}s`]], word);
+      // The request failed at launch, under the splash: a second and a half of the wait is over.
+      assert.deepEqual([(await status(badge)).text, screen(s).slice(3, 5)], [word, [why, `Trying again in ${retry - 1}s`]], word);
       assert.equal(chip(s), 1, 'with no rows the focus is on the toolbar');
       await clean(badge);
-      await badge.advance((retry - 1) * 1000);
+      await badge.advance(since((retry - 1) * 1000));
       assert.equal(server.count(), 1, `${word}: not before ${retry}s`);
       await badge.advance(1_000);
       assert.equal(server.count(), 2, `${word}: again after ${retry}s`);
@@ -489,8 +572,9 @@ describe('Asset', () => {
     ]);
     assert.equal(selected(s, 108), 1, 'the focus moves to the pools when they arrive');
     await clean(badge);
-    // It refreshes itself like the list; the list underneath asks for nothing meanwhile.
-    await badge.advance(60_000);
+    // It refreshes itself like the list (30 s after each answer, looked at once a second); the list underneath asks
+    // for nothing meanwhile.
+    await badge.advance(61_000);
     assert.equal(server.count('/assets/'), 3);
     assert.equal(server.count('/markets'), 1);
     badge.close();
@@ -503,8 +587,7 @@ describe('Asset', () => {
       s.asset.pools[11] = [...pool];
     });
     await badge.key('select');
-    // With a two-digit count the range alone fits the column head ("POOLS 1-5/5" otherwise).
-    assert.equal(screen(await badge.state())[4], '1-5/12 | STEP | FEE | VOL | FEES | LP');
+    assert.equal(screen(await badge.state())[4], 'POOLS 1-5/12 | STEP | FEE | VOL | FEES | LP');
     await badge.key('right');
     await badge.advance(300, 50);
     assert.equal(server.last().query.o, '5');
@@ -672,7 +755,7 @@ describe('Pool', () => {
   it('ages like everything else: stale after 60 s, unavailable after 15 minutes, and says when Solume no longer lists it', async () => {
     const { server, badge } = await openPool(1);
     server.down = 'timeout';
-    await badge.advance(49_000);
+    await badge.advance(49_500); // to a whole second of the badge's clock: the screen is redrawn once a second
     let s = await badge.state();
     assert.ok(has(s, 'Stale: last refreshed 61s ago'));
     assert.equal(find(s, '$5,000').color, STALE);
@@ -698,6 +781,168 @@ describe('Pool', () => {
     const s = await badge.state();
     assert.deepEqual(screen(s).slice(4, 7), ['35.1 | 0.070 | 281', 'LP SCORE 1H | VOL / TVL | FEE RATE', '79 | 0.13x | 0.20%']);
     await clean(badge);
+    badge.close();
+  });
+});
+
+describe('Splash', () => {
+  const images = (state) => state.objs.filter((o) => o.kind === 'image').sort((a, b) => a.y - b.y);
+  const start = async (options = {}, prepare = () => undefined) => open({ splash: true, ...options }, prepare);
+
+  it('on launch: the Solume symbol with the wordmark under it, centred on the navy, and nothing else', async () => {
+    const { badge } = await start();
+    const s = await badge.state();
+    assert.equal(s.bg, NAVY);
+    assert.deepEqual(images(s).map((o) => [o.path, o.x, o.y, o.w, o.h]), [['art/logo.png', 112, 38, 96, 96], ['art/wordmark.png', 96, 150, 129, 30]]);
+    assert.equal(s.objs.length, 2, 'the two pictures are all there is: no header, no text, no key hints');
+    const [logo, word] = images(s);
+    // Centred left to right (the wordmark's odd width leaves one pixel), the pair centred top to bottom.
+    assert.equal(logo.x, 320 - logo.x - logo.w);
+    assert.ok(Math.abs(word.x - (320 - word.x - word.w)) <= 1);
+    assert.equal(logo.y, 218 - (word.y + word.h));
+    assert.equal(word.y - (logo.y + logo.h), 16);
+    assert.deepEqual(await layoutProblems(badge, s), []);
+    badge.close();
+  });
+
+  it('the first Markets request goes out at once, under the splash: the one request, not one more', async () => {
+    const { server, badge } = await start();
+    assert.deepEqual(server.log.map((r) => [r.url, r.at]), [['https://solume.fun/api/badge/v1/markets?tf=1h&s=vol&o=0&n=8', 0]]);
+    await badge.advance(SPLASH_MS - 1, 250);
+    assert.equal(images(await badge.state()).length, 2, 'still the splash a millisecond before 1.5 s');
+    await badge.advance(1, 1);
+    const s = await badge.state();
+    assert.equal(images(s).length, 0);
+    // Markets, already filled from the answer that came during the splash.
+    assert.deepEqual(screen(s).slice(0, 4), ['SOLUME | 1-5/5 | LIVE 13s', '1H | VOL | USD | REFRESH', 'ASSET | PRICE | 1H% | VOL | LP S | LP U', 'ALPHAx | $421.20 | -0.68% | $50.0k | 79 | ~41']);
+    assert.equal(selected(s, 64), 1);
+    assert.equal(server.count(), 1, 'showing the list asks for nothing again');
+    // The refresh cycle runs from that first request: the next one 30 s after launch.
+    await badge.advance(since(29_000));
+    assert.equal(server.count(), 1);
+    await badge.advance(1_000);
+    assert.deepEqual(server.log.map((r) => r.at), [0, 30_000]);
+    assert.ok((await badge.state()).timers <= 2);
+    badge.close();
+  });
+
+  it('the settings kept on the badge decide that first request', async () => {
+    const { server, badge } = await start({ storage: { settings: { tf: '6h', sort: 'lpu', cur: 'SOL' } } });
+    assert.deepEqual(server.log.map((r) => r.url), ['https://solume.fun/api/badge/v1/markets?tf=6h&s=lpu&o=0&n=8']);
+    await badge.advance(SPLASH_MS);
+    assert.equal(screen(await badge.state())[1], '6H | LP USDC | SOL | REFRESH');
+    assert.equal(server.count(), 1);
+    badge.close();
+  });
+
+  it('a slow answer: Markets opens on its own loading state and fills in when the answer comes', async () => {
+    const { server, badge } = await start({}, (s) => (s.override = () => undefined));
+    await badge.advance(SPLASH_MS);
+    let s = await badge.state();
+    assert.equal(images(s).length, 0, 'the splash does not wait for the answer');
+    assert.equal((await status(badge)).text, 'LOADING');
+    assert.equal(screen(s)[3], 'Loading Solume markets...');
+    assert.equal(server.count(), 1);
+    server.override = null;
+    await badge.advance(2_000);
+    s = await badge.state();
+    assert.equal(screen(s)[3], 'ALPHAx | $421.20 | -0.68% | $50.0k | 79 | ~41');
+    assert.equal(server.count(), 1, 'the request made under the splash is the one that is answered');
+    badge.close();
+  });
+
+  it('a failed request: Markets opens on its own error state and keeps trying', async () => {
+    const { server, badge } = await start({}, (s) => (s.down = 'timeout'));
+    await badge.advance(SPLASH_MS);
+    const s = await badge.state();
+    assert.deepEqual([(await status(badge)).text, screen(s).slice(3, 5)], ['TIMEOUT', ['Solume did not answer in time', 'Trying again in 9s']]);
+    assert.equal(s.toasts.length, 0);
+    server.down = null;
+    await badge.advance(since(10_000));
+    assert.equal(server.count(), 2);
+    assert.equal((await status(badge)).text, 'LIVE 12s');
+    badge.close();
+    // No Wi-Fi at launch: the same, with the badge's word for it.
+    const off = await start({ online: false });
+    await off.badge.advance(SPLASH_MS);
+    assert.deepEqual([(await status(off.badge)).text, screen(await off.badge.state())[3]], ['OFFLINE', 'No Wi-Fi: join a network in Settings']);
+    off.badge.close();
+  });
+
+  it('keys do nothing during the splash, and it leaves by itself; CANCEL closes the app as on the first screen', async () => {
+    const { server, badge } = await start();
+    for (const k of ['up', 'down', 'left', 'right', 'select', 'select']) assert.equal(await badge.key(k), true, k);
+    await badge.advance(700, 100);
+    let s = await badge.state();
+    assert.equal(images(s).length, 2, 'no key ends it early or opens anything under it');
+    assert.equal(server.count(), 1);
+    await badge.advance(800, 100);
+    s = await badge.state();
+    assert.deepEqual([images(s).length, selected(s, 64), screen(s)[0]], [0, 1, 'SOLUME | 1-5/5 | LIVE 13s']);
+    badge.close();
+    const leaving = await start();
+    assert.equal(await leaving.badge.key('back'), false);
+    assert.equal((await leaving.badge.state()).exited, true);
+    leaving.badge.close();
+  });
+
+  it('shows once a launch: no screen brings it back, and CANCEL on Markets leaves the app, not to the splash', async () => {
+    const { badge } = await start();
+    await badge.advance(SPLASH_MS);
+    const seen = [];
+    const look = async () => seen.push(images(await badge.state()).length);
+    await badge.key('select'); // asset
+    await look();
+    await badge.key('select'); // pool
+    await look();
+    await badge.key('select'); // QR
+    await look();
+    await badge.keys('back', 'back', 'back'); // Markets again
+    await look();
+    await toChip(badge, 1);
+    await badge.key('select'); // timeframe menu
+    await look();
+    await badge.keys('down', 'select'); // 6H: the list is fetched again
+    await badge.advance(40_000);
+    await look();
+    assert.deepEqual(seen, [0, 0, 0, 0, 0, 0]);
+    const s = await badge.state();
+    assert.ok(has(s, 'SOLUME'));
+    assert.ok(s.timers <= 2, 'the splash left no timer behind');
+    assert.equal(await badge.key('back'), false);
+    assert.equal((await badge.state()).exited, true);
+    badge.close();
+  });
+
+  it('without pictures (Solana OS before 0.5.9, or one that fails to load) the name alone, and the app starts all the same', async () => {
+    for (const breakIt of ['ui.image = nil', 'ui.image = function() error("ui.image: the badge is low on memory") end', 'local real = ui.image; ui.image = function(x, y, path) if path == "art/wordmark.png" then error("ui.image: art/wordmark.png: bad image data") end return real(x, y, path) end']) {
+      const server = solume();
+      const badge = await launch({ serve: server.serve, boot: false });
+      await badge.set(breakIt);
+      await badge.boot();
+      let s = await badge.state();
+      assert.equal(images(s).length, 0, breakIt);
+      assert.deepEqual(labels(s).map((l) => [l.text, l.size, l.x, l.w, l.align]), [['SOLUME', 32, 0, 320, 'center']], breakIt);
+      assert.equal(s.bg, NAVY);
+      assert.deepEqual(await layoutProblems(badge, s), []);
+      assert.equal(server.count(), 1);
+      await badge.advance(SPLASH_MS);
+      s = await badge.state();
+      assert.equal(screen(s)[0], 'SOLUME | 1-5/5 | LIVE 13s', breakIt);
+      badge.close();
+    }
+  });
+
+  it('starting costs little: only the splash and the list are loaded, well inside a callback\'s budget', async () => {
+    const { badge } = await start();
+    let s = await badge.state();
+    assert.deepEqual(s.modules, ['lib.api', 'lib.app', 'lib.fmt', 'lib.kit', 'lib.markets', 'lib.splash', 'lib.theme']);
+    assert.ok(s.peak <= 20_000, `main.lua ran ${s.peak} instructions`);
+    await badge.advance(SPLASH_MS);
+    await badge.key('select');
+    s = await badge.state();
+    assert.deepEqual(s.modules, ['lib.api', 'lib.app', 'lib.asset', 'lib.fmt', 'lib.kit', 'lib.markets', 'lib.splash', 'lib.theme']);
+    assert.ok(s.peak <= 60_000, `peak ${s.peak} in ${s.peak_in}`);
     badge.close();
   });
 });
@@ -781,7 +1026,7 @@ describe('The app as a whole', () => {
     await badge.keys('up', 'up', 'select');
     const s = await badge.state();
     assert.equal(s.objs.filter((o) => o.kind === 'qr').length, 0);
-    assert.ok(has(s, 'No QR code on this Solana OS. The link:'));
+    assert.ok(has(s, 'The QR code could not be drawn. The link:'));
     assert.equal(labels(s).filter((l) => l.y > 62 && l.y < 200).map((l) => l.text).join(''), `https://gmgn.ai/sol/token/${ALPHA}`);
     await clean(badge);
     badge.close();

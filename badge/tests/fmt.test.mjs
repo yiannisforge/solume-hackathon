@@ -79,7 +79,7 @@ describe('text that fits', () => {
          F.fit("Tick 4 \\226\\128\\162 dynamic fee", 60),
        }`,
     );
-    assert.deepEqual(got, ['TSLAx', 'Take-Two Inter..', 'WWWWW..', '', true, '$12,346', '$12.3k', 'a', '5FbXHZ..9Muo5w', 'short', 'Tick 4 ..']);
+    assert.deepEqual(got, ['TSLAx', 'Take-Two Intera..', 'WWWWW..', '', true, '$12,346', '$12.3k', 'a', '5FbXHZ..9Muo5w', 'short', 'Tick 4 •..']);
   });
 
   it('never ends in the middle of a multi-byte character', async () => {

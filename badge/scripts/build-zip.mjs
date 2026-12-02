@@ -1,5 +1,5 @@
 /**
- * Builds the App Store upload: badge/dist/solume-badge-<version>.zip with main.lua, app.json and lib/ at its root (the
+ * Builds the App Store upload: badge/dist/solume-badge-<version>.zip with main.lua, app.json, lib/ and art/ at its root (the
  * layout the store's submit page takes: "drop a folder or .zip on it").
  *
  * The archive is reproducible: files in name order, LF line endings whatever the checkout, a fixed timestamp and no
@@ -16,13 +16,16 @@ import { crc32, deflateRawSync } from 'node:zlib';
 const BADGE = join(dirname(fileURLToPath(import.meta.url)), '..');
 const APP = join(BADGE, 'app');
 
-/** The app's files: path with "/" separators, bytes with LF line endings. */
+/** Files that are text (LF line endings in the archive whatever the checkout); anything else goes in as it is. */
+const TEXT = /\.(lua|json|txt)$/;
+
+/** The app's files: path with "/" separators, and their bytes. */
 export function appFiles(dir = APP, prefix = '') {
   const out = [];
   for (const name of readdirSync(dir).sort()) {
     const full = join(dir, name);
     if (statSync(full).isDirectory()) out.push(...appFiles(full, `${prefix}${name}/`));
-    else out.push({ path: `${prefix}${name}`, bytes: Buffer.from(readFileSync(full, 'utf8').replace(/\r\n/g, '\n'), 'utf8') });
+    else out.push({ path: `${prefix}${name}`, bytes: TEXT.test(name) ? Buffer.from(readFileSync(full, 'utf8').replace(/\r\n/g, '\n'), 'utf8') : readFileSync(full) });
   }
   return out;
 }

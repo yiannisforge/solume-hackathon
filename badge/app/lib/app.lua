@@ -6,7 +6,7 @@ local F = require("lib.fmt")
 local T = require("lib.theme")
 
 local app = {
-  screens = {},     -- name -> screen module (set by main.lua)
+  screens = {},     -- name -> function that loads the screen's module (set by main.lua)
   stack = {},       -- the open screens, the visible one last
   settings = { tf = "1h", sort = "vol", cur = "USD" },
 }
@@ -14,17 +14,27 @@ local app = {
 -- ---------------------------------------------------------------------------
 -- Settings: timeframe, sort and display currency, kept across launches.
 
-function app.load()
-  local ok, s = pcall(storage.get, "settings")
-  if not ok or type(s) ~= "table" then return end
-  if api.TF_LABEL[s.tf] then app.settings.tf = s.tf end
-  if api.SORT_BY_CODE[s.sort] then app.settings.sort = s.sort end
-  if s.cur == "SOL" then app.settings.cur = "SOL" end
+local function settings_key()
+  local s = app.settings
+  return s.tf .. " " .. s.sort .. " " .. s.cur
 end
 
+function app.load()
+  local ok, s = pcall(storage.get, "settings")
+  if ok and type(s) == "table" then
+    if api.TF_LABEL[s.tf] then app.settings.tf = s.tf end
+    if api.SORT_BY_CODE[s.sort] then app.settings.sort = s.sort end
+    if s.cur == "SOL" then app.settings.cur = "SOL" end
+    app.saved = settings_key()
+  end
+end
+
+-- Written when a setting changed, and not otherwise (leaving the app saves too).
 function app.save()
   local s = app.settings
-  pcall(storage.set, "settings", { tf = s.tf, sort = s.sort, cur = s.cur })
+  local key = settings_key()
+  if app.saved == key then return end
+  if pcall(storage.set, "settings", { tf = s.tf, sort = s.sort, cur = s.cur }) then app.saved = key end
 end
 
 -- ---------------------------------------------------------------------------
@@ -45,8 +55,19 @@ local function show()
 end
 
 function app.push(name, args)
-  app.stack[#app.stack + 1] = app.screens[name].new(args or {})
+  app.stack[#app.stack + 1] = app.screens[name]().new(args or {})
   show()
+end
+
+-- Start the app: the first screen opens under the splash. Its data is asked
+-- for now (the one request it would make on opening, made a moment earlier),
+-- and its UI is built when the splash leaves. Once per launch.
+function app.launch(first)
+  if #app.stack > 0 then return end
+  local s = app.screens[first]().new({})
+  app.stack[1] = s
+  if s.fetch then app.poll.wake(s) end
+  app.push("splash")
 end
 
 function app.pop()

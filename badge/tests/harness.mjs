@@ -19,13 +19,19 @@ export const APP_DIR = join(BADGE_DIR, 'app');
 /** The repository root (tests/fixtures holds the API answers the Worker's own tests pin). */
 export const REPO_DIR = join(BADGE_DIR, '..');
 
-/** Every file of the app: path relative to badge/app with "/" separators, and its bytes with LF line endings. */
+/**
+ * Every file of the app: path relative to badge/app with "/" separators, and its bytes. Lua and JSON also as `text`,
+ * with LF line endings whatever the checkout; a picture has bytes only.
+ */
 export function appFiles(dir = APP_DIR, prefix = '') {
   const out = [];
   for (const name of readdirSync(dir).sort()) {
     const full = join(dir, name);
     if (statSync(full).isDirectory()) out.push(...appFiles(full, `${prefix}${name}/`));
-    else out.push({ path: `${prefix}${name}`, text: readFileSync(full, 'utf8').replace(/\r\n/g, '\n') });
+    else if (/\.(lua|json|txt)$/.test(name)) {
+      const text = readFileSync(full, 'utf8').replace(/\r\n/g, '\n');
+      out.push({ path: `${prefix}${name}`, text, bytes: Buffer.from(text, 'utf8') });
+    } else out.push({ path: `${prefix}${name}`, bytes: readFileSync(full) });
   }
   return out;
 }
@@ -35,34 +41,36 @@ export const fixture = (name) => JSON.parse(readFileSync(join(REPO_DIR, 'tests',
 
 const SIM = readFileSync(join(BADGE_DIR, 'tests', 'sim', 'host.lua'), 'utf8').replace(/\r\n/g, '\n');
 
-/** Line height of each label size, and an upper bound of a character's width at the sizes the estimator does not cover. */
+/** Line height of each label size. */
 export const LINE_HEIGHT = { 12: 13, 14: 14, 20: 21, 32: 33 };
-const WIDE = { 14: { digit: 8.6, upper: 10.7, wide: 13.5, lower: 8.2, lowerWide: 11.8, narrow: 4.7, other: 10.8 }, 20: { digit: 12.5, upper: 15.4, wide: 19.9, lower: 11.8, lowerWide: 16.8, narrow: 6.6, other: 15.5 } };
-
-export function wideWidth(text, size) {
-  const m = WIDE[size];
-  let w = 0;
-  for (const ch of text) {
-    if (/[0-9]/.test(ch)) w += m.digit;
-    else if (/[MW]/.test(ch)) w += m.wide;
-    else if (/[A-Z]/.test(ch)) w += m.upper;
-    else if (/[mw]/.test(ch)) w += m.lowerWide;
-    else if (/[a-z]/.test(ch)) w += m.lower;
-    else if (/[ .,:;'!|il()]/.test(ch)) w += m.narrow;
-    else w += m.other;
-  }
-  return Math.ceil(w);
-}
 
 /**
- * Start the app. `serve(url, headers, at, id)` answers its requests (`at`: the badge's clock in ms when it asked; a
+ * The advance of each character in the badge's fonts, in whole pixels, by label size (Solana OS 2.5.1; fonts.test.mjs
+ * checks it against the firmware's font tables, and it was measured on the official emulator).
+ */
+export const GLYPHS = fixture('badge-glyph-widths.json');
+
+/** How wide the badge draws `text` at a label size. A character the table lacks counts as the widest. */
+export function textWidth(text, size) {
+  const widths = GLYPHS[size];
+  const widest = Math.max(...Object.values(widths));
+  let w = 0;
+  for (const ch of text) w += widths[ch] ?? widest;
+  return w;
+}
+
+/** How long the splash stays (lib/splash.lua). */
+export const SPLASH_MS = 1500;
+
+/**
+ * Start the app (it opens on its splash; unless `splash` is true the badge's clock is moved past it first). `serve(url, headers, at, id)` answers its requests (`at`: the badge's clock in ms when it asked; a
  * request left waiting is offered again, with the same `id`): return
  * `{ status, body }` (body: an object or text), `{ error: 'offline' }`, or undefined to leave a request waiting (it
  * times out after 6 s on the badge's clock).
  */
-export async function launch({ serve = () => undefined, storage = {}, online = true, unix = 1796126412, hosts = manifest().hosts, boot = true } = {}) {
+export async function launch({ serve = () => undefined, storage = {}, online = true, unix = 1796126412, hosts = manifest().hosts, boot = true, splash = false, light = false } = {}) {
   const factory = new LuaFactory();
-  for (const f of appFiles()) await factory.mountFile(`/app/${f.path}`, f.text);
+  for (const f of appFiles()) await factory.mountFile(`/app/${f.path}`, f.text ?? f.bytes);
   const lua = await factory.createEngine();
   // Values cross as JSON text, through these two functions only: a script's own return value is never used (wasmoon
   // leaves returned values on Lua's main stack, which overflows after a few dozen calls).
@@ -82,7 +90,7 @@ export async function launch({ serve = () => undefined, storage = {}, online = t
     handover = JSON.stringify(value);
     await lua.doString(code);
   };
-  await give({ hosts, storage: Object.fromEntries(Object.entries(storage).map(([k, v]) => [k, JSON.stringify(v)])), online, unix }, '__sim.configure()');
+  await give({ hosts, storage: Object.fromEntries(Object.entries(storage).map(([k, v]) => [k, JSON.stringify(v)])), online, unix, light }, '__sim.configure()');
 
   const badge = {
     serve,
@@ -155,7 +163,11 @@ export async function launch({ serve = () => undefined, storage = {}, online = t
       lua.global.close();
     },
   };
-  if (boot) await badge.boot();
+  if (boot) {
+    await badge.boot();
+    // The app opens on its splash, which leaves by itself; most tests start at the screen after it.
+    if (!splash) await badge.advance(SPLASH_MS, SPLASH_MS);
+  }
   return badge;
 }
 
@@ -182,14 +194,16 @@ export const colourOf = (state, text) => find(state, text)?.color;
 /**
  * Layout rules a badge screen must keep: every label inside the 320 x 218 area, text no wider than its column (a wider
  * one wraps onto the next line on the badge), no two labels of a row over each other, and only characters the badge's
- * fonts have. Widths are upper bounds, so what passes here fits on the badge.
+ * fonts have. Widths are the fonts' own, so what passes here fits on the badge.
  */
 export async function layoutProblems(badge, state) {
   const ls = labels(state);
+  // What the app thinks its 12 px text measures must be what the badge draws.
   const w12 = await badge.measure(ls.map((l) => l.text));
   const problems = [];
   const boxes = ls.map((l, i) => {
-    const tw = l.size === 12 ? w12[i] : wideWidth(l.text, l.size);
+    const tw = textWidth(l.text, l.size);
+    if (l.size === 12 && w12[i] !== tw) problems.push(`"${l.text}" is ${tw}px wide, and the app measures ${w12[i]}px`);
     const left = l.w > 0 ? (l.align === 'right' ? l.x + l.w - tw : l.align === 'center' ? l.x + (l.w - tw) / 2 : l.x) : l.x;
     if (l.w > 0 && tw > l.w) problems.push(`"${l.text}" is ${tw}px in a ${l.w}px column`);
     if (left < 0 || left + tw > 320) problems.push(`"${l.text}" leaves the screen horizontally (${left}..${left + tw})`);

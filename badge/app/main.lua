@@ -18,17 +18,22 @@
 --   lib/markets.lua  the list        lib/asset.lua  an asset and its pools
 --   lib/pool.lua     a pool          lib/qr.lua     a QR code
 --   lib/menu.lua     timeframe and sort
+--   lib/splash.lua   the splash (art/logo.png, art/wordmark.png)
 
 local app = require("lib.app")
 
-app.screens.markets = require("lib.markets")
-app.screens.asset = require("lib.asset")
-app.screens.pool = require("lib.pool")
-app.screens.qr = require("lib.qr")
-app.screens.menu = require("lib.menu")
+-- A screen's code is loaded when the screen is first opened, so that starting
+-- the app reads and compiles only what the splash and the list need.
+app.screens.splash = function() return require("lib.splash") end
+app.screens.markets = function() return require("lib.markets") end
+app.screens.asset = function() return require("lib.asset") end
+app.screens.pool = function() return require("lib.pool") end
+app.screens.qr = function() return require("lib.qr") end
+app.screens.menu = function() return require("lib.menu") end
 
+-- Markets, under the splash for the first second and a half.
 app.load()
-app.push("markets")
+app.launch("markets")
 
 -- Once a second: the visible screen refreshes its data when due and redraws
 -- what time changes (ages, and values going stale).

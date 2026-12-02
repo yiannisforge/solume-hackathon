@@ -38,10 +38,15 @@ function M:enter()
       items[i] = { title = sort.title, sub = sort.sub, right = sort.code == s.sort and CURRENT or "" }
     end
   end
-  K.accent()
-  local top = T.HEAD_H + 3
-  u.list = ui.list(0, top, T.W, T.FOOT_Y - top, items, { on_select = function(i) self:choose(i) end })
+  -- From the header to the footer: 180 px, five of the list's 36 px rows.
+  local top = T.HEAD_H
+  local h = T.FOOT_Y - top
+  -- The list writes in the badge theme's colours: dark text in the Light theme,
+  -- which needs the theme's own light background behind it instead of the navy.
+  if T.light() then ui.rect(0, top, T.W, h, { color = "bg" }) end
+  u.list = ui.list(0, top, T.W, h, items, { on_select = function(i) self:choose(i) end })
   u.list:select(current)
+  K.accent()
   u.foot = K.footer()
   K.hint(u.foot, "SELECT choose   CANCEL back")
   self.ui = u

@@ -13,7 +13,7 @@ import { BADGE_DIR, REPO_DIR, appFiles, manifest } from './harness.mjs';
 import { build } from '../scripts/build-zip.mjs';
 
 const ICONS = ['play', 'star', 'heart', 'bell', 'gift', 'home', 'image', 'list', 'wifi', 'shuffle', 'eye', 'edit', 'charge', 'gps', 'settings', 'audio', 'bulb'];
-const PERMISSIONS = ['led', 'wifi', 'mesh', 'ble', 'lamps', 'items', 'profile', 'quest', 'http', 'rpc'];
+const PERMISSIONS = ['led', 'wifi', 'mesh', 'ble', 'lamps', 'items', 'profile', 'quest', 'http', 'rpc', 'mail', 'background', 'files', 'inventory', 'gossip'];
 const lua = appFiles().filter((f) => f.path.endsWith('.lua'));
 
 describe('app.json', () => {
@@ -24,7 +24,10 @@ describe('app.json', () => {
     assert.ok(m.name.length >= 1 && m.name.length <= 20);
     assert.match(m.version, /^\d+\.\d+\.\d+$/);
     assert.match(m.author, /^@\w+$/);
-    assert.ok(m.summary.length > 10 && m.summary.length <= 100);
+    // The badge keeps 80 bytes of a summary, 24 of an author, 16 of a version (lua_pkg.h); app.json itself at most 2048.
+    assert.ok(m.summary.length > 10 && Buffer.byteLength(m.summary) <= 80);
+    assert.ok(Buffer.byteLength(m.author) <= 24 && Buffer.byteLength(m.version) <= 16);
+    assert.ok(appFiles().find((f) => f.path === 'app.json').bytes.length <= 2048);
     assert.ok(ICONS.includes(m.icon));
     assert.match(m.accent, /^[0-9A-Fa-f]{6}$/);
     assert.ok(['games', 'tools', 'social', 'quests', 'demos'].includes(m.category));
@@ -62,17 +65,48 @@ describe('files', () => {
     assert.ok(paths.includes('main.lua') && paths.includes('app.json'));
     const bundled = files.filter((f) => f.path !== 'main.lua' && f.path !== 'app.json');
     assert.ok(bundled.length <= 64);
-    assert.ok(Buffer.byteLength(files.find((f) => f.path === 'main.lua').text) <= 64 * 1024);
+    assert.ok(files.find((f) => f.path === 'main.lua').bytes.length <= 64 * 1024);
     let total = 0;
     for (const f of bundled) {
-      const size = Buffer.byteLength(f.text);
+      const size = f.bytes.length;
       total += size;
       assert.ok(size <= 256 * 1024, f.path);
       assert.match(f.path, /^[a-z0-9_.\-/]{1,64}$/, f.path);
       assert.ok(f.path.split('/').length <= 4, f.path);
       for (const part of f.path.split('/')) assert.ok(!part.startsWith('.') && !part.endsWith('.'), f.path);
+      assert.match(f.path, /\.(lua|png)$/, `${f.path}: Lua and the splash pictures are all the app carries`);
     }
     assert.ok(total <= 1024 * 1024);
+    // Light enough that a launch is not felt: under 100 KB of Lua and pictures together.
+    assert.ok(total < 100 * 1024, String(total));
+  });
+
+  it('the splash pictures are PNGs a badge can decode and place: small, with a palette, not interlaced, centred', () => {
+    const splash = lua.find((f) => f.path === 'lib/splash.lua').text;
+    const art = files.filter((f) => f.path.startsWith('art/'));
+    assert.deepEqual(art.map((f) => f.path), ['art/logo.png', 'art/wordmark.png']);
+    const placed = {};
+    for (const f of art) {
+      const b = f.bytes;
+      assert.deepEqual([...b.subarray(0, 8)], [137, 80, 78, 71, 13, 10, 26, 10], f.path);
+      assert.equal(b.subarray(12, 16).toString('latin1'), 'IHDR');
+      const [w, h, depth, colour, interlace] = [b.readUInt32BE(16), b.readUInt32BE(20), b[24], b[25], b[28]];
+      assert.ok(w <= 320 && h <= 218, `${f.path}: ${w} x ${h} fits the screen`);
+      // Colour type 3 is a palette: one byte a pixel to unpack on the badge instead of four, and a few KB on the card.
+      assert.deepEqual([depth, colour, interlace], [8, 3, 0], f.path);
+      assert.ok(b.includes('tRNS'), `${f.path}: the surround is see-through, so the screen's own navy shows there`);
+      assert.ok(b.length <= 8 * 1024, `${f.path}: ${b.length} bytes`);
+      // 2 bytes a pixel of the app's heap while it is shown.
+      assert.ok(w * h * 2 <= 32 * 1024, f.path);
+      const at = new RegExp(`path = "${f.path}", x = (\\d+), y = (\\d+)`).exec(splash);
+      assert.ok(at, `${f.path} is placed by lib/splash.lua`);
+      assert.equal(Number(at[1]), Math.round((320 - w) / 2), `${f.path} is centred`);
+      placed[f.path] = { y: Number(at[2]), h };
+    }
+    // The symbol above the wordmark, and the pair centred in the 218 px of the app area.
+    const [logo, word] = [placed['art/logo.png'], placed['art/wordmark.png']];
+    assert.ok(word.y >= logo.y + logo.h + 8);
+    assert.ok(Math.abs(logo.y - (218 - (word.y + word.h))) <= 2, 'as much room above as below');
   });
 
   it('every module that is required exists, and every module is required', () => {
@@ -142,13 +176,15 @@ describe('the upload ZIP', () => {
       const name = z.subarray(at + 30, at + 30 + nameLen).toString('utf8');
       const data = z.subarray(at + 30 + nameLen + extraLen, at + 30 + nameLen + extraLen + size);
       assert.equal(method, 8);
-      entries.push({ path: name, text: inflateRawSync(data).toString('utf8') });
+      entries.push({ path: name, bytes: inflateRawSync(data) });
       at += 30 + nameLen + extraLen + size;
     }
     assert.equal(z.readUInt32LE(at), 0x02014b50, 'the central directory follows the last file');
-    assert.deepEqual(entries, appFiles());
-    assert.deepEqual(entries.map((e) => e.path), ['app.json', 'lib/api.lua', 'lib/app.lua', 'lib/asset.lua', 'lib/fmt.lua', 'lib/kit.lua', 'lib/markets.lua', 'lib/menu.lua', 'lib/pool.lua', 'lib/qr.lua', 'lib/theme.lua', 'main.lua']);
-    for (const e of entries) assert.doesNotMatch(e.text, /\r/, `${e.path}: LF line endings`);
+    const files = appFiles();
+    assert.deepEqual(entries.map((e) => e.path), files.map((f) => f.path));
+    for (const [i, e] of entries.entries()) assert.ok(e.bytes.equals(files[i].bytes), `${e.path}: the bytes of the app folder`);
+    assert.deepEqual(entries.map((e) => e.path), ['app.json', 'art/logo.png', 'art/wordmark.png', 'lib/api.lua', 'lib/app.lua', 'lib/asset.lua', 'lib/fmt.lua', 'lib/kit.lua', 'lib/markets.lua', 'lib/menu.lua', 'lib/pool.lua', 'lib/qr.lua', 'lib/splash.lua', 'lib/theme.lua', 'main.lua']);
+    for (const e of entries) if (/\.(lua|json)$/.test(e.path)) assert.ok(!e.bytes.includes(13), `${e.path}: LF line endings`);
     assert.ok(z.length < 100 * 1024);
   });
 
@@ -164,6 +200,7 @@ describe('the upload ZIP', () => {
   });
 
   it('carries no test or tooling file', () => {
+    // The emulator shim and probe (tests/emulator) live outside the app folder.
     for (const f of build().files) assert.doesNotMatch(f.path, /test|sim|harness|fixture|\.mjs$|\.md$/);
     assert.ok(BADGE_DIR.length > 0);
   });

@@ -194,6 +194,9 @@ describe('the app and the API agree on the vocabulary', () => {
       { kind: 'net', code: 'offline' }, { kind: 'net', code: 'not linked' }, { kind: 'net', code: 'denied' }, { kind: 'net', code: 'host not allowed' }, { kind: 'net', code: 'too fast' },
       { kind: 'net', code: 'timeout' }, { kind: 'net', code: 'unreachable' }, { kind: 'http', status: 429 }, { kind: 'http', status: 503 }, { kind: 'http', status: 404 }, { kind: 'http', status: 403 }, { kind: 'http', status: 500 },
       { kind: 'version' }, { kind: 'bad', code: 'json' },
+      // What the firmware itself says (lua_net.c): a 429 from the badge server, an answer it could not read, and a
+      // test run from an account without X linked.
+      { kind: 'net', code: 'rate limited' }, { kind: 'net', code: 'bad answer from the server' }, { kind: 'net', code: 'Link X at /profile to test http, ws and rpc before publishing' },
     ];
     const got = await badge.eval(
       `local api = require("lib.api")
@@ -206,7 +209,13 @@ describe('the app and the API agree on the vocabulary', () => {
        return out`,
       errs,
     );
-    assert.deepEqual(got.map((g) => g[0]), ['OFFLINE', 'UNLINKED', 'DENIED', 'DENIED', 'BUSY', 'TIMEOUT', 'NO LINK', 'BUSY', 'PAUSED', 'MISSING', 'BLOCKED', 'ERROR', 'UPDATE', 'ERROR']);
+    // The stand-in badge is online here, and a badge with Wi-Fi says "offline" when its server does not answer.
+    assert.deepEqual(got.map((g) => g[0]), ['NO LINK', 'UNLINKED', 'DENIED', 'DENIED', 'BUSY', 'TIMEOUT', 'NO LINK', 'BUSY', 'PAUSED', 'MISSING', 'BLOCKED', 'ERROR', 'UPDATE', 'ERROR', 'BUSY', 'ERROR', 'LINK X']);
+    assert.deepEqual([got[0][1], got[14][4], got[15][1], got[16][1]], ['The badge server did not answer', 60, 'The answer could not be read', 'Link X on your profile to test http']);
+    // Without Wi-Fi the same word from the badge means what it says.
+    await badge.set('__sim.online = false');
+    assert.deepEqual(await badge.eval('return { require("lib.api").explain({ kind = "net", code = "offline" }) }'), ['OFFLINE', 'No Wi-Fi: join a network in Settings']);
+    await badge.set('__sim.online = true');
     for (const [word, why, pill, line, first, later] of got) {
       assert.ok(pill <= 96, `${word}: the status pill fits beside a title`);
       assert.ok(line <= 300, `${why}: fits one line`);

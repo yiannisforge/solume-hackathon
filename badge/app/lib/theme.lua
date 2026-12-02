@@ -34,6 +34,22 @@ T.FOOT_H = 16
 T.FOOT_Y = T.H - T.FOOT_H
 T.ROW_H = 17          -- a table row (12 px text)
 
+-- Whether the badge is set to its Light theme. Only the badge's own list widget
+-- (the menus) follows the theme: its text is then dark, and needs a light
+-- surface under it. There is no setting to read, so one pixel is drawn in the
+-- theme's background colour on a canvas, and looked at.
+function T.light()
+  if not ui.canvas then return false end
+  local ok, light = pcall(function()
+    local c = ui.canvas(0, 0, 1, 1)
+    c:pixel(0, 0, "bg")
+    local v = c:get(0, 0)
+    c:remove()
+    return v ~= nil and (v >> 16) & 0xFF > 0x80
+  end)
+  return ok and light == true
+end
+
 -- LP Score tiers, as on solume.fun: 90+ strong, 75+ lighter, 50+ plain, below neutral.
 function T.lp_color(score)
   if score >= 90 then return T.GREEN end

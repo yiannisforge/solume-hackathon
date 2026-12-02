@@ -50,7 +50,8 @@ function M:enter()
   u.head = K.header(self.title)
   local drawn = false
   if self.url and ui.qr then
-    -- The link always fits a code of this size; an older Solana OS has no ui.qr at all.
+    -- The link always fits a code of this size. It can still fail: a badge short
+    -- of memory, or a Solana OS before 0.5.3, which has no ui.qr at all.
     drawn = pcall(ui.qr, QR_X, QR_Y, QR_SIZE, self.url)
   end
   if drawn then
@@ -64,7 +65,7 @@ function M:enter()
   else
     K.accent()
     K.text(8, 34, F.fit(self.name, 300), T.TEXT)
-    K.text(8, 56, self.url and "No QR code on this Solana OS. The link:" or "No link for this address", T.WARN)
+    K.text(8, 56, self.url and "The QR code could not be drawn. The link:" or "No link for this address", T.WARN)
     local ls = lines(self.url or "", 300, 5)
     for i = 1, #ls do K.text(8, 62 + i * 15, ls[i], T.DIM) end
   end

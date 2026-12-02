@@ -197,52 +197,47 @@ end
 -- Text width in the badge's 12 px font, in pixels.
 --
 -- The 12 px font is nearly, not strictly, monospaced, and a label that is wider
--- than its column wraps onto a second line. These widths are an upper bound per
--- class of character (never less than the real glyph), so text that fits here
--- fits on the badge. In tenths of a pixel:
+-- than its column wraps onto a second line, so the app measures text before it
+-- shows it. These are the font's own advances (Solana OS draws every glyph a
+-- whole number of pixels wide); a character the table lacks counts as the
+-- widest.
 local WIDTH = {}
 local function class(chars, w)
   for i = 1, #chars do WIDTH[chars:byte(i)] = w end
 end
-class("0123456789", 74)
-class(" ", 50)
-class("ABCDGHNOQRUV", 82)
-class("EFJKLPSTXYZ", 75)
-class("I", 53)
-class("MW", 94)
-class("abcdeghknopqsuvxyz", 72)
-class("ijl", 51)
-class("frt", 57)
-class("mw", 87)
-class("!'(),.:;[]`|", 55)
-class("\"*-/\\^{}", 65)
-class("#$&+<=>?_~", 75)
-class("%@", 83)
-WIDTH[0xE2] = 60   -- the bullet, the one character beyond ASCII the fonts have
+class(" !'(),.:;I[]`ijl|", 5)
+class("1" .. '"' .. "*-/\\^frtz{}", 6)
+class("023456789#$&+<=>?EFJKLPSTXYZ_abcdeghknopqsuvxy~", 7)
+class("%@ABCDGHNOQRUVw", 8)
+class("MWm", 9)
+WIDTH[0xE2] = 6   -- the bullet, the one character beyond ASCII the app uses
+local WIDEST = 9
 
 function F.textw(s)
   local w = 0
   for i = 1, #s do
     local b = s:byte(i)
     -- A multi-byte character counts once, at its first byte.
-    if b < 0x80 or b >= 0xC0 then w = w + (WIDTH[b] or 94) end
+    if b < 0x80 or b >= 0xC0 then w = w + (WIDTH[b] or WIDEST) end
   end
-  return (w + 9) // 10
+  return w
 end
 
 -- s cut to fit px, ending in ".." when something was cut.
 function F.fit(s, px)
   if F.textw(s) <= px then return s end
-  local room = px * 10 - 2 * WIDTH[46]
+  local room = px - 2 * WIDTH[46]
   local w, keep = 0, 0
   for i = 1, #s do
     local b = s:byte(i)
     if b < 0x80 or b >= 0xC0 then
-      w = w + (WIDTH[b] or 94)
+      w = w + (WIDTH[b] or WIDEST)
       if w > room then break end
     end
     keep = i    -- the last byte of a whole character
   end
+  -- "Alpha Industries..", not "Alpha Industries ..".
+  while keep > 0 and s:byte(keep) == 32 do keep = keep - 1 end
   return s:sub(1, keep) .. ".."
 end
 
