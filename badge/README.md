@@ -32,6 +32,7 @@ badge/
   scripts/        build-zip.mjs, emulator.mjs, preview.mjs, splash-art.mjs, format-vectors.mjs
   dist/           build output (not committed): the upload ZIP, the emulator screenshots, the screen preview
   DEPLOY.md       going live, and going back
+  TESTING.md      the draft, Try in emulator, Run on badge, and the checklist for a badge
 ```
 
 The API side lives with the rest of the Worker: `src/shared/badge.ts` (the wire format), `src/worker/api/badge.ts`
@@ -171,7 +172,8 @@ Until then the app starts and reads `MISSING — Solume has no such page (HTTP 4
    through the badge server like a real badge's). `print()` output and errors show below it.
 5. **Run on badge** — desktop Chrome or Edge, the badge on USB-C with a microSD card and Wi-Fi joined, Solana OS 2.0.0
    or later. It copies the files, starts the app and shows the badge's console.
-6. Walk through `Things to check on a badge` below. **Publish** only after that — it puts the app in the store.
+6. Walk through [TESTING.md](TESTING.md): what each result on the emulator means, and the checklist for a badge.
+   **Publish** only after that — it puts the app in the store.
 
 ### Things to check on a badge (not covered by the tests)
 
