@@ -93,5 +93,15 @@ export interface Env {
   UNDERLYING_MARKET_DATA?: string;
   /** Alpaca Market Data (Basic) credentials: secrets only, server-side only, never logged or exposed. */
   ALPACA_API_KEY_ID?: string;
+  /**
+   * Market Activity (cross-DEX volume, DEX share, DLMM share movement from CoinGecko's on-chain pools): on | off
+   * (default off). On needs COINGECKO_API_KEY; without the key, or off, no CoinGecko request is made and the panel is
+   * not offered — everything else works exactly as before. A plain variable: no code deploy to switch.
+   */
+  MARKET_ACTIVITY?: string;
+  /** Solume's own cap on CoinGecko calls per UTC day (default 15000 ≈ 465,000 a month of the Analyst plan's 500,000). */
+  COINGECKO_DAILY_CALLS?: string;
+  /** CoinGecko Pro API key: a secret only, sent only in a request header to CoinGecko, never logged or exposed. */
+  COINGECKO_API_KEY?: string;
   ALPACA_API_SECRET_KEY?: string;
 }

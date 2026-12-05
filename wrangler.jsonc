@@ -4,8 +4,8 @@
   "main": "src/worker/index.ts",
   "compatibility_date": "2026-10-01",
   "compatibility_flags": ["nodejs_compat"],
-  // Production is served only through the Cloudflare Access-protected custom domain (solume.fun):
-  // the public workers.dev hostname and preview URLs stay disabled so Access cannot be bypassed.
+  // Production is public and served only through the custom domain (solume.fun), whose zone carries the WAF
+  // rate-limiting rule and Bot Fight Mode: workers.dev and preview URLs stay disabled so neither can be bypassed.
   "workers_dev": false,
   "preview_urls": false,
 
@@ -95,10 +95,13 @@
     // never an automatic fallback. GMGN stays implemented but dormant: from Cloudflare Workers its per-IP rate limit
     // is shared with every other Worker and was found banned (edge test, Nov 2026). gmgn would need GMGN_API_KEY.
     "TOKEN_MARKET_PROVIDER": "jupiter",
+    // Market Activity (CoinGecko on-chain pools, shown in the asset card): "on" | "off". It also needs the
+    // COINGECKO_API_KEY secret; without both, no CoinGecko request is made and the panel does not exist.
+    "MARKET_ACTIVITY": "off",
     // Underlying market data (Alpaca; secrets ALPACA_API_KEY_ID / ALPACA_API_SECRET_KEY): on | off. Off makes no Alpaca
     // request and serves nothing from the layer (reference price, premium / discount, market H/L, New York session);
-    // the other exchanges' embedded calendars stay. Flip to "off" before a public launch unless Alpaca has confirmed in
-    // writing that public display is permitted (unresolved as of 2026-11-21); the secrets can stay in place.
+    // the other exchanges' embedded calendars stay. Whether Alpaca permits public display of this data is an open item
+    // (README, "Open items since the public launch"): "off" withdraws the layer; the secrets can stay in place.
     "UNDERLYING_MARKET_DATA": "on",
     // Support ("Buy me a coffee"): intentionally PUBLIC values served by GET /api/support — a Stripe hosted
     // Payment Link (https://buy.stripe.com/…) and the receiving Solana wallet address. Empty = not configured

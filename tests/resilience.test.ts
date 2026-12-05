@@ -61,10 +61,17 @@ describe('D1 rate budget', () => {
     expect(gate.granted).toBe(4);
   });
 
-  it('config carries no paid or GeckoTerminal market-data settings', () => {
+  it('config carries no GeckoTerminal or plan-tier settings, and CoinGecko is off unless both its switch and its key are set', () => {
     const c = loadConfig({ DB: env.DB } as never) as unknown as Record<string, unknown>;
     expect(c['market']).toBeUndefined();
-    expect(Object.keys(c).join(',')).not.toMatch(/gecko|coingecko|tier/i);
+    expect(Object.keys(c).join(',')).not.toMatch(/geckoterminal|tier/i);
+    expect(Object.keys(c).filter((k) => /gecko/i.test(k)).sort()).toEqual(['coingeckoApiKey', 'coingeckoDailyCalls']);
+    expect(c).toMatchObject({ coingeckoApiKey: null, marketActivity: false, tokenMarketProvider: 'jupiter' });
+    // The switch without a key, or a key without the switch, changes nothing.
+    expect(loadConfig({ DB: env.DB, MARKET_ACTIVITY: 'on' } as never).marketActivity).toBe(false);
+    expect(loadConfig({ DB: env.DB, COINGECKO_API_KEY: 'k' } as never).marketActivity).toBe(false);
+    expect(loadConfig({ DB: env.DB, MARKET_ACTIVITY: 'on', COINGECKO_API_KEY: 'k' } as never).marketActivity).toBe(true);
+    expect(loadConfig({ DB: env.DB, MARKET_ACTIVITY: 'off', COINGECKO_API_KEY: 'k' } as never).marketActivity).toBe(false);
   });
 });
 

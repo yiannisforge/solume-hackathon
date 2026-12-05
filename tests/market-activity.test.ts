@@ -1,0 +1,1073 @@
+/**
+ * Market Activity (CoinGecko on-chain pools): the calculations, Solume's own call budget, the API client, the central
+ * collector and the public route. No test makes a real request: CoinGecko is scripted, and the feature is off unless
+ * both its switch and its key are set.
+ */
+import { env } from 'cloudflare:workers';
+import { beforeEach, describe, expect, it } from 'vitest';
+import type { AppConfigResponse, MarketActivityResponse } from '../src/shared/api-types';
+import { TIMEFRAMES, type Timeframe } from '../src/shared/domain';
+import {
+  MOVEMENT,
+  computeMarketActivity,
+  coveredVolumes,
+  dedupePools,
+  dexLabel,
+  isDlmm,
+  isMeteora,
+  orientedTrades,
+  shareMovement,
+  type ActivityPool,
+} from '../src/shared/market-activity';
+import { CACHE_PARAMS, HEAVY_PATH, OWNER_PATH, cacheKeyUrl, createApp, rateLimitBucket } from '../src/worker/api/app';
+import { ACTIVITY_STALE_MS, COINGECKO_ATTRIBUTION, marketActivityResponse } from '../src/worker/api/market-activity';
+import { createHttpClient, RateLimitedError, type FetchFn } from '../src/worker/lib/http';
+import { silentLogger, type LogFields, type Logger } from '../src/worker/lib/log';
+import { ACTIVITY_TIMING, MarketActivityService, type ActivitySnapshot, type HeldActivity } from '../src/worker/live/market-activity';
+import { CallBudget, CallBudgetError, DAILY_CALLS_RANGE, DEFAULT_DAILY_CALLS, LANE_CEILING, dailyCallCap, type CallLane } from '../src/worker/providers/coingecko/budget';
+import { COINGECKO_BASE, CoinGeckoClient, CoinGeckoUnconfiguredError, POOLS_PER_CALL, normalizePool, poolBatches } from '../src/worker/providers/coingecko/client';
+import { syncRwaSources } from '../src/worker/services/source-sync';
+import nvdaxFixture from './fixtures/market-activity-nvdax.json';
+import onycFixture from './fixtures/market-activity-onyc.json';
+import tslaxFixture from './fixtures/market-activity-tslax.json';
+import { USDC, addr, liveCore, resetDb, rwaAsset, staticSource, testContext } from './helpers';
+
+interface Fixture {
+  response1h: MarketActivityResponse;
+  response24h: MarketActivityResponse;
+  pools: ActivityPool[];
+}
+/** Real CoinGecko pool snapshots (5 Dec 2026) and the responses computed from them. */
+const FIXTURES: Record<string, Fixture> = { ONYC: onycFixture as unknown as Fixture, NVDAx: nvdaxFixture as unknown as Fixture, TSLAx: tslaxFixture as unknown as Fixture };
+
+const ASSET = addr('ma-asset');
+const OTHER = addr('ma-other');
+const KEY = 'CG-test-key-never-logged';
+/** Midday UTC: nothing in a test crosses a UTC day unless it means to. */
+const T0 = Date.UTC(2026, 11, 5, 12, 0, 0);
+
+type Windows = Partial<Record<Timeframe, number | null>>;
+const windows = (w: Windows = {}): Record<Timeframe, number | null> => Object.fromEntries(TIMEFRAMES.map((tf) => [tf, w[tf] ?? null])) as Record<Timeframe, number | null>;
+
+function ap(label: string, dexId: string, o: { base?: string; quote?: string; v?: Windows; buys?: Windows; sells?: Windows; buyUsd?: Windows; sellUsd?: Windows; reserve?: number | null; at?: number } = {}): ActivityPool {
+  return {
+    address: addr(`ma-pool-${label}`),
+    dexId,
+    name: label,
+    baseMint: o.base ?? ASSET,
+    quoteMint: o.quote ?? USDC,
+    volume: windows(o.v),
+    buys: windows(o.buys),
+    sells: windows(o.sells),
+    buyUsd: windows(o.buyUsd),
+    sellUsd: windows(o.sellUsd),
+    reserveUsd: o.reserve ?? null,
+    at: o.at ?? T0,
+  };
+}
+
+// ---- Calculations ---------------------------------------------------------------------
+
+describe('market activity calculations', () => {
+  it('counts each pool once and keeps its newest snapshot', () => {
+    const pools = [ap('p1', 'orca', { v: { '1h': 100, '24h': 1_000 }, at: 1 }), ap('p1', 'orca', { v: { '1h': 300, '24h': 1_200 }, at: 2 }), ap('p2', 'meteora', { v: { '1h': 100, '24h': 800 }, at: 1 })];
+    expect(dedupePools(pools).map((p) => [p.name, p.at])).toEqual([['p1', 2], ['p2', 1]]);
+    const a = computeMarketActivity(pools, ASSET, '1h');
+    expect(a).toMatchObject({ pools: 2, tradedPools: 2, tradedPools24h: 2, missingWindow: 0, asOf: { oldest: 1, newest: 2 } });
+    expect(a.totals.volume).toBe(400);
+    expect(a.dexes.map((d) => [d.dexId, d.pools, d.volume, d.share])).toEqual([['orca', 1, 300, 0.75], ['meteora', 1, 100, 0.25]]);
+    // The same pool listed twice changes nothing in the share movement either.
+    expect(shareMovement(pools)).toEqual(shareMovement(dedupePools(pools)));
+  });
+
+  it('reads buys and sells from the asset’s side: swapped where the asset is the quote token', () => {
+    const quoted = ap('q', 'raydium-clmm', { base: OTHER, quote: ASSET, v: { '1h': 120, '24h': 500 }, buys: { '1h': 10 }, sells: { '1h': 2 }, buyUsd: { '1h': 100 }, sellUsd: { '1h': 20 } });
+    expect(orientedTrades(quoted, OTHER, '1h')).toEqual({ buys: 10, sells: 2, buyUsd: 100, sellUsd: 20 });
+    expect(orientedTrades(quoted, ASSET, '1h')).toEqual({ buys: 2, sells: 10, buyUsd: 20, sellUsd: 100 });
+    expect(orientedTrades(quoted, addr('ma-third'), '1h')).toBeNull();
+    // A window the source did not report counts as nothing here (it stays null in the pool).
+    expect(orientedTrades(quoted, ASSET, '5m')).toEqual({ buys: 0, sells: 0, buyUsd: 0, sellUsd: 0 });
+
+    const based = ap('b', 'orca', { v: { '1h': 80, '24h': 400 }, buys: { '1h': 4 }, sells: { '1h': 1 }, buyUsd: { '1h': 60 }, sellUsd: { '1h': 20 } });
+    // A pool the asset is no side of is not the asset's activity.
+    const stranger = ap('x', 'orca', { base: OTHER, quote: USDC, v: { '1h': 999, '24h': 999 }, buys: { '1h': 50 }, sells: { '1h': 50 } });
+    const a = computeMarketActivity([quoted, based, stranger], ASSET, '1h');
+    expect(a.pools).toBe(2);
+    expect(a.totals).toMatchObject({ volume: 200, buys: 6, sells: 11, buyUsd: 80, sellUsd: 120 });
+    expect(a.dexes.find((d) => d.dexId === 'raydium-clmm')).toMatchObject({ buys: 2, sells: 10, buyUsd: 20, sellUsd: 100 });
+  });
+
+  it('keeps an unreported window unknown and gives no share when nothing traded', () => {
+    const a = ap('a', 'orca', { v: { '15m': null, '1h': 10, '24h': 100 } });
+    const b = ap('b', 'meteora', { v: { '5m': 0, '15m': 5, '1h': 20, '24h': 200 } });
+    const m15 = computeMarketActivity([a, b], ASSET, '15m');
+    expect(m15).toMatchObject({ missingWindow: 1, tradedPools: 1, tradedPools24h: 2 });
+    expect(m15.totals.volume).toBe(5);
+    // Orca traded in the last 24 hours, so it is listed, with nothing in this window.
+    expect(m15.dexes.map((d) => [d.dexId, d.volume, d.share])).toEqual([['meteora', 5, 1], ['orca', 0, 0]]);
+
+    const m5 = computeMarketActivity([a, b], ASSET, '5m');
+    expect(m5.totals.volume).toBe(0);
+    expect(m5.dexes.map((d) => d.share)).toEqual([null, null]);
+    expect(Object.values(m5.meteora).map((k) => k.share)).toEqual([null, null, null, null]);
+
+    expect(coveredVolumes([a, b], ASSET)).toEqual({ '5m': 0, '15m': 5, '30m': null, '1h': 30, '6h': null, '24h': 300 });
+    expect(coveredVolumes([], ASSET)['24h']).toBeNull();
+    expect(computeMarketActivity([], ASSET, '1h')).toMatchObject({ pools: 0, dexes: [], asOf: null, movement: { status: 'no_trades', pools: 0, excluded: 0 } });
+  });
+
+  it('takes liquidity only from pools that traded in the last 24 hours', () => {
+    // An untraded pool's reserve is valued from stale prices (seen live: $88.5M on a pool with no trades).
+    const dormant = ap('dormant', 'stonkfun', { v: { '1h': 0, '24h': 0 }, reserve: 88_500_000 });
+    const live = ap('live', 'meteora', { v: { '1h': 50, '24h': 500 }, reserve: 10_000 });
+    const a = computeMarketActivity([dormant, live], ASSET, '1h');
+    expect(a).toMatchObject({ pools: 2, tradedPools24h: 1 });
+    expect(a.totals.liquidityUsd).toBe(10_000);
+    expect(a.dexes.map((d) => [d.dexId, d.liquidityUsd, d.liquidityShare])).toEqual([['meteora', 10_000, 1]]);
+  });
+
+  it('breaks Meteora down by pool type; combined DLMM is DLMM plus DLMM Pro only', () => {
+    const pools = [
+      ap('dlmm', 'meteora', { v: { '1h': 300, '24h': 3_000 }, reserve: 30 }),
+      ap('pro', 'meteora-dlmm-pro', { v: { '1h': 100, '24h': 1_000 }, reserve: 10 }),
+      ap('damm2', 'meteora-damm-v2', { v: { '1h': 50, '24h': 500 }, reserve: 5 }),
+      ap('damm1', 'meteora-damm', { v: { '1h': 25, '24h': 250 }, reserve: 2 }),
+      ap('orca', 'orca', { v: { '1h': 525, '24h': 5_250 }, reserve: 53 }),
+    ];
+    const a = computeMarketActivity(pools, ASSET, '1h');
+    expect(a.totals.volume).toBe(1_000);
+    expect(a.meteora.dlmm).toEqual({ pools: 1, volume: 300, share: 0.3, liquidityUsd: 30 });
+    expect(a.meteora.dlmmPro).toEqual({ pools: 1, volume: 100, share: 0.1, liquidityUsd: 10 });
+    expect(a.meteora.dammV2).toEqual({ pools: 1, volume: 50, share: 0.05, liquidityUsd: 5 });
+    expect(a.meteora.dlmmCombined).toEqual({ pools: 2, volume: 400, share: 0.4, liquidityUsd: 40 });
+    expect(a.dexes.find((d) => d.dexId === 'meteora-damm')).toMatchObject({ meteora: true, label: 'Meteora DAMM v1', volume: 25 });
+    expect([isDlmm('meteora'), isDlmm('meteora-dlmm-pro'), isDlmm('meteora-damm-v2'), isDlmm('orca')]).toEqual([true, true, false, false]);
+    expect([isMeteora('meteora'), isMeteora('meteora-damm-v2'), isMeteora('meteora-dbc'), isMeteora('raydium'), isMeteora('meteorax')]).toEqual([true, true, true, false, false]);
+  });
+
+  it('names DEXes: known labels, and a readable fallback for an id it has never seen', () => {
+    expect([dexLabel('meteora'), dexLabel('meteora-dlmm-pro'), dexLabel('raydium-clmm'), dexLabel('pump-fun')]).toEqual(['Meteora DLMM', 'Meteora DLMM Pro', 'Raydium CLMM', 'Pump.fun']);
+    expect([dexLabel('some-new-dex'), dexLabel('ab-swap')]).toEqual(['Some New Dex', 'AB Swap']);
+  });
+});
+
+describe('DLMM share movement (last hour against the preceding 23 hours)', () => {
+  const dlmm = (h1: number | null, h24: number | null, label = 'dlmm') => ap(label, 'meteora', { v: { '1h': h1, '24h': h24 } });
+  const rest = (h1: number | null, h24: number | null, label = 'rest') => ap(label, 'orca', { v: { '1h': h1, '24h': h24 } });
+
+  it('measures the share in both periods from the same pools, the prior period being 24h minus 1h', () => {
+    const m = shareMovement([dlmm(1_000, 5_600), rest(1_000, 42_400)]);
+    expect(m.lastHour).toEqual({ dlmmUsd: 1_000, totalUsd: 2_000, share: 0.5 });
+    expect(m.prior23h).toMatchObject({ dlmmUsd: 4_600, totalUsd: 46_000, share: 0.1, dlmmHourlyUsd: 200, totalHourlyUsd: 2_000 });
+    expect(m.changePp).toBeCloseTo(40, 9);
+    expect(m).toMatchObject({ status: 'towards', dlmmVolumeRatio: 5, dlmmVolumeTrend: 'above', pools: 2, excluded: 0 });
+  });
+
+  it('states the dollar volume separately: a rising share with falling DLMM volume is not called rising volume', () => {
+    const m = shareMovement([dlmm(600, 46_600), rest(400, 184_400)]);
+    expect(m.lastHour.share).toBeCloseTo(0.6, 12);
+    expect(m.prior23h.share).toBeCloseTo(0.2, 12);
+    expect(m.status).toBe('towards');
+    // DLMM traded $600 in the hour against a $2,000 hourly average: the share rose only because everything else fell more.
+    expect(m.prior23h.dlmmHourlyUsd).toBe(2_000);
+    expect(m.dlmmVolumeRatio).toBeCloseTo(0.3, 12);
+    expect(m.dlmmVolumeTrend).toBe('below');
+  });
+
+  it('reads away, stable and in-line from the thresholds', () => {
+    const away = shareMovement([dlmm(200, 23_200), rest(1_800, 24_800)]);
+    expect(away.lastHour.share).toBeCloseTo(0.1, 12);
+    expect(away.prior23h.share).toBeCloseTo(0.5, 12);
+    expect(away).toMatchObject({ status: 'away', dlmmVolumeTrend: 'below' });
+
+    const stable = shareMovement([dlmm(210, 4_810), rest(1_790, 43_190)]);
+    expect(stable.changePp).toBeCloseTo(0.5, 9);
+    expect(stable).toMatchObject({ status: 'stable', dlmmVolumeTrend: 'in_line' });
+    expect(stable.dlmmVolumeRatio).toBeCloseTo(1.05, 12);
+
+    // A shift needs 5 percentage points: just over counts, just under does not.
+    expect(shareMovement([dlmm(302, 4_902), rest(1_698, 43_098)]).status).toBe('towards'); // 15.1 % against 10 %
+    expect(shareMovement([dlmm(298, 4_898), rest(1_702, 43_102)]).status).toBe('stable'); // 14.9 % against 10 %
+    expect(MOVEMENT).toMatchObject({ shiftPp: 5, minHourlyUsd: 1_000, volumeBand: 0.1 });
+  });
+
+  it('does not read a share from too little volume, and says when nothing traded', () => {
+    // $999 in the last hour: a single trade could move the share.
+    expect(shareMovement([dlmm(900, 5_500), rest(99, 41_499)])).toMatchObject({ status: 'thin' });
+    // Under $1,000 an hour over the preceding 23.
+    expect(shareMovement([dlmm(1_000, 3_000), rest(1_000, 21_000)])).toMatchObject({ status: 'thin' });
+    // The last hour traded, the preceding 23 did not: no prior share, so no change either.
+    const fresh = shareMovement([dlmm(5_000, 5_000), rest(5_000, 5_000)]);
+    expect(fresh).toMatchObject({ status: 'thin', changePp: null, dlmmVolumeRatio: null, dlmmVolumeTrend: null });
+    expect(fresh.prior23h.share).toBeNull();
+
+    const quiet = shareMovement([dlmm(0, 46_000), rest(0, 184_000)]);
+    expect(quiet).toMatchObject({ status: 'no_trades', changePp: null, pools: 2 });
+    expect(quiet.lastHour).toEqual({ dlmmUsd: 0, totalUsd: 0, share: null });
+    expect(quiet.prior23h.share).toBeCloseTo(0.2, 12);
+  });
+
+  it('leaves a pool with a missing or contradictory window out of BOTH periods', () => {
+    const good = [dlmm(1_000, 5_600), rest(1_000, 42_400)];
+    const base = shareMovement(good);
+    const m = shareMovement([
+      ...good,
+      ap('h1-above-h24', 'meteora', { v: { '1h': 500, '24h': 100 } }),
+      ap('no-h24', 'orca', { v: { '1h': 500 } }),
+      ap('no-h1', 'orca', { v: { '24h': 90_000 } }),
+      ap('nothing', 'orca'),
+    ]);
+    expect(m).toMatchObject({ pools: 2, excluded: 3 });
+    expect({ ...m, excluded: 0 }).toEqual(base);
+    // Rolling windows are refreshed moments apart: a hair above the containing window is tolerated, and the prior period is never negative.
+    const hair = shareMovement([ap('hair', 'meteora', { v: { '1h': 100.05, '24h': 100 } })]);
+    expect(hair).toMatchObject({ pools: 1, excluded: 0 });
+    expect(hair.prior23h.dlmmUsd).toBe(0);
+  });
+
+  it('has no dollar comparison when DLMM did not trade in the preceding 23 hours', () => {
+    const m = shareMovement([dlmm(1_000, 1_000), rest(1_000, 47_000)]);
+    expect(m.prior23h).toMatchObject({ dlmmUsd: 0, share: 0, dlmmHourlyUsd: 0 });
+    expect(m).toMatchObject({ status: 'towards', dlmmVolumeRatio: null, dlmmVolumeTrend: null });
+    expect(m.changePp).toBeCloseTo(50, 9);
+  });
+});
+
+describe('market activity on real CoinGecko pool snapshots', () => {
+  it('reproduces the captured responses exactly', () => {
+    for (const [symbol, f] of Object.entries(FIXTURES)) {
+      expect(computeMarketActivity(f.pools, f.response1h.mint, '1h'), symbol).toEqual(f.response1h.activity);
+      expect(computeMarketActivity(f.pools, f.response24h.mint, '24h'), symbol).toEqual(f.response24h.activity);
+    }
+    // Three different readings: stable share with DLMM volume above its average; towards with volume below; away.
+    expect(FIXTURES['ONYC']!.response1h.activity!.movement).toMatchObject({ status: 'stable', dlmmVolumeTrend: 'above' });
+    expect(FIXTURES['NVDAx']!.response1h.activity!.movement).toMatchObject({ status: 'towards', dlmmVolumeTrend: 'below' });
+    expect(FIXTURES['TSLAx']!.response1h.activity!.movement).toMatchObject({ status: 'away', dlmmVolumeTrend: 'below' });
+  });
+
+  it('adds up in every timeframe: no pool twice, shares sum to one, buys plus sells equal volume', () => {
+    for (const [symbol, f] of Object.entries(FIXTURES)) {
+      const mint = f.response1h.mint;
+      expect(new Set(f.pools.map((p) => p.address)).size, symbol).toBe(f.pools.length);
+      // The asset is the quote token in many of its pools (other tokens are launched against it).
+      expect(f.pools.some((p) => p.quoteMint === mint) && f.pools.some((p) => p.baseMint === mint), symbol).toBe(true);
+      for (const tf of TIMEFRAMES) {
+        const a = computeMarketActivity(f.pools, mint, tf);
+        const label = `${symbol} ${tf}`;
+        const sum = (pick: (d: (typeof a.dexes)[number]) => number) => a.dexes.reduce((s, d) => s + pick(d), 0);
+        expect(sum((d) => d.volume), label).toBeCloseTo(a.totals.volume, 4);
+        expect(sum((d) => d.liquidityUsd), label).toBeCloseTo(a.totals.liquidityUsd, 4);
+        expect(sum((d) => d.buys), label).toBe(a.totals.buys);
+        expect(sum((d) => d.sells), label).toBe(a.totals.sells);
+        expect(sum((d) => d.pools), label).toBeLessThanOrEqual(a.pools);
+        if (a.totals.volume > 0) {
+          expect(sum((d) => d.share ?? 0), label).toBeCloseTo(1, 9);
+          // CoinGecko's buy and sell USD volume add up to the pool's volume, whichever side the asset is on.
+          expect(Math.abs(a.totals.buyUsd + a.totals.sellUsd - a.totals.volume), label).toBeLessThanOrEqual(a.totals.volume * 1e-6 + 0.01);
+        }
+        expect(a.meteora.dlmmCombined.volume, label).toBeCloseTo(a.meteora.dlmm.volume + a.meteora.dlmmPro.volume, 6);
+        expect(a.meteora.dlmmCombined.pools, label).toBe(a.meteora.dlmm.pools + a.meteora.dlmmPro.pools);
+        // The movement never depends on the selected timeframe.
+        expect(a.movement, label).toEqual(f.response1h.activity!.movement);
+      }
+      // No window contradicts the window that contains it.
+      const order: Timeframe[] = ['5m', '15m', '30m', '1h', '6h', '24h'];
+      for (const p of f.pools) for (let i = 1; i < order.length; i++) {
+        const [small, large] = [p.volume[order[i - 1]!], p.volume[order[i]!]];
+        if (small !== null && large !== null) expect(small, `${symbol} ${p.address} ${order[i]}`).toBeLessThanOrEqual(large * MOVEMENT.nestedRatio + MOVEMENT.nestedUsd);
+      }
+    }
+  });
+});
+
+// ---- Call budget ---------------------------------------------------------------------
+
+describe('CoinGecko call budget', () => {
+  const LANES = Object.keys(LANE_CEILING) as CallLane[];
+  function make(dailyCap: number, at = T0) {
+    const clock = { t: at };
+    const budget = new CallBudget({ dailyCap, now: () => clock.t, ratePerSec: 1_000, burst: 1_000, sleep: async () => undefined });
+    const spend = (n: number, lane: CallLane = 'price') => {
+      for (let i = 0; i < n; i++) budget.succeeded(lane, 'x');
+    };
+    const open = () => LANES.filter((l) => budget.allows(l)).sort();
+    return { clock, budget, spend, open };
+  }
+
+  it('reads COINGECKO_DAILY_CALLS within hard bounds', () => {
+    expect([dailyCallCap(undefined), dailyCallCap(''), dailyCallCap('abc'), dailyCallCap('0'), dailyCallCap('-5')]).toEqual(Array(5).fill(DEFAULT_DAILY_CALLS));
+    expect([dailyCallCap('100'), dailyCallCap('2000.4'), dailyCallCap(' 12000 '), dailyCallCap('9999999')]).toEqual([DAILY_CALLS_RANGE.min, 2_000, 12_000, DAILY_CALLS_RANGE.max]);
+    // The default leaves headroom under the plan's 500,000 monthly credits even in a 31-day month.
+    expect(DEFAULT_DAILY_CALLS * 31).toBeLessThan(500_000);
+  });
+
+  it('sheds the least valuable work first as the day’s spend nears the cap', () => {
+    const { budget, spend, open } = make(1_000);
+    spend(849);
+    expect(open()).toEqual([...LANES].sort());
+    spend(1);
+    expect(open()).toEqual(['crosscheck', 'pools_hot', 'price', 'usage', 'watch']);
+    expect(budget.blocked('discovery')).toBe('daily_cap');
+    spend(50);
+    expect(open()).toEqual(['pools_hot', 'price', 'usage']);
+    spend(50);
+    expect(open()).toEqual(['price', 'usage']);
+    spend(49);
+    expect(open()).toEqual(['price', 'usage']);
+    spend(1);
+    expect(open()).toEqual([]);
+    expect(budget.stats()).toMatchObject({ used: 1_000, dailyCap: 1_000, remainingToday: 0, byLane: { price: 1_000 } });
+  });
+
+  it('caps reader-driven work on its own, and refuses without counting a call', async () => {
+    const { budget, spend } = make(1_000);
+    spend(150, 'watch');
+    expect(budget.blocked('watch')).toBe('lane_cap');
+    expect(budget.allows('pools_hot')).toBe(true);
+    await expect(budget.acquire('watch')).rejects.toMatchObject({ name: 'CallBudgetError', lane: 'watch', reason: 'lane_cap' });
+    await expect(budget.acquire('watch')).rejects.toBeInstanceOf(CallBudgetError);
+    expect(budget.stats()).toMatchObject({ used: 150, refused: { watch: 2 } });
+    await budget.acquire('price');
+    expect(budget.stats().used).toBe(150); // acquiring is not spending: only an answered call is counted
+  });
+
+  it('counts per UTC day', () => {
+    const { clock, budget, spend } = make(1_000, Date.UTC(2026, 11, 5, 23, 59, 59));
+    spend(1_000);
+    expect(budget.allows('price')).toBe(false);
+    expect(budget.takeDirty()).toBe(true);
+    expect(budget.takeDirty()).toBe(false);
+    clock.t += 2_000;
+    expect(budget.allows('price')).toBe(true);
+    expect(budget.stats()).toMatchObject({ day: '2026-12-06', used: 0, byLane: {}, remainingToday: 1_000 });
+    expect(budget.takeDirty()).toBe(true);
+  });
+
+  it('keeps the day’s spend across a restart: restoring can neither reset the cap nor refill it', () => {
+    const first = make(1_000);
+    first.spend(700);
+    first.budget.succeeded('discovery', 'token_pools');
+    const stored = first.budget.snapshot();
+    expect(stored).toEqual({ day: '2026-12-05', used: 701, byLane: { price: 700, discovery: 1 }, byEndpoint: { x: 700, token_pools: 1 } });
+
+    const restarted = make(1_000);
+    restarted.budget.restore(stored);
+    expect(restarted.budget.stats()).toMatchObject({ used: 701, remainingToday: 299 });
+    // An older or smaller record, another day's, or garbage never lowers what is already counted.
+    restarted.budget.restore({ ...stored, used: 10 });
+    restarted.budget.restore({ ...stored, day: '2026-12-04', used: 5_000 });
+    restarted.budget.restore(null);
+    restarted.budget.restore({ day: '2026-12-05', used: Number.NaN, byLane: {}, byEndpoint: {} });
+    expect(restarted.budget.stats().used).toBe(701);
+  });
+
+  it('stops everything after a 429 until the reset time', async () => {
+    const { clock, budget } = make(1_000);
+    budget.rateLimited(60_000);
+    expect(LANES.map((l) => budget.blocked(l))).toEqual(LANES.map(() => 'paused'));
+    expect(budget.pausedUntil()).toBe(T0 + 60_000);
+    await expect(budget.acquire('price')).rejects.toMatchObject({ reason: 'paused' });
+    clock.t += 59_000;
+    expect(budget.allows('price')).toBe(false);
+    clock.t += 1_000;
+    expect(budget.allows('price')).toBe(true);
+    expect(budget.pausedUntil()).toBeNull();
+  });
+});
+
+// ---- Scripted CoinGecko ----------------------------------------------------------------
+
+interface RawSpec {
+  address: string;
+  dex: string;
+  base: string;
+  quote: string;
+  h24: number;
+  h1?: number;
+  reserve?: number;
+  buys1h?: number;
+  sells1h?: number;
+}
+
+/** A pool row in CoinGecko's shape (numbers as strings, ids prefixed with the network); `breakdown` as /pools/multi adds it. */
+function rawPool(s: RawSpec, breakdown: boolean): unknown {
+  const h1 = s.h1 ?? 0;
+  const per = (f: number) => ({ m5: '0', m15: '0', m30: '0', h1: String(h1 * f), h6: String(Math.max(h1, s.h24 / 4) * f), h24: String(s.h24 * f) });
+  return {
+    id: `solana_${s.address}`,
+    type: 'pool',
+    attributes: {
+      address: s.address,
+      name: 'A / B',
+      base_token_price_usd: '2.5',
+      quote_token_price_usd: '1.0',
+      reserve_in_usd: String(s.reserve ?? 1_000),
+      volume_usd: per(1),
+      ...(breakdown ? { buy_volume_usd: per(0.6), sell_volume_usd: per(0.4), net_buy_volume_usd: per(0.2) } : {}),
+      transactions: { m5: { buys: 0, sells: 0 }, h1: { buys: s.buys1h ?? 0, sells: s.sells1h ?? 0, buyers: 1, sellers: 1 }, h24: { buys: 10, sells: 10 } },
+    },
+    relationships: { base_token: { data: { id: `solana_${s.base}`, type: 'token' } }, quote_token: { data: { id: `solana_${s.quote}`, type: 'token' } }, dex: { data: { id: s.dex, type: 'dex' } } },
+  };
+}
+
+class FakeCoinGecko {
+  readonly requests: { kind: 'token_pools' | 'pools_multi' | 'onchain_price' | 'key' | 'other'; path: string; search: string; url: string; key: string | null; ids: string[] }[] = [];
+  /** mint → its pool pages, as the token-pools endpoint serves them. */
+  readonly pages = new Map<string, RawSpec[][]>();
+  /** address → what /pools/multi answers for it now. */
+  readonly rows = new Map<string, RawSpec>();
+  /** mint → CoinGecko's token-level 24h volume. */
+  readonly volumes = new Map<string, number>();
+  /** Answer every request with this status instead (an outage, or a 429 with Retry-After: 60). */
+  allStatus: number | null = null;
+  multiStatus = 200;
+
+  setPools(mint: string, pages: RawSpec[][]): void {
+    this.pages.set(mint, pages);
+    for (const p of pages.flat()) this.rows.set(p.address, p);
+  }
+
+  of(kind: FakeCoinGecko['requests'][number]['kind']) {
+    return this.requests.filter((r) => r.kind === kind);
+  }
+
+  readonly fetch: FetchFn = async (url, init) => {
+    const u = new URL(url);
+    const path = u.pathname.replace(/^\/api\/v3/, '');
+    const key = (init?.headers as Record<string, string> | undefined)?.['x-cg-pro-api-key'] ?? null;
+    const record = (kind: FakeCoinGecko['requests'][number]['kind'], ids: string[] = []) => this.requests.push({ kind, path, search: u.search, url, key, ids });
+    const pools = /^\/onchain\/networks\/solana\/tokens\/([^/]+)\/pools$/.exec(path);
+    const multi = /^\/onchain\/networks\/solana\/pools\/multi\/(.+)$/.exec(path);
+    const price = /^\/onchain\/simple\/networks\/solana\/token_price\/(.+)$/.exec(path);
+    if (pools) record('token_pools', [pools[1]!]);
+    else if (multi) record('pools_multi', multi[1]!.split(','));
+    else if (price) record('onchain_price', price[1]!.split(','));
+    else record(path === '/key' ? 'key' : 'other');
+    if (this.allStatus !== null) return new Response('{}', { status: this.allStatus, headers: this.allStatus === 429 ? { 'retry-after': '60' } : {} });
+    if (pools) {
+      const pages = this.pages.get(pools[1]!);
+      if (!pages) return new Response('{"errors":[{"status":"404","title":"Not Found"}]}', { status: 404 });
+      return Response.json({ data: (pages[Number(u.searchParams.get('page') ?? '1') - 1] ?? []).map((s) => rawPool(s, false)) });
+    }
+    if (multi) {
+      if (this.multiStatus !== 200) return new Response('{}', { status: this.multiStatus });
+      return Response.json({ data: multi[1]!.split(',').map((a) => this.rows.get(a)).filter((s): s is RawSpec => s !== undefined).map((s) => rawPool(s, true)) });
+    }
+    if (price) {
+      const known = price[1]!.split(',').filter((m) => this.volumes.has(m));
+      const map = (f: (m: string) => string) => Object.fromEntries(known.map((m) => [m, f(m)]));
+      return Response.json({ data: { id: 'x', type: 'simple_token_price', attributes: { token_prices: map(() => '1.0'), h24_volume_usd: map((m) => String(this.volumes.get(m))), h24_price_change_percentage: map(() => '0.5'), total_reserve_in_usd: map(() => '100000') } } });
+    }
+    if (path === '/key') return Response.json({ plan: 'Analyst', rate_limit_request_per_minute: 500, monthly_call_credit: 500_000, current_total_monthly_calls: 4_321, current_remaining_monthly_calls: 495_679 });
+    return new Response('not found', { status: 404 });
+  };
+}
+
+function rig(opts: { dailyCap?: number; apiKey?: string | null; log?: Logger } = {}) {
+  const cg = new FakeCoinGecko();
+  const clock = { t: T0 };
+  const now = () => clock.t;
+  const budget = new CallBudget({ dailyCap: opts.dailyCap ?? 5_000, now, ratePerSec: 1_000, burst: 1_000, sleep: async () => undefined });
+  const client = new CoinGeckoClient({ http: createHttpClient(opts.log ?? silentLogger, cg.fetch, async () => undefined), apiKey: opts.apiKey === undefined ? KEY : opts.apiKey, budget, now });
+  const service = new MarketActivityService({ client, log: opts.log ?? silentLogger, now });
+  /** Run slices at the current instant until nothing is left to do; returns the upstream requests made. */
+  const settle = async (): Promise<number> => {
+    const before = cg.requests.length;
+    for (let i = 0; i < 40; i++) {
+      const r = await service.runSlice(clock.t + 20_000);
+      if (r.calls === 0 || r.stoppedBy !== null) break;
+    }
+    return cg.requests.length - before;
+  };
+  return { cg, clock, budget, client, service, settle };
+}
+
+const spec = (label: string, dex: string, h24: number, o: Partial<RawSpec> & { mint: string }): RawSpec => {
+  const { mint, ...rest } = o;
+  return { address: addr(`cg-pool-${label}`), dex, base: mint, quote: USDC, h24, ...rest };
+};
+const many = (prefix: string, n: number, dex: string, h24: number, mint: string): RawSpec[] => Array.from({ length: n }, (_, i) => spec(`${prefix}-${String(i).padStart(3, '0')}`, dex, h24, { mint }));
+
+// ---- Client ---------------------------------------------------------------------------
+
+describe('CoinGecko client', () => {
+  const A = addr('cgc-a');
+  const B = addr('cgc-b');
+
+  it('sends the key in a header only, asks for pools by 24h volume, and never retries on its own', async () => {
+    const { cg, client, budget } = rig();
+    cg.setPools(A, [many('c1', 20, 'orca', 100, A), many('c2', 3, 'orca', 50, A)]);
+    const page1 = await client.tokenPools(A, 1, 'discovery');
+    const page2 = await client.tokenPools(A, 2, 'discovery');
+    expect([page1.pools.length, page1.full, page2.pools.length, page2.full]).toEqual([20, true, 3, false]);
+    expect(cg.requests.map((r) => r.url)).toEqual([
+      `${COINGECKO_BASE}/onchain/networks/solana/tokens/${A}/pools?sort=h24_volume_usd_desc&page=1`,
+      `${COINGECKO_BASE}/onchain/networks/solana/tokens/${A}/pools?sort=h24_volume_usd_desc&page=2`,
+    ]);
+    expect(cg.requests.every((r) => r.key === KEY && !r.url.includes(KEY))).toBe(true);
+    expect(budget.stats()).toMatchObject({ used: 2, byLane: { discovery: 2 }, byEndpoint: { token_pools: 2 } });
+    // A token CoinGecko does not know has no pools (and no error).
+    expect(await client.tokenPools(B, 1, 'discovery')).toEqual({ pools: [], full: false });
+    await expect(client.tokenPools('not-a-mint', 1, 'discovery')).rejects.toThrow('invalid mint');
+    expect(cg.requests.length).toBe(3);
+
+    // One attempt per call: a failure costs no credit and is not repeated behind the schedule's back.
+    cg.allStatus = 500;
+    await expect(client.tokenPools(A, 1, 'discovery')).rejects.toThrow();
+    expect(cg.requests.length).toBe(4);
+    expect(budget.stats()).toMatchObject({ used: 3, failedAttempts: 1 });
+  });
+
+  it('reads pools 50 a call with the buy / sell breakdown, each address once', async () => {
+    const { cg, client } = rig();
+    const specs = many('m', 60, 'meteora', 100, A);
+    cg.setPools(A, [specs]);
+    const rows = await client.poolsMulti([...specs.map((s) => s.address), specs[0]!.address, 'not-an-address'], 'pools_hot');
+    expect(rows.length).toBe(POOLS_PER_CALL);
+    expect(cg.requests.length).toBe(1);
+    expect(cg.requests[0]).toMatchObject({ kind: 'pools_multi', search: '?include_volume_breakdown=true', key: KEY });
+    expect(new Set(cg.requests[0]!.ids).size).toBe(50);
+    expect(rows[0]).toMatchObject({ dexId: 'meteora', baseMint: A, quoteMint: USDC, basePriceUsd: 2.5, quotePriceUsd: 1, reserveUsd: 1_000, at: T0 });
+    expect(rows[0]!.volume['24h']).toBe(100);
+    expect(rows[0]!.buyUsd['24h']! + rows[0]!.sellUsd['24h']!).toBeCloseTo(100, 9);
+    expect(poolBatches(specs.map((s) => s.address)).map((b) => b.length)).toEqual([50, 10]);
+    expect(await client.poolsMulti([], 'pools_hot')).toEqual([]);
+    expect(cg.requests.length).toBe(1);
+  });
+
+  it('normalises a pool row and rejects what it cannot trust', () => {
+    const good = rawPool({ address: addr('n-pool'), dex: 'meteora-dlmm-pro', base: A, quote: USDC, h24: 800, h1: 40, reserve: 1234.5, buys1h: 7, sells1h: 3 }, true);
+    const p = normalizePool(good, 42)!;
+    expect(p).toMatchObject({ address: addr('n-pool'), dexId: 'meteora-dlmm-pro', baseMint: A, quoteMint: USDC, reserveUsd: 1234.5, at: 42 });
+    expect(p.volume).toMatchObject({ '5m': 0, '1h': 40, '24h': 800 });
+    expect([p.buys['1h'], p.sells['1h'], p.buys['15m'], p.buyUsd['1h'], p.sellUsd['1h']]).toEqual([7, 3, null, 24, 16]);
+
+    const edit = (f: (row: { attributes: Record<string, unknown>; relationships: Record<string, { data: { id: string } }> }) => void) => {
+      const row = JSON.parse(JSON.stringify(good)) as { attributes: Record<string, unknown>; relationships: Record<string, { data: { id: string } }> };
+      f(row);
+      return normalizePool(row, 1);
+    };
+    // Missing or negative figures are unknown, never zero.
+    const sparse = edit((r) => {
+      r.attributes['volume_usd'] = { h1: '-5', h24: null };
+      r.attributes['reserve_in_usd'] = null;
+      delete r.attributes['buy_volume_usd'];
+    })!;
+    expect([sparse.volume['1h'], sparse.volume['24h'], sparse.volume['5m'], sparse.reserveUsd, sparse.buyUsd['1h']]).toEqual([null, null, null, null, null]);
+    // Not a Solana pool row.
+    expect(edit((r) => (r.attributes['address'] = '0xabc'))).toBeNull();
+    expect(edit((r) => (r.relationships['base_token']!.data.id = 'eth_0xabc'))).toBeNull();
+    expect(normalizePool({ attributes: {} }, 1)).toBeNull();
+    expect(normalizePool(null, 1)).toBeNull();
+  });
+
+  it('parses token-level prices, coin-level prices and the usage counters', async () => {
+    const clock = { t: T0 };
+    const urls: string[] = [];
+    const fetchFn: FetchFn = async (url) => {
+      urls.push(url);
+      if (url.includes('/onchain/simple/')) return Response.json({ data: { attributes: { token_prices: { [A]: '1.5', [B]: null, [OTHER]: '9' }, h24_volume_usd: { [A]: '1000.5' }, h24_price_change_percentage: { [A]: '-2.5' }, total_reserve_in_usd: { [A]: '50000' } } } });
+      if (url.includes('/simple/token_price/solana')) return Response.json({ [A]: { usd: 2.5, last_updated_at: 1_796_470_000 }, [B]: { usd: null }, [OTHER]: { usd: 1 } });
+      return Response.json({ plan: 'Analyst', rate_limit_request_per_minute: 500, monthly_call_credit: 500_000, current_total_monthly_calls: 10, current_remaining_monthly_calls: 499_990 });
+    };
+    const budget = new CallBudget({ now: () => clock.t, ratePerSec: 1_000, burst: 1_000 });
+    const client = new CoinGeckoClient({ http: createHttpClient(silentLogger, fetchFn, async () => undefined), apiKey: KEY, budget, now: () => clock.t });
+
+    const onchain = await client.onchainPrices([A, B, A, 'junk'], 'price');
+    // Only what was asked for; a token without an active pool has no price (not zero).
+    expect([...onchain.keys()]).toEqual([A, B]);
+    expect(onchain.get(A)).toEqual({ priceUsd: 1.5, volume24hUsd: 1000.5, change24hPct: -2.5, reserveUsd: 50_000 });
+    expect(onchain.get(B)).toEqual({ priceUsd: null, volume24hUsd: null, change24hPct: null, reserveUsd: null });
+    expect(urls[0]).toBe(`${COINGECKO_BASE}/onchain/simple/networks/solana/token_price/${A},${B}?include_24hr_vol=true&include_24hr_price_change=true&include_total_reserve_in_usd=true`);
+
+    const coin = await client.coinPrices([A, B], 'crosscheck');
+    expect(coin.get(A)).toEqual({ priceUsd: 2.5, updatedAt: 1_796_470_000_000 });
+    expect(coin.get(B)).toEqual({ priceUsd: null, updatedAt: null });
+    expect(coin.has(OTHER)).toBe(false);
+
+    expect(await client.keyUsage()).toEqual({ plan: 'Analyst', ratePerMinute: 500, monthlyCredit: 500_000, usedThisMonth: 10, remainingThisMonth: 499_990 });
+    expect(budget.stats()).toMatchObject({ used: 3, byLane: { price: 1, crosscheck: 1, usage: 1 }, byEndpoint: { onchain_price: 1, coin_price: 1, key: 1 } });
+    expect(urls.every((u) => !u.includes(KEY))).toBe(true);
+  });
+
+  it('makes no request without a key, and none while paused after a 429', async () => {
+    const off = rig({ apiKey: null });
+    expect(off.client.configured).toBe(false);
+    await expect(off.client.tokenPools(A, 1, 'discovery')).rejects.toBeInstanceOf(CoinGeckoUnconfiguredError);
+    await expect(off.client.keyUsage()).rejects.toBeInstanceOf(CoinGeckoUnconfiguredError);
+    expect(await off.service.runSlice(T0 + 20_000)).toEqual({ calls: 0, stoppedBy: 'not_configured' });
+    expect(off.cg.requests.length).toBe(0);
+
+    const { cg, client, budget, clock } = rig();
+    cg.allStatus = 429;
+    await expect(client.keyUsage()).rejects.toBeInstanceOf(RateLimitedError);
+    expect(budget.pausedUntil()).toBe(T0 + 60_000);
+    cg.allStatus = null;
+    await expect(client.keyUsage()).rejects.toBeInstanceOf(CallBudgetError);
+    expect(cg.requests.length).toBe(1);
+    expect(budget.stats().used).toBe(0); // a 429 costs no credit
+    clock.t += 60_000;
+    expect((await client.keyUsage()).plan).toBe('Analyst');
+  });
+
+  it('never writes the key to a log line', async () => {
+    const lines: string[] = [];
+    const record = (event: string, fields?: LogFields) => void lines.push(JSON.stringify({ event, ...fields }));
+    const log: Logger = { debug: record, info: record, warn: record, error: record, child: () => log };
+    const { cg, service } = rig({ log });
+    service.setAssets([A, B]);
+    cg.allStatus = 500;
+    await service.runSlice(T0 + 20_000);
+    cg.allStatus = 429;
+    await service.runSlice(T0 + 20_000);
+    expect(cg.requests.length).toBeGreaterThan(0);
+    expect(lines.length).toBeGreaterThan(0);
+    expect(lines.join('\n')).not.toContain(KEY);
+    expect(JSON.stringify(service.diagnostics())).not.toContain(KEY);
+  });
+});
+
+// ---- Collector ------------------------------------------------------------------------
+
+describe('market activity collector', () => {
+  const A = addr('col-a');
+  const B = addr('col-b');
+  const C = addr('col-c');
+  const D = addr('col-d');
+  const E = addr('col-e');
+
+  /** Five assets, one per paging rule. */
+  function script(cg: FakeCoinGecko) {
+    const a1 = many('a1', 20, 'orca', 1_000, A);
+    const small = spec('a-small', 'orca', 10, { mint: A });
+    const damm = spec('a-damm', 'meteora-damm-v2', 5, { mint: A });
+    const stranger = spec('a-stranger', 'orca', 9_999, { mint: OTHER });
+    // Page 2 is not full: the last page. It repeats a page-1 pool and carries a pool of another token.
+    cg.setPools(A, [a1, [...many('a2', 4, 'raydium-clmm', 500, A), small, damm, a1[0]!, stranger]]);
+    // One pool holds everything: a further full page could add less than 0.2 %.
+    cg.setPools(B, [[spec('b-big', 'raydium-clmm', 1_000_000, { mint: B }), ...many('b1', 19, 'pump-fun', 1, B)]]);
+    // Sorted by volume, the first idle pool ends the list.
+    cg.setPools(C, [[...many('c1', 10, 'orca', 100, C), ...many('c0', 10, 'pump-fun', 0, C)]]);
+    // Hundreds of evenly small pools: five pages are read and the rest is declared.
+    cg.setPools(D, Array.from({ length: 7 }, (_, i) => many(`d${i}`, 20, 'pump-fun', 1_000, D)));
+    // E: unknown to CoinGecko (404).
+    cg.volumes.set(A, 22_015);
+    return { small, damm, stranger };
+  }
+
+  it('discovers by 24h volume until the rest cannot matter, tracks what holds the volume, and refreshes it', async () => {
+    const { cg, service, settle, budget } = rig();
+    const { small, damm, stranger } = script(cg);
+    service.setUniverse([A, B, C, D, E]);
+    service.setAssets([A, B, C, D, E]);
+    expect(service.snapshot(A)).toMatchObject({ status: 'pending', pools: [], discoveredAt: null });
+    await settle();
+
+    // Pages read per asset, in the owner's order: A 2 (short page), B 1 (tail), C 1 (idle pool), D 5 (the limit), E 1 (unknown).
+    expect(cg.of('token_pools').map((r) => `${[A, B, C, D, E].indexOf(r.ids[0]!)}${r.search.slice(-7)}`)).toEqual(['0&page=1', '0&page=2', '1&page=1', '2&page=1', '3&page=1', '3&page=2', '3&page=3', '3&page=4', '3&page=5', '4&page=1']);
+
+    const a = service.snapshot(A);
+    // 26 traded pools seen once each; the $10 pool beyond 99.5 % of the volume is not tracked, the $5 Meteora pool is.
+    expect(a).toMatchObject({ status: 'ready', discoveredPools: 26, truncated: false, discoveredAt: T0, tokenVolume24h: { usd: 22_015, at: T0 } });
+    expect(a.pools.length).toBe(25);
+    const tracked = new Set(a.pools.map((p) => p.address));
+    expect([tracked.has(small.address), tracked.has(damm.address), tracked.has(stranger.address)]).toEqual([false, true, false]);
+    expect(new Set(a.pools.map((p) => p.address)).size).toBe(25);
+
+    expect(service.snapshot(B)).toMatchObject({ status: 'ready', discoveredPools: 20, truncated: false });
+    expect(service.snapshot(B).pools.length).toBe(ACTIVITY_TIMING.minPools);
+    expect(service.snapshot(C)).toMatchObject({ status: 'ready', discoveredPools: 10 });
+    expect(service.snapshot(C).pools.every((p) => (p.volume['24h'] ?? 0) > 0)).toBe(true);
+    expect(service.snapshot(D)).toMatchObject({ status: 'ready', discoveredPools: 100, truncated: true });
+    expect(service.snapshot(D).pools.length).toBe(100);
+    expect(service.snapshot(E)).toMatchObject({ status: 'no_pools', pools: [], discoveredPools: 0, discoveredAt: T0 });
+
+    // Every tracked pool was re-read with the buy / sell breakdown, at most 50 a call, none twice in a call.
+    const multi = cg.of('pools_multi');
+    expect(multi.every((r) => r.ids.length <= POOLS_PER_CALL && new Set(r.ids).size === r.ids.length)).toBe(true);
+    expect(new Set(multi.flatMap((r) => r.ids)).size).toBe(25 + 3 + 10 + 100);
+    expect(a.pools.every((p) => p.buyUsd['24h'] !== null)).toBe(true);
+    // The coverage reference: one call for every asset held, not one per asset. The account counters: once.
+    expect(cg.of('onchain_price').map((r) => r.ids.length)).toEqual([5]);
+    expect(cg.of('key').length).toBe(1);
+    expect(cg.requests.every((r) => r.key === KEY && !r.url.includes(KEY))).toBe(true);
+    expect(budget.stats().used).toBe(cg.requests.length);
+
+    // Nothing more to do: no request until something is due.
+    expect(await settle()).toBe(0);
+    const d = service.diagnostics();
+    expect(d.assets).toMatchObject({ total: 5, listed: 5, discovered: 5, withoutPools: 1, truncated: 1, discoveryDue: 0 });
+    expect(d).toMatchObject({ configured: true, discoveries: 5, discoveryFailures: 0, refreshFailures: 0, account: { plan: 'Analyst', remainingThisMonth: 495_679 } });
+    expect(d.pools.tracked).toBe(138);
+    expect(d.coverage).toMatchObject({ assets: 1 });
+    expect(d.coverage.min).toBeCloseTo(22_005 / 22_015, 9);
+
+    // The token-market view: covered volume per timeframe, only once every pool is refreshed.
+    expect(service.coveredVolumes(A)).toMatchObject({ pools: 25, oldestAt: T0, volume: { '24h': 22_005, '5m': 0 } });
+    expect(service.coveredVolumes(E)).toBeNull();
+  });
+
+  it('refreshes busy pools every 2 minutes, quiet ones every 15, an opened asset’s every 30 seconds, and re-discovers every 2 hours', async () => {
+    const { cg, clock, service, settle, budget } = rig();
+    const hot = spec('s-hot', 'meteora', 50_000, { mint: A, h1: 5_000 });
+    const quiet = spec('s-quiet', 'orca', 100, { mint: A, h1: 0 });
+    cg.setPools(A, [[hot, quiet]]);
+    cg.volumes.set(A, 50_100);
+    service.setUniverse([A]);
+    service.setAssets([A]);
+    expect(await settle()).toBe(4); // coverage reference, discovery, first refresh, account counters
+    const multiIds = () => cg.of('pools_multi').map((r) => [...r.ids].sort());
+
+    clock.t = T0 + 119_000;
+    expect(await settle()).toBe(0);
+    clock.t = T0 + 121_000;
+    expect(await settle()).toBe(1);
+    expect(multiIds().at(-1)).toEqual([hot.address]);
+    expect(service.snapshot(A).pools.map((p) => p.at).sort()).toEqual([T0, T0 + 121_000]);
+
+    // 15 minutes on, the quiet pool is due too: it rides in the same call as the busy one.
+    clock.t = T0 + 901_000;
+    await settle();
+    expect(multiIds().at(-1)).toEqual([hot.address, quiet.address].sort());
+    expect(cg.of('token_pools').length).toBe(1); // coverage is fine: no early re-discovery
+
+    // A reader opens the asset: its pools are refreshed every 30 seconds for a while, on the reader lane.
+    const before = cg.requests.length;
+    expect(service.watch(A)).toBe(true);
+    expect(cg.requests.length).toBe(before); // opening the panel is never a call
+    clock.t += 29_000;
+    expect(await settle()).toBe(0);
+    clock.t += 2_000;
+    expect(await settle()).toBe(1);
+    expect(multiIds().at(-1)).toEqual([hot.address, quiet.address].sort());
+    expect(budget.stats().byLane.watch).toBe(1);
+    // …and stops being prioritised 90 seconds after the last request for it.
+    clock.t += 100_000;
+    await settle();
+    expect(budget.stats().byLane.watch).toBe(1);
+
+    clock.t = T0 + ACTIVITY_TIMING.discoveryMs + 1_000;
+    await settle();
+    expect(cg.of('token_pools').length).toBe(2);
+    expect(service.snapshot(A)).toMatchObject({ status: 'ready', discoveredAt: T0 + ACTIVITY_TIMING.discoveryMs + 1_000 });
+  });
+
+  it('keeps one snapshot of a pool shared by two assets, read from each asset’s side', async () => {
+    const { cg, service, settle } = rig();
+    const pair = spec('pair', 'meteora', 1_000, { mint: A, quote: B, h1: 200, buys1h: 7, sells1h: 3 });
+    cg.setPools(A, [[pair, spec('a-usdc', 'orca', 500, { mint: A, h1: 100 })]]);
+    cg.setPools(B, [[pair, spec('b-usdc', 'orca', 400, { mint: B, h1: 50 })]]);
+    service.setUniverse([A, B]);
+    service.setAssets([A, B]);
+    await settle();
+    expect(service.diagnostics().pools).toMatchObject({ tracked: 3, shared: 1 });
+    expect(cg.of('pools_multi').every((r) => r.ids.filter((id) => id === pair.address).length <= 1)).toBe(true);
+
+    const fromA = computeMarketActivity(service.snapshot(A).pools, A, '1h');
+    const fromB = computeMarketActivity(service.snapshot(B).pools, B, '1h');
+    const meteora = (a: typeof fromA) => a.dexes.find((d) => d.dexId === 'meteora')!;
+    // In the pair A is the base token and B the quote token: buying A there is selling B.
+    expect(meteora(fromA)).toMatchObject({ volume: 200, buys: 7, sells: 3 });
+    expect(meteora(fromB)).toMatchObject({ volume: 200, buys: 3, sells: 7 });
+    expect([meteora(fromA).buyUsd, meteora(fromA).sellUsd, meteora(fromB).buyUsd, meteora(fromB).sellUsd].map((n) => Math.round(n))).toEqual([120, 80, 80, 120]);
+    expect([fromA.totals.volume, fromB.totals.volume]).toEqual([300, 250]);
+
+    // Dropping one owner keeps the pool for the other.
+    service.setAssets([B]);
+    expect(service.diagnostics().pools).toMatchObject({ tracked: 2, shared: 0 });
+    expect(service.snapshot(B).pools.length).toBe(2);
+    expect(service.snapshot(A).status).toBe('pending');
+  });
+
+  it('keeps the last good figures, with their age, when CoinGecko fails; and recovers', async () => {
+    const { cg, clock, service, settle, budget } = rig();
+    const hot = spec('f-hot', 'meteora', 50_000, { mint: A, h1: 5_000 });
+    cg.setPools(A, [[hot, spec('f-quiet', 'orca', 100, { mint: A })]]);
+    service.setAssets([A]);
+    await settle();
+    const held = JSON.stringify(service.snapshot(A));
+    const used = budget.stats().used;
+
+    cg.multiStatus = 500;
+    cg.rows.set(hot.address, { ...hot, h1: 9_000 });
+    clock.t = T0 + 121_000;
+    // One attempt, then the pool waits twice its interval: a failing provider is not hammered.
+    expect(await settle()).toBe(1);
+    expect(await settle()).toBe(0);
+    expect(JSON.stringify(service.snapshot(A))).toBe(held);
+    expect(budget.stats()).toMatchObject({ used, failedAttempts: 1 });
+    expect(service.diagnostics()).toMatchObject({ refreshFailures: 1, lastFailure: { what: 'pools_hot', at: T0 + 121_000 } });
+
+    // The API says how old the figures are instead of presenting them as current.
+    const view = (now: number) => marketActivityResponse({ mint: A, symbol: 'A' }, '1h', { enabled: true, known: true, now, snapshot: service.snapshot(A) });
+    expect(view(T0 + 121_000)).toMatchObject({ status: 'ok', stale: false });
+    expect(view(T0 + ACTIVITY_STALE_MS + 1)).toMatchObject({ status: 'ok', stale: true, activity: { asOf: { oldest: T0, newest: T0 } } });
+
+    cg.multiStatus = 200;
+    clock.t = T0 + 239_000;
+    expect(await settle()).toBe(0);
+    clock.t = T0 + 241_000;
+    expect(await settle()).toBe(1);
+    expect(service.snapshot(A).pools.find((p) => p.address === hot.address)).toMatchObject({ at: T0 + 241_000, volume: { '1h': 9_000 } });
+  });
+
+  it('stops after three failed attempts in an outage, and at once on a 429, without blanking anything', async () => {
+    const down = rig();
+    script(down.cg);
+    down.service.setAssets([A, B, C, D, E]);
+    down.cg.allStatus = 500;
+    expect(await down.service.runSlice(T0 + 20_000)).toEqual({ calls: 3, stoppedBy: 'paused' });
+    expect(await down.service.runSlice(T0 + 20_000)).toEqual({ calls: 0, stoppedBy: 'paused' });
+    expect(down.cg.requests.length).toBe(3);
+    expect(down.service.snapshot(A).status).toBe('pending');
+    down.cg.allStatus = null;
+    down.clock.t += 10_001;
+    expect(await down.settle()).toBeGreaterThan(10);
+    expect(down.service.snapshot(A).status).toBe('ready');
+
+    const limited = rig();
+    script(limited.cg);
+    limited.service.setAssets([A]);
+    await limited.settle();
+    const held = JSON.stringify(limited.service.snapshot(A));
+    limited.cg.allStatus = 429;
+    limited.clock.t = T0 + 901_000;
+    const before = limited.cg.requests.length;
+    expect(await limited.service.runSlice(limited.clock.t + 20_000)).toEqual({ calls: 1, stoppedBy: 'paused' });
+    limited.clock.t += 59_000;
+    expect(await limited.settle()).toBe(0);
+    expect(limited.cg.requests.length).toBe(before + 1);
+    expect(JSON.stringify(limited.service.snapshot(A))).toBe(held);
+    limited.cg.allStatus = null;
+    limited.clock.t += 1_000;
+    expect(await limited.settle()).toBeGreaterThan(0);
+  });
+
+  it('never spends past the daily cap: work stops lane by lane, what is held stays, and the next UTC day resumes', async () => {
+    const { cg, clock, service, settle, budget } = rig({ dailyCap: 10 });
+    script(cg);
+    service.setAssets([A, B, C, D, E]);
+    await settle();
+    expect(cg.requests.length).toBeLessThanOrEqual(10);
+    expect(budget.stats()).toMatchObject({ used: cg.requests.length, dailyCap: 10 });
+    // Discovery was cut off part-way through the fourth asset: it is not shown half-discovered.
+    expect([A, B, C].map((m) => service.snapshot(m).status)).toEqual(['ready', 'ready', 'ready']);
+    expect(service.snapshot(A).pools.length).toBe(25);
+    expect([D, E].map((m) => service.snapshot(m).status)).toEqual(['pending', 'pending']);
+    expect(budget.stats().refused.discovery).toBeGreaterThanOrEqual(1);
+
+    // Hours later, still the same day: everything is due, nothing is sent beyond the cap.
+    clock.t = T0 + 6 * 3_600_000;
+    await settle();
+    expect(cg.requests.length).toBeLessThanOrEqual(10);
+    expect(service.snapshot(A).pools.length).toBe(25);
+
+    const spent = cg.requests.length;
+    clock.t = T0 + 13 * 3_600_000; // 01:00 UTC the next day
+    await settle();
+    expect(cg.requests.length).toBeGreaterThan(spent);
+    expect(budget.stats()).toMatchObject({ day: '2026-12-06' });
+    expect(budget.stats().used).toBeLessThanOrEqual(10);
+  });
+
+  it('opens only verified assets on request, never calls for a request itself, and forgets an unlisted asset nobody looks at', async () => {
+    const { cg, clock, service, settle, budget } = rig();
+    script(cg);
+    const W = addr('col-w');
+    cg.setPools(W, [[spec('w-1', 'meteora', 700, { mint: W, h1: 70 }), spec('w-2', 'orca', 300, { mint: W, h1: 30 })]]);
+    service.setUniverse([A, W]);
+    service.setAssets([A]);
+    await settle();
+    const before = cg.requests.length;
+
+    // A mint outside Solume's verified assets: nothing is created, nothing will ever be fetched for it.
+    expect(service.watch(addr('col-unknown'))).toBe(false);
+    expect(service.watch(B)).toBe(false);
+    expect(service.snapshot(B).status).toBe('pending');
+    // A verified asset that is not listed: held while someone looks.
+    expect(service.watch(W)).toBe(true);
+    expect(service.snapshot(W).status).toBe('pending');
+    expect(cg.requests.length).toBe(before);
+    expect(service.diagnostics().assets).toMatchObject({ total: 2, listed: 1, watched: 1 });
+
+    await settle();
+    expect(service.snapshot(W)).toMatchObject({ status: 'ready', discoveredPools: 2 });
+    expect(service.snapshot(W).pools.length).toBe(2);
+    expect(cg.of('token_pools').map((r) => r.ids[0])).not.toContain(B);
+    // Its discovery and first refresh were paid from the reader lane, which has its own ceiling.
+    expect(budget.stats().byLane.watch).toBe(2);
+
+    clock.t += ACTIVITY_TIMING.transientTtlMs + 1_000;
+    await settle();
+    expect(service.diagnostics().assets).toMatchObject({ total: 1, listed: 1 });
+    expect(service.snapshot(W).status).toBe('pending');
+    expect(service.diagnostics().pools.tracked).toBe(25);
+    expect(service.snapshot(A).status).toBe('ready');
+  });
+
+  it('re-discovers early when tracked pools stop covering the token’s volume, and keeps a pool whose identity changed', async () => {
+    const { cg, clock, service, settle } = rig();
+    const only = spec('r-only', 'meteora', 1_000, { mint: A, h1: 10 });
+    cg.setPools(A, [[only]]);
+    cg.volumes.set(A, 1_000);
+    service.setAssets([A]);
+    await settle();
+    expect(service.diagnostics().coverage.min).toBeCloseTo(1, 9);
+
+    // A new pool starts taking most of the volume: coverage of CoinGecko's token-level volume drops to 10 %.
+    const newcomer = spec('r-new', 'raydium-clmm', 9_000, { mint: A, h1: 900 });
+    cg.setPools(A, [[newcomer, only]]);
+    cg.volumes.set(A, 10_000);
+    clock.t = T0 + 16 * 60_000;
+    await settle();
+    expect(cg.of('token_pools').length).toBe(2); // 16 minutes in, not 2 hours
+    expect(service.snapshot(A).pools.map((p) => p.address).sort()).toEqual([newcomer.address, only.address].sort());
+    expect(service.diagnostics().coverage.min).toBeCloseTo(1, 9);
+    expect(await settle()).toBe(0);
+
+    // A row for the same address that claims another DEX is not this pool's data: the held snapshot stays.
+    cg.rows.set(only.address, { ...only, dex: 'orca', h24: 123_456 });
+    clock.t += 16 * 60_000;
+    const before = cg.of('pools_multi').length;
+    await settle();
+    expect(cg.of('pools_multi').length - before).toBeLessThanOrEqual(2); // asked once (twice with the early re-discovery), never in a loop
+    const kept = service.snapshot(A).pools.find((p) => p.address === only.address);
+    if (kept) expect(kept).toMatchObject({ dexId: 'meteora', volume: { '24h': 1_000 } });
+    expect(service.diagnostics().identityMismatches).toBeGreaterThanOrEqual(1);
+  });
+
+  it('uses a token-level volume supplied from elsewhere instead of calling for it', async () => {
+    const { cg, clock, service, settle } = rig();
+    cg.setPools(A, [[spec('n-1', 'meteora', 1_000, { mint: A })]]);
+    cg.volumes.set(A, 777);
+    service.setAssets([A]);
+    service.noteTokenVolume(A, 5_000, T0);
+    service.noteTokenVolume(addr('col-not-held'), 1, T0);
+    await settle();
+    expect(cg.of('onchain_price').length).toBe(0);
+    expect(service.snapshot(A).tokenVolume24h).toEqual({ usd: 5_000, at: T0 });
+    // An unusable figure is ignored, not stored.
+    service.noteTokenVolume(A, Number.NaN, T0 + 1);
+    service.noteTokenVolume(A, null, T0 + 2);
+    expect(service.snapshot(A).tokenVolume24h).toEqual({ usd: 5_000, at: T0 });
+    // If that feed stops, the collector asks for the reference itself.
+    clock.t = T0 + ACTIVITY_TIMING.tokenVolumeMs * 2 + 2_000;
+    await settle();
+    expect(cg.of('onchain_price').length).toBe(1);
+    expect(service.snapshot(A).tokenVolume24h).toEqual({ usd: 777, at: clock.t });
+  });
+});
+
+// ---- API ------------------------------------------------------------------------------
+
+describe('GET /api/assets/:mint/activity', () => {
+  beforeEach(resetDb);
+
+  const F = FIXTURES['NVDAx']!;
+  const MINT = F.response1h.mint;
+  const ON = { MARKET_ACTIVITY: 'on', COINGECKO_API_KEY: 'test-key-never-sent' };
+  const path = (mint = MINT, query = '?timeframe=1h') => `/api/assets/${mint}/activity${query}`;
+
+  const snapshot = (over: Partial<ActivitySnapshot> = {}): ActivitySnapshot => ({
+    status: 'ready',
+    pools: F.pools,
+    discoveredAt: F.response1h.coverage!.discoveredAt,
+    discoveredPools: F.response1h.coverage!.discoveredPools,
+    truncated: F.response1h.coverage!.truncated,
+    tokenVolume24h: { usd: F.response1h.coverage!.tokenVolume24h!, at: F.response1h.generatedAt },
+    ...over,
+  });
+
+  async function setup(held: (mint: string) => HeldActivity) {
+    await syncRwaSources(testContext({ sources: [staticSource('rwa:issuer', 'first_party', [rwaAsset(MINT, 'NVDAx')])] }));
+    const asked: string[] = [];
+    const app = createApp({
+      live: () => liveCore(),
+      activity: () => ({
+        marketActivity: async (mint) => {
+          asked.push(mint);
+          return held(mint);
+        },
+      }),
+    });
+    const get = async <T>(p: string, vars: Record<string, string> = {}): Promise<{ status: number; body: T; text: string }> => {
+      const res = await app.request(p, {}, { ...env, ...vars });
+      const text = await res.text();
+      return { status: res.status, body: JSON.parse(text) as T, text };
+    };
+    return { asked, get };
+  }
+
+  it('does not exist unless it is switched on: no answer from the collector is even asked for', async () => {
+    const { asked, get } = await setup(() => {
+      throw new Error('the collector must not be asked');
+    });
+    const off = await get<MarketActivityResponse>(path());
+    expect(off.status).toBe(200);
+    expect(off.body).toMatchObject({ mint: MINT, symbol: 'NVDAx', timeframe: '1h', status: 'off', stale: false, activity: null, coverage: null });
+    // The switch alone, or the key alone, is still off.
+    expect((await get<MarketActivityResponse>(path(), { MARKET_ACTIVITY: 'on' })).body.status).toBe('off');
+    expect((await get<MarketActivityResponse>(path(), { COINGECKO_API_KEY: 'k' })).body.status).toBe('off');
+    expect(asked).toEqual([]);
+    // The app's configuration says nothing about it when off (the same response as before the feature existed).
+    expect(Object.keys((await get<AppConfigResponse>('/api/config')).body).sort()).toEqual(['dexes', 'tokenMarket']);
+    const on = await get<AppConfigResponse>('/api/config', ON);
+    expect(on.body.marketActivity).toBe(true);
+    expect(on.text).not.toContain(ON.COINGECKO_API_KEY);
+  });
+
+  it('serves what the collector holds, for the requested timeframe, with coverage and attribution', async () => {
+    const { asked, get } = await setup(() => ({ enabled: true, known: true, now: F.response1h.generatedAt, snapshot: snapshot() }));
+    const h1 = await get<MarketActivityResponse>(path(), ON);
+    expect(h1.status).toBe(200);
+    expect(h1.body).toEqual(F.response1h);
+    expect((await get<MarketActivityResponse>(path(MINT, '?timeframe=24h'), ON)).body).toEqual({ ...F.response24h, generatedAt: F.response1h.generatedAt });
+    // No timeframe = the default, 1h; every supported timeframe answers.
+    expect((await get<MarketActivityResponse>(path(MINT, ''), ON)).body.timeframe).toBe('1h');
+    for (const tf of TIMEFRAMES) expect((await get<MarketActivityResponse>(path(MINT, `?timeframe=${tf}`), ON)).body.activity!.timeframe).toBe(tf);
+    expect(asked.every((m) => m === MINT)).toBe(true);
+
+    expect(h1.body.attribution).toEqual({ label: 'Data by CoinGecko API', url: 'https://www.coingecko.com/en/api/' });
+    expect(COINGECKO_ATTRIBUTION).toEqual(h1.body.attribution);
+    // Coverage is stated, not assumed: tracked pools against discovered, tracked volume against CoinGecko's token-level figure.
+    expect(h1.body.coverage).toMatchObject({ trackedPools: 61, discoveredPools: 100, truncated: false });
+    expect(h1.body.coverage!.share).toBeCloseTo(0.9921, 4);
+    expect(h1.text).not.toContain(ON.COINGECKO_API_KEY);
+  });
+
+  it('says pending, warming or no pools instead of showing zeros', async () => {
+    let held: HeldActivity = { enabled: true, known: false, now: T0, snapshot: null };
+    const { get } = await setup(() => held);
+    const status = async () => (await get<MarketActivityResponse>(path(), ON)).body;
+    // A mint the collector does not hold (outside the verified universe).
+    expect(await status()).toMatchObject({ status: 'pending', activity: null, coverage: null, stale: false });
+    held = { enabled: true, known: true, now: T0, snapshot: snapshot({ status: 'pending', pools: [], discoveredAt: null, discoveredPools: 0 }) };
+    expect(await status()).toMatchObject({ status: 'pending', activity: null, coverage: null });
+    held = { enabled: true, known: true, now: T0, snapshot: snapshot({ status: 'no_pools', pools: [], discoveredPools: 0, tokenVolume24h: null }) };
+    expect(await status()).toMatchObject({ status: 'no_pools', activity: null, coverage: { trackedPools: 0, discoveredPools: 0, share: null, tokenVolume24h: null } });
+    held = { enabled: true, known: true, now: F.response1h.generatedAt, snapshot: snapshot({ status: 'warming' }) };
+    expect(await status()).toMatchObject({ status: 'warming', stale: false, activity: { pools: 61 } });
+    // No token-level reference: the coverage share is unknown, not 100 %.
+    held = { enabled: true, known: true, now: F.response1h.generatedAt, snapshot: snapshot({ tokenVolume24h: null }) };
+    expect((await status()).coverage).toMatchObject({ tokenVolume24h: null, share: null, trackedPools: 61 });
+    // Figures older than two slow refresh rounds are marked.
+    held = { enabled: true, known: true, now: F.response1h.activity!.asOf!.oldest + ACTIVITY_STALE_MS + 1, snapshot: snapshot() };
+    expect(await status()).toMatchObject({ status: 'ok', stale: true });
+  });
+
+  it('validates its input and is rate-limited and cached like the other asset routes', async () => {
+    const { asked, get } = await setup(() => ({ enabled: true, known: true, now: T0, snapshot: snapshot() }));
+    expect((await get(path(addr('ma-not-an-asset')), ON)).status).toBe(404);
+    expect((await get(path('not-a-mint'), ON)).status).toBe(400);
+    expect((await get(path(MINT, '?timeframe=2h'), ON)).status).toBe(400);
+    expect(asked).toEqual([]);
+
+    expect(HEAVY_PATH.test(`/api/assets/${MINT}/activity`)).toBe(true);
+    expect(OWNER_PATH.test(`/api/assets/${MINT}/activity`)).toBe(false);
+    expect(rateLimitBucket(`/api/assets/${MINT}/activity`, false)).toBe('heavy');
+    expect(HEAVY_PATH.test(`/api/assets/${MINT}/activity/x`)).toBe(false);
+    expect(CACHE_PARAMS.activity).toEqual(['timeframe']);
+    const base = `https://solume.fun/api/assets/${MINT}/activity`;
+    expect(cacheKeyUrl(`${base}?junk=1&timeframe=6h&utm_source=x`, CACHE_PARAMS.activity)).toBe(`${base}?timeframe=6h`);
+  });
+});

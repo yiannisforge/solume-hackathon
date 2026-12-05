@@ -2,6 +2,7 @@ import { z } from 'zod';
 import { DEFAULT_TOKEN_MARKET_PROVIDER, TOKEN_MARKET_PROVIDERS, type TokenMarketProviderId } from '../shared/domain';
 import { TRACKED_FAMILIES, type TrackedFamily } from '../shared/venues';
 import type { Env } from './env';
+import { dailyCallCap } from './providers/coingecko/budget';
 
 export interface AppConfig {
   environment: string;
@@ -48,6 +49,12 @@ export interface AppConfig {
   edgeCache: boolean;
   /** BADGE_API: false = /api/badge/v1/* answers 503 (the website and every other route unaffected). */
   badgeApi: boolean;
+  /** CoinGecko Pro API key (secret COINGECKO_API_KEY); null = no CoinGecko request is ever made. */
+  coingeckoApiKey: string | null;
+  /** Market Activity is switched on AND has its key (MARKET_ACTIVITY=on + COINGECKO_API_KEY): otherwise the panel does not exist. */
+  marketActivity: boolean;
+  /** Solume's cap on CoinGecko calls per UTC day (COINGECKO_DAILY_CALLS). */
+  coingeckoDailyCalls: number;
 }
 
 /** A Stripe hosted Payment Link (the only kind of support URL the UI will send people to). */
@@ -147,5 +154,8 @@ export function loadConfig(env: Env): AppConfig {
     publicAccess: (env.PUBLIC_ACCESS ?? 'on').trim().toLowerCase() !== 'off',
     edgeCache: (env.EDGE_CACHE ?? 'on').trim().toLowerCase() !== 'off',
     badgeApi: (env.BADGE_API ?? 'on').trim().toLowerCase() !== 'off',
+    coingeckoApiKey: nonEmpty(env.COINGECKO_API_KEY),
+    marketActivity: (env.MARKET_ACTIVITY ?? 'off').trim().toLowerCase() === 'on' && nonEmpty(env.COINGECKO_API_KEY) !== null,
+    coingeckoDailyCalls: dailyCallCap(env.COINGECKO_DAILY_CALLS),
   };
 }

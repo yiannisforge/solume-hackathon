@@ -33,6 +33,7 @@ import type { LiveResponse } from '../live/core';
 import { LIVE_OBJECT_NAME } from '../live/durable';
 import { OHLCV_TIMEFRAMES, type OhlcvTimeframe } from '../providers/pools/meteora-ohlcv';
 import type { PoolWithStateRow } from '../db/pools';
+import { ACTIVITY_OFF, marketActivityResponse, type ActivitySource } from './market-activity';
 import { createRwaSources } from '../providers/rwa/registry';
 import { tokenLinks } from './links';
 import { accessControl, tokensEqual } from './access';
@@ -58,8 +59,8 @@ export const SECURITY_HEADERS: Record<string, string> = {
 /** Longest request URL accepted (every public query fits in a few hundred bytes). */
 export const MAX_URL_LENGTH = 2048;
 
-/** The heavier public routes (asset detail, an asset's pools) get their own, lower ceiling. */
-export const HEAVY_PATH = /^\/api\/assets\/[1-9A-HJ-NP-Za-km-z]{32,44}(\/pools)?$/;
+/** The heavier public routes (asset detail, an asset's pools, its market activity) get their own, lower ceiling. */
+export const HEAVY_PATH = /^\/api\/assets\/[1-9A-HJ-NP-Za-km-z]{32,44}(\/pools|\/activity)?$/;
 /** The badge API (v1), and its asset detail (an asset and its pools: the heavier ceiling, like the web's). */
 export const BADGE_PATH = /^\/api\/badge\/v1\//;
 export const BADGE_HEAVY_PATH = /^\/api\/badge\/v1\/assets\/[1-9A-HJ-NP-Za-km-z]{32,44}$/;
@@ -83,6 +84,7 @@ export const CACHE_PARAMS = {
   assets: ['timeframe', 'sort', 'direction', 'type', 'issuer', 'dex', 'quote', 'status', 'search', 'markets', 'minFees', 'fee', 'new', 'limit', 'offset'],
   asset: ['timeframe'],
   pools: ['timeframe', 'dex', 'minFees'],
+  activity: ['timeframe'],
   badgeMarkets: ['tf', 's', 'o', 'n'],
   badgeAsset: ['tf', 'o', 'n', 'pool'],
   none: [],
@@ -157,10 +159,13 @@ export interface AppOptions {
   marketStatus?: (env: Env) => Promise<MarketStatusResponse>;
   /** Verifies the badge server's request signature for the rate limiter (api/badge-auth.ts). Tests inject one. */
   badgeVerifier?: BadgeVerifier;
+  /** Market Activity source; defaults to the LiveMarket object. Asked only when Market Activity is switched on. */
+  activity?: (env: Env) => ActivitySource;
 }
 
 const durableLive = (env: Env): LiveService => env.LIVE.get(env.LIVE.idFromName(LIVE_OBJECT_NAME));
 const durableMarketStatus = (env: Env): Promise<MarketStatusResponse> => env.LIVE.get(env.LIVE.idFromName(LIVE_OBJECT_NAME)).marketStatus();
+const durableActivity = (env: Env): ActivitySource => env.LIVE.get(env.LIVE.idFromName(LIVE_OBJECT_NAME));
 
 export function createApp(opts: AppOptions = {}) {
   const app = new Hono<AppEnv>();
@@ -310,6 +315,17 @@ export function createApp(opts: AppOptions = {}) {
     return c.json(await assetPoolsLive(c.env.DB, liveFor(c.env), mint, asset.symbol, tf, noPersist, config, parseDexParam(c.req.query('dex'), config.dexes), minFees));
   }));
 
+  // Market Activity: the asset's CoinGecko-covered pools as the LiveMarket object holds them (never an upstream call
+  // here). Opening it only tells the object that the asset is being looked at, at most once per edge-cache interval.
+  app.get('/api/assets/:mint/activity', (c) => cached(c, EDGE_TTL.live, CACHE_PARAMS.activity, async () => {
+    const mint = parse(mintParam, c.req.param('mint'));
+    const tf = parse(timeframeQuery, c.req.query('timeframe'));
+    const asset = await c.env.DB.prepare(`SELECT symbol FROM assets WHERE mint = ?1`).bind(mint).first<{ symbol: string }>();
+    if (!asset) throw new ApiError(404, 'not_found', 'Asset not found');
+    const held = c.get('config').marketActivity ? await (opts.activity ?? durableActivity)(c.env).marketActivity(mint) : ACTIVITY_OFF(Date.now());
+    return c.json(marketActivityResponse({ mint, symbol: asset.symbol }, tf, held));
+  }));
+
   // Badge API (shared/badge.ts): the Markets list, and an asset with its Meteora pools, in the compact form a Solana
   // Breakpoint badge can receive (under 3 KB, paginated). Public and read-only like the routes above, behind the same
   // maintenance switch, ceilings and edge cache; it reads the same cached values and adds no upstream call or D1 write.
@@ -367,7 +383,7 @@ export function createApp(opts: AppOptions = {}) {
     cached(c, EDGE_TTL.config, CACHE_PARAMS.none, async () => {
       const config = c.get('config');
       const info = TOKEN_MARKET_INFO[config.tokenMarketProvider];
-      const body: AppConfigResponse = { dexes: config.dexes, tokenMarket: { provider: config.tokenMarketProvider, label: info.label, timeframes: [...info.timeframes], changeTimeframes: [...info.changeTimeframes] } };
+      const body: AppConfigResponse = { dexes: config.dexes, tokenMarket: { provider: config.tokenMarketProvider, label: info.label, timeframes: [...info.timeframes], changeTimeframes: [...info.changeTimeframes] }, ...(config.marketActivity ? { marketActivity: true } : {}) };
       return c.json(body, 200, { 'cache-control': 'no-store' });
     }),
   );

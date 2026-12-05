@@ -9,6 +9,7 @@
  * fee, creation time) has no such limit.
  */
 import type { AssetStatus, AssetType, CandidateStatus, SourceHealth, Timeframe, TokenMarketProviderId } from './domain';
+import type { MarketActivity } from './market-activity';
 import type { LpRankingState, LpRankingStatus, LpScore } from './lp-score';
 import type { VolumeSplit } from './markets';
 import type { FeeModel, FeeValue } from './pools';
@@ -166,6 +167,45 @@ export interface AppConfigResponse {
    * those with a token price change (`changeTimeframes`: its own windows plus the ones Solume computes from its samples).
    */
   tokenMarket?: { provider: TokenMarketProviderId; label: string; timeframes: Timeframe[]; changeTimeframes?: Timeframe[] };
+  /** Market Activity (CoinGecko on-chain pools) is switched on and configured: the card offers its panel. Absent / false = it does not exist. */
+  marketActivity?: boolean;
+}
+
+/**
+ * GET /api/assets/:mint/activity: where the asset trades across Solana DEXes, from CoinGecko's on-chain pool data.
+ * Every figure describes the pools CoinGecko indexes for the asset (not the whole of Solana); none of it enters the
+ * LP Score or the pool listings.
+ */
+export interface MarketActivityResponse {
+  mint: string;
+  symbol: string;
+  timeframe: Timeframe;
+  generatedAt: number;
+  /**
+   * ok = every tracked pool has current figures; warming = pools found, their first refresh is under way (buy / sell
+   * volume not complete yet); pending = not fetched yet; no_pools = CoinGecko lists no pool of the asset that traded in
+   * the last 24 hours; off = Market Activity is switched off.
+   */
+  status: 'ok' | 'warming' | 'pending' | 'no_pools' | 'off';
+  /** The oldest pool figure used is older than its refresh schedule allows (CoinGecko unreachable, or the day's call budget spent). */
+  stale: boolean;
+  activity: MarketActivity | null;
+  /**
+   * How complete the pool set is: pools tracked against pools seen trading at discovery, and the tracked 24h volume
+   * against CoinGecko's own token-level 24h volume (`share`; null when CoinGecko reports none).
+   */
+  coverage: {
+    trackedPools: number;
+    discoveredPools: number;
+    /** More pool pages existed than were read (assets with hundreds of small pools). */
+    truncated: boolean;
+    trackedVolume24h: number | null;
+    tokenVolume24h: number | null;
+    share: number | null;
+    discoveredAt: number | null;
+  } | null;
+  /** Required attribution, shown wherever these figures are. */
+  attribution: { label: string; url: string };
 }
 
 /**
