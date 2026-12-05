@@ -4,6 +4,7 @@ import { dexFamilyName } from '../../shared/eligibility';
 import { QUOTE_KINDS, TRACKED_FAMILIES, type QuoteKind, type TrackedFamily } from '../../shared/venues';
 import { useTokenMarket, type TokenMarketView } from '../lib/dexes';
 import { tokenChangeUnavailable, tokenVolumeUnavailable } from '../lib/timeframes';
+import { aggregateVolumeLabel, sortVolumeNote } from '../lib/token-source';
 import { Icon } from './Icon';
 import { Popover } from './Popover';
 
@@ -16,6 +17,8 @@ export interface SortOption {
   naturalDirection: SortDirection;
   /** Listed but not selectable at this timeframe (why): token volume / change at 15M / 30M. */
   unavailable?: string;
+  /** What the entry ranks by, where its label alone could mislead (covered-pool volume at a timeframe without a token-wide figure). */
+  note?: string;
 }
 
 /** Sorts on token-market figures: only at the windows the token-market source exposes. */
@@ -52,9 +55,11 @@ export function sortOptions(timeframe: Timeframe, dexes: readonly TrackedFamily[
   const tf = TIMEFRAME_LABEL_SHORT[timeframe];
   const out: SortOption[] = ASSET_SORTS.map((s) => ({
     key: s.key,
-    label: s.label(tf),
+    // Where only covered pools have the window the volume ranked is not token-wide: named plainly, explained in the note.
+    label: s.key === 'volume' ? aggregateVolumeLabel(timeframe, tm) : s.label(tf),
     group: 'Asset',
     naturalDirection: s.naturalDirection,
+    ...(s.key === 'volume' && sortVolumeNote(timeframe, tm) ? { note: sortVolumeNote(timeframe, tm) } : {}),
     // Token volume needs the provider's own window; token change also exists where Solume computes it (Jupiter 15M / 30M).
     ...(s.key === 'volume' && !hasTokenMarket(timeframe, tm.provider) ? { unavailable: tokenVolumeUnavailable(timeframe, tm) } : {}),
     ...(s.key === 'change' && !hasTokenChange(timeframe, tm.provider) ? { unavailable: tokenChangeUnavailable(timeframe, tm) } : {}),
@@ -87,10 +92,10 @@ export function resolveSort(sort: string, options: readonly SortOption[]): SortO
 }
 
 /** Human label of a sort key for the trigger ("5M USDC LP Score"; the DEX buttons beside it give the scope); falls back to the key. */
-export function sortLabel(sort: string, timeframe: Timeframe): string {
+export function sortLabel(sort: string, timeframe: Timeframe, tm?: TokenMarketView): string {
   const tf = TIMEFRAME_LABEL_SHORT[timeframe];
   const asset = ASSET_SORTS.find((s) => s.key === sort);
-  if (asset) return asset.label(tf);
+  if (asset) return asset.key === 'volume' && tm ? aggregateVolumeLabel(timeframe, tm) : asset.label(tf);
   const ps = poolSortOf(sort);
   if (ps) return `${tf} ${ps.quote} ${VENUE_KINDS.find((k) => k.kind === ps.kind)?.label ?? ps.kind}`;
   if (sort === 'vol_tvl') return `${tf} Vol/TVL (Meteora)`;
@@ -184,8 +189,8 @@ export function SortMenu({ timeframe, dexes, quotes, sort, requested, direction,
   // The default view (token volume, high to low — or its stated substitute at 15M / 30M) is not "set".
   const isSet = (substituted ? substituted.key : activeKey) !== 'volume' || direction !== 'desc';
   const triggerTitle = substituted
-    ? `Sorted by ${sortLabel(activeKey, timeframe)}, ${dirLabel}: ${substituted.label} is not available (${substituted.unavailable})`
-    : `Sorted by ${sortLabel(activeKey, timeframe)}, ${dirLabel}`;
+    ? `Sorted by ${sortLabel(activeKey, timeframe, tm)}, ${dirLabel}: ${substituted.label} is not available (${substituted.unavailable})`
+    : `Sorted by ${sortLabel(activeKey, timeframe, tm)}, ${dirLabel}${active?.note ? `. ${active.note}` : ''}`;
 
   return (
     <Popover
@@ -199,17 +204,17 @@ export function SortMenu({ timeframe, dexes, quotes, sort, requested, direction,
           <span className="ctl-label" aria-hidden="true">
             Sort
           </span>
-          <span className="sort-current">{sortLabel(activeKey, timeframe)}</span>
+          <span className="sort-current">{sortLabel(activeKey, timeframe, tm)}</span>
           <Icon name={direction === 'desc' ? 'arrow-down' : 'arrow-up'} size={12} className="sort-dir" />
           <Icon name="chevron-down" size={12} className="sort-caret" />
         </button>
       )}
     >
       <div className="sort-list" ref={listRef} onKeyDown={onKey}>
-        {!active ? <p className="sort-note">The saved sort is not offered for the selected quotes; pick one below (token volume applies meanwhile).</p> : null}
+        {!active ? <p className="sort-note">The saved sort is not offered for the selected quotes; pick one below ({aggregateVolumeLabel(timeframe, tm).slice(TIMEFRAME_LABEL_SHORT[timeframe].length + 1)} applies meanwhile).</p> : null}
         {substituted ? (
           <p className="sort-note" role="note">
-            {substituted.label} is not available at {TIMEFRAME_LABEL_SHORT[timeframe]} (the token-market source has no such window), so the list is sorted by {sortLabel(activeKey, timeframe)}.
+            {substituted.label} is not available at {TIMEFRAME_LABEL_SHORT[timeframe]} (the token-market source has no such window), so the list is sorted by {sortLabel(activeKey, timeframe, tm)}.
           </p>
         ) : null}
         {groups.map((g) => (
@@ -226,7 +231,7 @@ export function SortMenu({ timeframe, dexes, quotes, sort, requested, direction,
                   role="option"
                   aria-selected={selected}
                   aria-disabled={o.unavailable ? true : undefined}
-                  title={o.unavailable}
+                  title={o.unavailable ?? o.note}
                   tabIndex={index === cursor ? 0 : -1}
                   className={`sort-option ${selected ? 'is-selected' : ''} ${o.unavailable ? 'is-unavailable' : ''}`.trim()}
                   onClick={() => choose(o)}

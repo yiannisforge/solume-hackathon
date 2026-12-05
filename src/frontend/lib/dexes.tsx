@@ -1,6 +1,6 @@
 import { createContext, useContext, useEffect, useState } from 'react';
 import type { AppConfigResponse } from '../../shared/api-types';
-import { DEFAULT_TOKEN_MARKET_PROVIDER, TIMEFRAMES, TOKEN_MARKET_INFO, TOKEN_MARKET_PROVIDERS, type Timeframe, type TokenMarketProviderId } from '../../shared/domain';
+import { DEFAULT_TOKEN_MARKET_PROVIDER, TIMEFRAMES, TOKEN_MARKET_FALLBACK, TOKEN_MARKET_INFO, TOKEN_MARKET_PROVIDERS, type Timeframe, type TokenMarketProviderId } from '../../shared/domain';
 import { TRACKED_FAMILIES, type TrackedFamily } from '../../shared/venues';
 import { apiGet } from './api';
 
@@ -13,10 +13,22 @@ export interface TokenMarketView {
   label: string;
   timeframes: readonly Timeframe[];
   changeTimeframes: readonly Timeframe[];
+  /**
+   * The source that serves the assets the provider cannot (CoinGecko → Jupiter), with the windows IT reports token
+   * volume for. Absent = the provider serves every asset itself; each asset then needs no source label of its own.
+   */
+  fallback?: { provider: TokenMarketProviderId; label: string; timeframes: readonly Timeframe[] };
 }
 
 export function tokenMarketView(provider: TokenMarketProviderId): TokenMarketView {
-  return { provider, label: TOKEN_MARKET_INFO[provider].label, timeframes: TOKEN_MARKET_INFO[provider].timeframes, changeTimeframes: TOKEN_MARKET_INFO[provider].changeTimeframes };
+  const fallback = TOKEN_MARKET_FALLBACK[provider];
+  return {
+    provider,
+    label: TOKEN_MARKET_INFO[provider].label,
+    timeframes: TOKEN_MARKET_INFO[provider].timeframes,
+    changeTimeframes: TOKEN_MARKET_INFO[provider].changeTimeframes,
+    ...(fallback ? { fallback: { provider: fallback, label: TOKEN_MARKET_INFO[fallback].label, timeframes: TOKEN_MARKET_INFO[fallback].timeframes } } : {}),
+  };
 }
 
 /** Outside a provider (component tests): the default provider. */
@@ -27,14 +39,21 @@ export function useTokenMarket(): TokenMarketView {
   return useContext(TokenMarketContext);
 }
 
-function readTokenMarket(r: AppConfigResponse): TokenMarketView {
+/** The provider view from GET /api/config (this build's default when the response names none it knows). */
+export function readTokenMarket(r: AppConfigResponse): TokenMarketView {
   const p = r.tokenMarket?.provider;
   if (!p || !(TOKEN_MARKET_PROVIDERS as readonly string[]).includes(p)) return tokenMarketView(DEFAULT_TOKEN_MARKET_PROVIDER);
   const timeframes = TIMEFRAMES.filter((tf) => r.tokenMarket!.timeframes.includes(tf));
   // A server without the field (the previous version, during a deploy) is read as this build's provider definition.
   const change = r.tokenMarket!.changeTimeframes ?? TOKEN_MARKET_INFO[p].changeTimeframes;
   const changeTimeframes = TIMEFRAMES.filter((tf) => change.includes(tf));
-  return { provider: p, label: r.tokenMarket!.label || TOKEN_MARKET_INFO[p].label, timeframes, changeTimeframes };
+  // The fallback source, as the server names it; a server that names none (or one this build does not know) has none
+  // for labelling purposes, unless this build's own definition of the provider has one.
+  const fb = r.tokenMarket!.fallback;
+  const known = fb && (TOKEN_MARKET_PROVIDERS as readonly string[]).includes(fb.provider) && fb.provider !== p ? fb : null;
+  const builtIn = tokenMarketView(p).fallback;
+  const fallback = known ? { provider: known.provider, label: known.label || TOKEN_MARKET_INFO[known.provider].label, timeframes: TIMEFRAMES.filter((tf) => known.timeframes.includes(tf)) } : builtIn;
+  return { provider: p, label: r.tokenMarket!.label || TOKEN_MARKET_INFO[p].label, timeframes, changeTimeframes, ...(fallback ? { fallback } : {}) };
 }
 
 /**

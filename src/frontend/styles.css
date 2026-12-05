@@ -5398,3 +5398,38 @@ html[data-scrolled] .scanner-bar::after {
     margin-left: 0;
   }
 }
+
+/* ---------- Token source (CoinGecko provider): the fallback tag, the Markets source line, the attribution ---------- */
+/* "via Jupiter" under the price of an asset the fallback serves — a source line, as the underlying reference has one:
+   quiet, sentence case; it opens its reason on hover, focus or tap like every other explanation (so the line must
+   not clip its panel). */
+.card-market dd.src-via {
+  margin-top: 1px;
+  overflow: visible;
+  color: var(--muted);
+  font-family: var(--sans);
+  font-size: var(--fs-xs);
+  font-weight: 500;
+  line-height: 1.3;
+}
+.src-tag .tip-btn {
+  white-space: nowrap;
+  text-decoration: underline dotted;
+  text-decoration-color: var(--faint);
+  text-underline-offset: 3px;
+}
+.src-tag .tip-btn:hover,
+.src-tag.is-open .tip-btn {
+  color: var(--text-2);
+}
+/* One quiet line under the market strip: which source the token figures come from, and CoinGecko's attribution. */
+.source-line {
+  margin: var(--sp-3) var(--sp-6) 0;
+  color: var(--muted);
+  font-size: var(--fs-xs);
+  line-height: 1.5;
+}
+.cg-credit {
+  font-weight: 500;
+  white-space: nowrap;
+}

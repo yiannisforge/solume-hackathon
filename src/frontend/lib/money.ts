@@ -15,6 +15,7 @@ import { createContext, createElement, useContext, useEffect, useMemo, useState,
 import type { SolReferenceView } from '../../shared/api-types';
 import { clockNow } from './clock';
 import { formatPrice, formatUsdCompact } from './format';
+import { referenceLabel } from './token-source';
 
 export type DisplayCurrency = 'USD' | 'SOL';
 export const CURRENCY_STORAGE_KEY = 'solume:display-currency';
@@ -163,7 +164,7 @@ export function makeMoney(chosen: DisplayCurrency, ref: SolReferenceView | null,
     compact: (usd) => formatSolCompact(conv(usd)),
     price: (usd) => formatSolPrice(conv(usd)),
     label: 'SOL',
-    note: `${SOL_SIGN} = SOL equivalent of the USD figure at the current SOL/USD reference ${usdPrice(rate)} (Jupiter, ${hms(ref!.at)} UTC) — not a historical SOL-denominated value. Percentages stay USD-based.`,
+    note: `${SOL_SIGN} = SOL equivalent of the USD figure at the current SOL/USD reference ${usdPrice(rate)} (${referenceLabel(ref!.source)}, ${hms(ref!.at)} UTC) — not a historical SOL-denominated value. Percentages stay USD-based.`,
   };
 }
 

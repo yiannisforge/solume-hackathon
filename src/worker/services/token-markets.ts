@@ -108,7 +108,8 @@ export async function persistTokenSnapshots(db: D1Database, rows: readonly Token
   if (changed.length > 0) {
     await runBatched(
       db,
-      changed.map((r) => stateStatement(db, r.stats ?? unknownToken(r.mint, r.at), source, r.nextAt)),
+      // A provider with a fallback tags each snapshot with the source that served it; the row keeps that tag.
+      changed.map((r) => stateStatement(db, r.stats ?? unknownToken(r.mint, r.at), r.stats?.source ?? source, r.nextAt)),
     );
   }
   const trading = rows.flatMap((r) => (r.stats && r.stats.priceUsd !== null && (r.stats.volume['24h'] ?? 0) >= SPARKLINE_MIN_24H_VOLUME ? [r.stats] : []));
@@ -117,6 +118,7 @@ export async function persistTokenSnapshots(db: D1Database, rows: readonly Token
 
 interface StoredTokenRow {
   mint: string;
+  source: string;
   captured_at: number;
   provider_updated_at: number | null;
   price_usd: number | null;
@@ -139,14 +141,17 @@ interface StoredTokenRow {
  * The last stored snapshot of every token from ONE provider (after a restart the scheduler serves these, with their
  * fetch time, until it refreshes them). Rows another provider wrote are never returned. null stats = unknown token.
  */
-export async function loadTokenSnapshots(db: D1Database, source: string): Promise<{ mint: string; at: number; stats: TokenMarketStats | null }[]> {
+export async function loadTokenSnapshots(db: D1Database, source: string | readonly string[]): Promise<{ mint: string; at: number; stats: TokenMarketStats | null }[]> {
+  // One provider's rows; for a provider with a fallback, its own and its fallback's (each snapshot keeps its source).
+  const sources = typeof source === 'string' ? [source] : [...source];
+  if (sources.length === 0) return [];
   const { results } = await db
     .prepare(
-      `SELECT mint, captured_at, provider_updated_at, price_usd, liquidity_usd, volume_5m, volume_15m, volume_30m, volume_1h, volume_6h,
+      `SELECT mint, source, captured_at, provider_updated_at, price_usd, liquidity_usd, volume_5m, volume_15m, volume_30m, volume_1h, volume_6h,
               volume_24h, change_5m, change_15m, change_30m, change_1h, change_6h, change_24h
-         FROM token_market_state WHERE source = ?1`,
+         FROM token_market_state WHERE source IN (${sources.map((_, i) => `?${i + 1}`).join(', ')})`,
     )
-    .bind(source)
+    .bind(...sources)
     .all<StoredTokenRow>();
   return results.map((r) => ({
     mint: r.mint,
@@ -162,7 +167,7 @@ export async function loadTokenSnapshots(db: D1Database, source: string): Promis
             liquidityUsd: r.liquidity_usd,
             volume: { '5m': r.volume_5m, '15m': r.volume_15m, '30m': r.volume_30m, '1h': r.volume_1h, '6h': r.volume_6h, '24h': r.volume_24h },
             priceChange: { '5m': r.change_5m, '15m': r.change_15m, '30m': r.change_30m, '1h': r.change_1h, '6h': r.change_6h, '24h': r.change_24h },
-            source,
+            source: r.source,
           },
   }));
 }

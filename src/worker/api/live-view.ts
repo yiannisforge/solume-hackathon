@@ -15,7 +15,7 @@ import { LP_MIN_UNIVERSE_POOLS, LP_VENUES, MIN_SCORE_LIQUIDITY_USD, bestAmongVen
 import { NOT_MONITORED_REASON } from '../../shared/venues';
 import type { UnderlyingUnavailable, UnderlyingView } from '../../shared/underlying';
 import { mapUnderlying, type UnderlyingMapping } from '../underlying/mapping';
-import { LIVE_MAX_AGE_MS, LP_SORT_ALIASES, POOL_STALE_MAX_MS, TIMEFRAMES, TIMEFRAME_MS, TIMEFRAME_LABEL_SHORT, TOKEN_MARKET_INFO, hasTokenChange, hasTokenMarket, isSampledChange, type Timeframe, type TokenMarketProviderId, parsePoolSort, parseVenueSort, type AssetSortField } from '../../shared/domain';
+import { LIVE_MAX_AGE_MS, LP_SORT_ALIASES, POOL_STALE_MAX_MS, TIMEFRAMES, TIMEFRAME_MS, TIMEFRAME_LABEL_SHORT, TOKEN_MARKET_FALLBACK, TOKEN_MARKET_INFO, hasTokenChange, hasTokenMarket, isPoolVolumeTimeframe, isSampledChange, tokenMarketSources, type Timeframe, type TokenMarketProviderId, parsePoolSort, parseVenueSort, type AssetSortField } from '../../shared/domain';
 import { WSOL_MINT, dexDisplayName, dexFamily, dexFamilyName, displayPair, isEligiblePool } from '../../shared/eligibility';
 import { computeVolumeSplit, selectMeteoraPools, type SplitPoolInput } from '../../shared/markets';
 import { TRACKED_FAMILIES, isTrackedFamily, selectVenuePools, parseDexParam, parseQuoteParam } from '../../shared/venues';
@@ -313,7 +313,7 @@ const sortPools = (pools: PoolView[], tf: Timeframe) =>
 function rankValue(r: AssetWithRanking, live: LiveResponse, q: AssetListQuery, dexes: readonly string[], provider: TokenMarketProviderId): number | string | null {
   const t = activeToken(live, r.mint, provider)?.stats;
   // Outside the live response (beyond its token cap), the stored row orders the asset — only the active provider's.
-  const stored = r.t_source === TOKEN_MARKET_INFO[provider].source;
+  const stored = r.t_source !== null && tokenMarketSources(provider).includes(r.t_source);
   const tf = q.timeframe;
   switch (q.sort) {
     case 'volume':
@@ -500,6 +500,12 @@ function assetItem(
   const stats = tok?.stats ?? null;
   const tokenWindow = hasTokenMarket(tf, provider);
   const changeWindow = hasTokenChange(tf, provider);
+  // A provider with a fallback (CoinGecko → Jupiter): the snapshot's source is its PRICE's. A CoinGecko-priced asset
+  // takes token-wide volume from Jupiter and, at the windows Jupiter has none for, the sum over its covered pools.
+  const fallbackProvider = TOKEN_MARKET_FALLBACK[provider];
+  const fallbackServed = fallbackProvider !== null && stats !== null && stats.source === TOKEN_MARKET_INFO[fallbackProvider].source;
+  const poolWindow = isPoolVolumeTimeframe(tf, provider);
+  const origin = stats && !fallbackServed ? (stats.volumeOrigin ?? null) : null;
   const mapping = mapUnderlying(r);
   const lpVenues = lpVenuesFor(r, live, rows, config);
   return {
@@ -519,11 +525,36 @@ function assetItem(
     headlineFreshUntil: stats ? (tok!.freshUntil ?? tok!.at + LIVE_MAX_AGE_MS) : null,
     headlineWindow: stats && tokenWindow ? (stats.windows?.[tf] ?? null) : null,
     headlineSourceAt: stats ? stats.providerUpdatedAt : null,
-    headlineChangeWindow: stats && isSampledChange(tf, provider) ? (stats.changeWindows?.[tf] ?? null) : null,
+    headlineChangeWindow: stats && (stats.sampledChanges ? stats.sampledChanges.includes(tf) : isSampledChange(tf, provider)) ? (stats.changeWindows?.[tf] ?? null) : null,
     priceUsd: stats?.priceUsd ?? null,
     priceChange: stats && changeWindow ? (stats.priceChange[tf] ?? null) : null,
     volume: stats && tokenWindow ? stats.volume[tf] : null,
-    volumeIssue: stats?.volumeStale?.includes(tf) ? 'source_stale' : stats?.volumeInconsistent?.includes(tf) ? 'source_inconsistent' : null,
+    volumeIssue: stats?.volumeStale?.includes(tf)
+      ? 'source_stale'
+      : stats?.volumeInconsistent?.includes(tf)
+        ? 'source_inconsistent'
+        : fallbackServed && poolWindow
+          ? 'no_window'
+          : origin && poolWindow
+            ? origin.poolsIssue
+            : origin && origin.token === null
+              ? 'source_unavailable'
+              : null,
+    ...(fallbackProvider && stats
+      ? {
+          headlineSource: fallbackServed
+            ? { id: 'jupiter' as const, label: TOKEN_MARKET_INFO[fallbackProvider].label, fallback: stats.fallback ?? null }
+            : { id: 'coingecko' as const, label: TOKEN_MARKET_INFO[provider].label, fallback: null },
+          volumeSource: poolWindow
+            ? fallbackServed
+              ? null
+              : { id: 'coingecko' as const, label: TOKEN_MARKET_INFO[provider].label, kind: 'pools' as const, at: stats.coverage?.asOf ?? null, sourceAt: null }
+            : fallbackServed
+              ? { id: 'jupiter' as const, label: TOKEN_MARKET_INFO[fallbackProvider].label, kind: 'token' as const, at: tok!.at, sourceAt: stats.providerUpdatedAt }
+              : { id: 'jupiter' as const, label: TOKEN_MARKET_INFO[fallbackProvider].label, kind: 'token' as const, at: origin?.token?.fetchedAt ?? null, sourceAt: origin?.token?.updatedAt ?? null, ...(origin?.token?.carried ? { carried: true } : {}) },
+          volumeCoverage: !fallbackServed && poolWindow && stats.coverage ? { pools: stats.coverage.pools, share: stats.coverage.share, asOf: stats.coverage.asOf } : null,
+        }
+      : {}),
     changeIssue: stats?.changeStale?.includes(tf) ? 'source_stale' : null,
     poolCount: r.pool_count ?? 0,
     // Structural presence of the DEXes switched on only (a sleeping DEX's pools are not described).
@@ -580,14 +611,15 @@ async function trendsFor(db: D1Database, live: LiveResponse, mints: readonly str
 }
 
 /**
- * The SOL/USD reference of a live read (SOL is pinned in the token-market schedule): its price, fetch time, the provider's
- * own update time and its freshness. null when SOL has not been fetched (yet) or carries no price.
+ * The SOL/USD reference of a live read (SOL is pinned in the token-market schedule): its price, fetch time, the source's
+ * own time for the price and its freshness. null when SOL has not been fetched (yet) or carries no price. The source is
+ * the snapshot's own: under the CoinGecko provider SOL is priced by Jupiter whenever CoinGecko's price cannot stand.
  */
 export function solReferenceOf(live: LiveResponse): SolReferenceView | null {
   const t = live.tokens[WSOL_MINT];
   const price = t?.stats?.priceUsd ?? null;
   if (!t || price === null || !Number.isFinite(price) || price <= 0) return null;
-  return { priceUsd: price, at: t.at, sourceAt: t.stats?.providerUpdatedAt ?? null, freshUntil: t.freshUntil ?? t.at + LIVE_MAX_AGE_MS, source: t.source ?? 'market:jupiter' };
+  return { priceUsd: price, at: t.at, sourceAt: t.stats?.providerUpdatedAt ?? null, freshUntil: t.freshUntil ?? t.at + LIVE_MAX_AGE_MS, source: t.stats?.source ?? t.source ?? 'market:jupiter' };
 }
 
 export async function listAssetsLive(

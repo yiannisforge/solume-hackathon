@@ -84,7 +84,7 @@ export function parseRpcText(text: string): unknown {
   return JSON.parse(text.replace(/"(maximumFee|withheldAmount)"\s*:\s*(\d{16,})/g, '"$1":"$2"'));
 }
 
-async function rpc(http: HttpClient, url: string, method: string, params: unknown[]): Promise<unknown> {
+export async function rpc(http: HttpClient, url: string, method: string, params: unknown[]): Promise<unknown> {
   const text = await http.getText(url, { provider: RPC_SOURCE_ID, jsonBody: { jsonrpc: '2.0', id: 1, method, params }, timeoutMs: 20_000, retries: 1 });
   if (!text) throw new Error(`${method}: empty response`);
   const json = parseRpcText(text) as { result?: unknown; error?: { message?: string } };

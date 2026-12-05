@@ -33,8 +33,14 @@ export type TokenTimeframe = (typeof TOKEN_MARKET_TIMEFRAMES)[number];
  *   jupiter — Jupiter Tokens API: volume and price change for 5M / 1H / 6H / 24H; at 15M / 30M the price change is
  *             computed by Solume from its own samples of Jupiter's price (two observed prices, real timestamps) and the
  *             token volume is unavailable (no permitted source; never estimated from overlapping 5M windows)
+ *   coingecko — CoinGecko API as the price source, per token: its on-chain price (÷ the mint's UI multiplier),
+ *             CoinGecko's 24H price change and shorter changes from Solume's samples. Token-wide volume (5M / 1H / 6H /
+ *             24H) stays Jupiter's, read in the same batch; 15M / 30M volume — windows Jupiter does not have — is the
+ *             sum over the token's CoinGecko-covered pools, labelled as such with its coverage. A token whose CoinGecko
+ *             price cannot stand is served by Jupiter instead, whole and labelled (its snapshot's source is
+ *             market:jupiter, with the reason). Every metric names its one source; none is a blend.
  */
-export const TOKEN_MARKET_PROVIDERS = ['gmgn', 'jupiter'] as const;
+export const TOKEN_MARKET_PROVIDERS = ['gmgn', 'jupiter', 'coingecko'] as const;
 export type TokenMarketProviderId = (typeof TOKEN_MARKET_PROVIDERS)[number];
 /** Unset TOKEN_MARKET_PROVIDER = Jupiter (works from Cloudflare Workers; GMGN is implemented but dormant: Nov 2026). */
 export const DEFAULT_TOKEN_MARKET_PROVIDER: TokenMarketProviderId = 'jupiter';
@@ -46,6 +52,23 @@ export const DEFAULT_TOKEN_MARKET_PROVIDER: TokenMarketProviderId = 'jupiter';
 export const TOKEN_MARKET_INFO: Record<TokenMarketProviderId, { label: string; source: string; timeframes: readonly Timeframe[]; changeTimeframes: readonly Timeframe[] }> = {
   gmgn: { label: 'GMGN', source: 'market:gmgn', timeframes: TIMEFRAMES, changeTimeframes: TIMEFRAMES },
   jupiter: { label: 'Jupiter', source: 'market:jupiter', timeframes: TOKEN_MARKET_TIMEFRAMES, changeTimeframes: TIMEFRAMES },
+  coingecko: { label: 'CoinGecko', source: 'market:coingecko', timeframes: TIMEFRAMES, changeTimeframes: TIMEFRAMES },
+};
+/** The provider that serves a token the selected one cannot (CoinGecko → Jupiter); null = the provider has no fallback. */
+export const TOKEN_MARKET_FALLBACK: Record<TokenMarketProviderId, TokenMarketProviderId | null> = { gmgn: null, jupiter: null, coingecko: 'jupiter' };
+/**
+ * Under a provider with a fallback (CoinGecko): the windows whose volume is the fallback's TOKEN-WIDE figure for every
+ * asset, and those only the provider's covered pools can fill (CoinGecko-priced assets only).
+ */
+export const tokenWideVolumeTimeframes = (provider: TokenMarketProviderId): readonly Timeframe[] => {
+  const fallback = TOKEN_MARKET_FALLBACK[provider];
+  return fallback ? TOKEN_MARKET_INFO[fallback].timeframes : TOKEN_MARKET_INFO[provider].timeframes;
+};
+export const isPoolVolumeTimeframe = (tf: Timeframe, provider: TokenMarketProviderId): boolean => TOKEN_MARKET_FALLBACK[provider] !== null && !tokenWideVolumeTimeframes(provider).includes(tf);
+/** Every source id a provider's snapshots may carry: its own and its fallback's. */
+export const tokenMarketSources = (provider: TokenMarketProviderId): string[] => {
+  const fallback = TOKEN_MARKET_FALLBACK[provider];
+  return fallback ? [TOKEN_MARKET_INFO[provider].source, TOKEN_MARKET_INFO[fallback].source] : [TOKEN_MARKET_INFO[provider].source];
 };
 /** Does the token-market provider report token VOLUME for this timeframe (its own window)? */
 export const hasTokenMarket = (tf: Timeframe, provider: TokenMarketProviderId): boolean => TOKEN_MARKET_INFO[provider].timeframes.includes(tf);

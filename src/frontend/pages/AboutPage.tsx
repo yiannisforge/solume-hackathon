@@ -6,7 +6,8 @@ import { navigate } from '../hooks/useRouter';
 import { LegalLinks } from '../components/LegalLinks';
 import { SocialLinks } from '../components/SocialLinks';
 import { usePageMeta } from '../hooks/usePageMeta';
-import { useDexes, useTokenMarket } from '../lib/dexes';
+import { CoinGeckoCredit } from '../components/DataCredit';
+import { useDexes, useMarketActivity, useTokenMarket } from '../lib/dexes';
 
 /*
  * The public guide: what Solume is, what every figure on the dashboard means, where the data comes from, which
@@ -27,6 +28,7 @@ const TOC: { id: string; title: string }[] = [
 const LINKS = {
   jupiter: 'https://dev.jup.ag/docs/token-api/v2',
   jupiterSite: 'https://jup.ag/',
+  coingecko: 'https://docs.coingecko.com/',
   meteoraDlmm: 'https://docs.meteora.ag/overview/products/dlmm/what-is-dlmm',
   meteoraDamm: 'https://docs.meteora.ag/overview/products/damm-v2/what-is-damm-v2',
   meteoraDlmmPro: 'https://docs.meteora.ag/core-products/dlmm-pro/what-is-dlmm-pro',
@@ -156,8 +158,17 @@ interface FaqGroup {
   items: FaqEntry[];
 }
 
-function faqGroups(dexes: readonly string[], tmLabel: string): FaqGroup[] {
+/**
+ * `two`: under the CoinGecko token-market provider the token figures have two named sources — CoinGecko for the price
+ * (Jupiter where its price cannot stand), Jupiter for token volume, CoinGecko's covered pools for 15M / 30M volume —
+ * so the answers about token figures describe both. `activity`: the Market activity panel is on. With
+ * neither, every answer — and the number of answers — is exactly what it was with one source.
+ */
+function faqGroups(dexes: readonly string[], tmLabel: string, two: TwoSources | null = null, activity = false): FaqGroup[] {
   const dex = familiesText(dexes);
+  // Who reports an asset's price, and where its price samples come from.
+  const priceSource = two ? `${two.primary}, or ${two.fallback} for an asset marked “via ${two.fallback}”` : tmLabel;
+  const upstream = two || activity ? 'CoinGecko, Jupiter, Meteora or Alpaca' : 'Jupiter, Meteora or Alpaca';
   return [
     {
       id: 'faq-general',
@@ -191,7 +202,18 @@ function faqGroups(dexes: readonly string[], tmLabel: string): FaqGroup[] {
                 <>
                   Solume tracks the DEX it can measure end to end today: {dex}’s own data API reports pool volume, LP fees and liquidity for the
                   pools it lists, including 5-minute history. Raydium and Orca pools are not currently tracked, so a token’s activity on those venues is
-                  not part of any pool figure here (it is still inside the asset-level <em>token volume</em>, which comes from {tmLabel}).
+                  not part of any pool figure here{' '}
+                  {two ? (
+                    <>
+                      (it is still inside the asset-level <em>token volume</em>, which comes from {two.fallback} and covers every venue {two.fallback}{' '}
+                      indexes; at 15M and 30M the card’s <em>covered-pool volume</em> adds up every pool of the token that {two.primary} indexes and
+                      Solume tracks, on any DEX).
+                    </>
+                  ) : (
+                    <>
+                      (it is still inside the asset-level <em>token volume</em>, which comes from {tmLabel}).
+                    </>
+                  )}
                 </>
               ) : (
                 <>Solume tracks {dex}. Each DEX is measured separately and scored only against its own pools.</>
@@ -222,9 +244,11 @@ function faqGroups(dexes: readonly string[], tmLabel: string): FaqGroup[] {
           q: 'Where does Solume obtain its data?',
           a: (
             <>
-              Token prices, volume and price changes from Jupiter; pool volume, fees and liquidity from {dex}’s data API; where underlying market data
+              {two ? `Token prices and price changes from ${two.primary} — or from ${two.fallback}, for an asset ${two.primary} cannot price — and token volume from ${two.fallback}` : 'Token prices, volume and price changes from Jupiter'}; pool
+              volume, fees and liquidity from {dex}’s data API; where underlying market data
               is enabled, stock prices, sessions and bars from Alpaca Markets; Token-2022 transfer fees from public Solana RPC; and the list of genuine
-              mints from issuer catalogues and independent registries. Everything is listed in <Jump to="sources">Data sources</Jump>.
+              mints from issuer catalogues and independent registries.{activity ? ' The Market activity panel uses CoinGecko’s on-chain pool data.' : ''} Everything
+              is listed in <Jump to="sources">Data sources</Jump>.
             </>
           ),
         },
@@ -238,10 +262,22 @@ function faqGroups(dexes: readonly string[], tmLabel: string): FaqGroup[] {
           q: 'Why are some values missing on the 15-minute and 30-minute timeframes?',
           a: (
             <>
-              Token volume comes from {tmLabel}, which reports 5-minute, 1-hour, 6-hour and 24-hour windows only. Solume does not estimate a 15M or
-              30M token volume from overlapping windows or from pool volume, so that cell shows —. The 15M and 30M price change is Solume’s own: the
-              current {tmLabel} price against Solume’s sample of it from 15 or 30 minutes earlier (the two times are in its tooltip). Pool volume, fees,
-              LP Score, highs/lows and the price trend are available at 15M and 30M because Solume builds them itself. See the{' '}
+              {two ? (
+                <>
+                  Token volume comes from {two.fallback}, which reports 5-minute, 1-hour, 6-hour and 24-hour windows only, and Solume does not estimate
+                  a 15M or 30M token volume from overlapping windows. At 15M and 30M an asset priced by {two.primary} shows{' '}
+                  <em>covered-pool volume</em> instead — the volume {two.primary} reports for the token’s pools that Solume tracks, added up, which
+                  is not token-wide volume — and an asset marked <em>via {two.fallback}</em> shows —. The 15M and 30M price change is Solume’s own
+                  for every asset: the current price against Solume’s sample of it from 15 or 30 minutes earlier (the two times are in its tooltip).
+                </>
+              ) : (
+                <>
+                  Token volume comes from {tmLabel}, which reports 5-minute, 1-hour, 6-hour and 24-hour windows only. Solume does not estimate a 15M or
+                  30M token volume from overlapping windows or from pool volume, so that cell shows —. The 15M and 30M price change is Solume’s own: the
+                  current {tmLabel} price against Solume’s sample of it from 15 or 30 minutes earlier (the two times are in its tooltip).
+                </>
+              )}{' '}
+              Pool volume, fees, LP Score, highs/lows and the price trend are available at 15M and 30M because Solume builds them itself. See the{' '}
               <Jump to="timeframes">availability table</Jump>.
             </>
           ),
@@ -250,9 +286,21 @@ function faqGroups(dexes: readonly string[], tmLabel: string): FaqGroup[] {
           q: 'How are the 15-minute and 30-minute price changes calculated?',
           a: (
             <>
-              {tmLabel} has no 15M or 30M window, so Solume compares the current {tmLabel} price with the price Solume itself recorded about 15 or
-              30 minutes earlier: ((current price ÷ earlier price) − 1) × 100. Solume records {tmLabel}’s price at every refresh (about once a minute
-              for assets with pools). The earlier price must lie within 90 seconds of the target time; otherwise the cell shows — rather than an
+              {two ? (
+                <>
+                  Neither source reports them, so Solume compares the asset’s current price with the price Solume itself recorded about 15 or 30
+                  minutes earlier: ((current price ÷ earlier price) − 1) × 100. Solume records the price at every refresh (about once a minute for
+                  assets with pools), from whichever source prices the asset at that moment. For an asset priced by {two.primary}, the 5M, 1H and 6H
+                  changes are computed the same way, because {two.primary}’s own token-level price change covers 24H only.
+                </>
+              ) : (
+                <>
+                  {tmLabel} has no 15M or 30M window, so Solume compares the current {tmLabel} price with the price Solume itself recorded about 15 or
+                  30 minutes earlier: ((current price ÷ earlier price) − 1) × 100. Solume records {tmLabel}’s price at every refresh (about once a minute
+                  for assets with pools).
+                </>
+              )}{' '}
+              The earlier price must lie within 90 seconds of the target time; otherwise the cell shows — rather than an
               interpolated figure. The tooltip names both times. After a restart the recent prices are reloaded from Solume’s stored history, so the
               figure returns at the next refresh.
             </>
@@ -262,10 +310,21 @@ function faqGroups(dexes: readonly string[], tmLabel: string): FaqGroup[] {
           q: 'Why can a single pool show more volume than the token volume?',
           a: (
             <>
-              They come from different sources over different intervals. Token volume is {tmLabel}’s rolling window, ending when {tmLabel} last
-              updated the token, across every venue it indexes. Pool volume is {dex}’s figure for one pool: the last complete 5-minute buckets at
+              They come from different sources over different intervals.{' '}
+              {two ? (
+                <>
+                  Token volume is {two.fallback}’s rolling window, ending when {two.fallback} last updated the token, across every venue it indexes.
+                  (At 15M and 30M the card shows covered-pool volume instead: {two.primary}’s figures for the token’s covered pools, added up,
+                  each ending when that pool was last read.)
+                </>
+              ) : (
+                <>
+                  Token volume is {tmLabel}’s rolling window, ending when {tmLabel} last updated the token, across every venue it indexes.
+                </>
+              )}{' '}
+              Pool volume is {dex}’s figure for one pool: the last complete 5-minute buckets at
               5M, 15M and 30M, and {dex}’s own rolling figure at 1H and 24H. Over a short window a burst of trades can fall inside one interval and
-              outside the other, so one pool can exceed the token figure. Neither is adjusted to match the other.
+              outside the other, so one pool can exceed the {two ? 'headline' : 'token'} figure. Neither is adjusted to match the other.
             </>
           ),
         },
@@ -283,7 +342,7 @@ function faqGroups(dexes: readonly string[], tmLabel: string): FaqGroup[] {
           q: 'Why is the token price different from the underlying stock price?',
           a: (
             <>
-              They are two different markets. The token price is what the token last traded at on Solana (as reported by {tmLabel}); the underlying
+              They are two different markets. The token price is what the token last traded at on Solana (as reported by {priceSource}); the underlying
               price is a reference from the US market via Alpaca. The gap is shown as a premium or discount and can come from on-chain liquidity,
               arbitrage activity, the stock market being closed, or the timing of the two feeds. See{' '}
               <Jump to="premium">Premium / discount</Jump>.
@@ -315,7 +374,8 @@ function faqGroups(dexes: readonly string[], tmLabel: string): FaqGroup[] {
           q: 'What does SAMPLED mean next to the on-chain high / low?',
           a: (
             <>
-              The on-chain high and low are the highest and lowest of the token prices Solume <em>sampled</em> from {tmLabel} — about one sample a
+              The on-chain high and low are the highest and lowest of the token prices Solume <em>sampled</em> from{' '}
+              {two ? `the source pricing the asset at the time (${two.primary} or ${two.fallback})` : tmLabel} — about one sample a
               minute for listed assets — not trade-by-trade candles. A spike between two samples is not captured, so the figure is a lower bound on the
               true range, and the line says so.
             </>
@@ -370,7 +430,7 @@ function faqGroups(dexes: readonly string[], tmLabel: string): FaqGroup[] {
           a: (
             <>
               Pressing the Live pill re-requests every figure on the page from Solume’s server, skipping the 5-second shared cache, so you get the
-              latest values Solume holds. It never triggers a new call to Jupiter, Meteora or Alpaca — those run on their own schedules — so if
+              latest values Solume holds. It never triggers a new call to {upstream} — those run on their own schedules — so if
               nothing upstream has changed since the last cycle you see the same values with a younger age.
             </>
           ),
@@ -383,7 +443,10 @@ function faqGroups(dexes: readonly string[], tmLabel: string): FaqGroup[] {
               before the fetch); 15M and 30M are the last three and six complete buckets. The exact interval is in each figure’s tooltip. A new
               bucket appears once every pool’s history for it has been fetched — Solume starts 20 seconds after the bucket closes, and it usually
               takes about a minute — and every pool row and the LP Scores switch to it together, so a score never sits beside figures from a
-              different bucket. Token volume at 5M is different: it is {tmLabel}’s rolling 5-minute window.
+              different bucket.{' '}
+              {two
+                ? `Token volume at 5M is different: it is ${two.fallback}’s rolling 5-minute window.`
+                : `Token volume at 5M is different: it is ${tmLabel}’s rolling 5-minute window.`}
             </>
           ),
         },
@@ -413,7 +476,7 @@ function faqGroups(dexes: readonly string[], tmLabel: string): FaqGroup[] {
           q: 'Can I see figures in SOL instead of USD?',
           a: (
             <>
-              Yes: the USD / SOL switch in the toolbar. Every money figure is divided by the current SOL/USD reference from {tmLabel}, shown beside
+              Yes: the USD / SOL switch in the toolbar. Every money figure is divided by the current SOL/USD reference from {two ? 'Solume’s token-market sources' : tmLabel}, shown beside
               the switch. The choice is kept on this device; switching makes no new request. See <Jump to="currency">Display currency</Jump>.
             </>
           ),
@@ -432,7 +495,10 @@ function faqGroups(dexes: readonly string[], tmLabel: string): FaqGroup[] {
           q: 'Why do percentage changes stay in USD when SOL is selected?',
           a: (
             <>
-              They are the USD price changes {tmLabel} reports. A change measured in SOL would mix the asset’s move with SOL’s own, so Solume shows
+              {two
+                ? 'They are changes of the USD price: the price source’s own figure, or the change between two of Solume’s USD price samples.'
+                : `They are the USD price changes ${tmLabel} reports.`}{' '}
+              A change measured in SOL would mix the asset’s move with SOL’s own, so Solume shows
               the USD change and labels it <em>USD</em> in SOL mode. LP Scores, fee %, Vol/TVL, the premium / discount and the transfer fee do not
               depend on the currency.
             </>
@@ -448,14 +514,51 @@ function faqGroups(dexes: readonly string[], tmLabel: string): FaqGroup[] {
           ),
         },
         {
-          q: 'Why does the token volume tile not cover every asset?',
+          q: two ? 'Why does the volume tile not cover every asset?' : 'Why does the token volume tile not cover every asset?',
           a: (
             <>
-              It adds up only the assets with a current {tmLabel} volume for the timeframe (the line under it says how many). An asset whose
+              It adds up only the assets with a current {two ? '' : `${tmLabel} `}volume for the timeframe (the line under it says how many). An asset whose
               figure is withheld, stale or not reported is left out rather than counted as zero, so the tile can be lower than the true total.
+              {two
+                ? ` At 15M and 30M the tile adds up covered-pool volume — ${two.primary}’s figures for each token’s covered pools, not token-wide volume — and assets marked “via ${two.fallback}” have no figure there.`
+                : ''}
             </>
           ),
         },
+        // Two sources only: what the two labels on a card mean (absent with one source, so the FAQ is then unchanged).
+        ...(two
+          ? [
+              {
+                q: 'What is covered-pool volume?',
+                a: (
+                  <>
+                    The volume on the card at 15M and 30M for an asset priced by {two.primary}, labelled <em>covered vol</em>. {two.fallback}, the
+                    source of token volume, has no 15M or 30M window, so for those two timeframes the card shows the volume {two.primary} reports
+                    for each of the token’s pools that Solume tracks through it, added up. It is not the token’s volume across every venue — pools{' '}
+                    {two.primary} does not index are not counted. The tooltip says how many pools are added up, what share of {two.primary}’s own
+                    24H volume for the token they hold, and when the oldest pool figure was fetched. It shows — while the token’s pools are not
+                    collected yet, are too old or hold too small a share of its volume, or when too much of the sum would rest on pool figures
+                    older than the timeframe itself.
+                  </>
+                ),
+              },
+              {
+                q: `What does “via ${two.fallback}” mean on a card?`,
+                a: (
+                  <>
+                    That asset’s price and price change come from {two.fallback} instead of {two.primary}. Solume uses {two.fallback}’s price for an
+                    asset only where {two.primary}’s cannot stand: it has no on-chain price for the token, its price comes from a trade more than an
+                    hour old (an on-chain price is the price of the last trade), the pools it prices the token from hold
+                    too little liquidity, its on-chain price disagrees with its own aggregated price or with {two.fallback}’s current price, Solume
+                    has not yet read the on-chain multiplier that converts its price into the token’s displayed units, {two.primary} could not be
+                    reached, or Solume’s request allowance was used up. The tag’s tooltip names the reason. Token volume comes from{' '}
+                    {two.fallback} for every asset either way; an asset marked <em>via {two.fallback}</em> has no 15M or 30M volume. No figure is
+                    ever a blend of the two sources.
+                  </>
+                ),
+              },
+            ]
+          : []),
       ],
     },
     {
@@ -717,18 +820,29 @@ function Faq({ groups }: { groups: FaqGroup[] }) {
   );
 }
 
+/** The token-market provider has two named sources: the provider itself (the price) and its fallback (token volume; the price where the provider's cannot stand). */
+interface TwoSources {
+  primary: string;
+  fallback: string;
+}
+
 // ---------------------------------------------------------------------------------------------------------------------
 
 export function AboutPage() {
   const dexes = useDexes();
   const tm = useTokenMarket();
+  const activityOn = useMarketActivity();
+  // CoinGecko as the token-market provider: the price is CoinGecko's (Jupiter's where it cannot stand) and token volume
+  // is Jupiter's, so the page then describes both. With one source (and the Market activity panel off) it reads exactly as it always did.
+  const two = useMemo<TwoSources | null>(() => (tm.provider === 'coingecko' && tm.fallback ? { primary: tm.label, fallback: tm.fallback.label } : null), [tm]);
+  const coingeckoUsed = two !== null || activityOn;
   const multi = dexes.length > 1;
   const dex = familiesText(dexes);
   usePageMeta(
     'About Solume — how the tokenised-stock dashboard works',
     'What Solume shows for tokenised stocks on Solana: token prices and volume, Meteora pool fees, liquidity and LP Score, underlying stock references, highs and lows, data sources, timeframes, freshness and risks.',
   );
-  const groups = useMemo(() => faqGroups(dexes, tm.label), [dexes, tm.label]);
+  const groups = useMemo(() => faqGroups(dexes, tm.label, two, activityOn), [dexes, tm.label, two, activityOn]);
   const tokenWindows = tm.timeframes.map((t) => TIMEFRAME_LABEL_SHORT[t]).join(', ');
   const yes = <span className="about-yes">Yes</span>;
   const no = <span className="about-no">—</span>;
@@ -798,24 +912,64 @@ export function AboutPage() {
           <Section id="dashboard" title="Understanding the dashboard" lede="Every figure on an asset card, in the order it appears.">
             <Sub id="overview" title="Asset overview">
               <dl className="about-rows">
-                <Row term="Price">
-                  The token’s current price in USD as reported by {tm.label}, Solume’s token-market source. It is refreshed on Solume’s schedule (about
-                  every 55 seconds for assets with pools or active trading; see <Jump to="freshness">Freshness</Jump>) and is not tied to the timeframe.
-                </Row>
-                <Row term="Change">
-                  The token’s price change over the selected timeframe, as reported by {tm.label} for that window ({tokenWindows}). At 15M and 30M,
-                  where {tm.label} has no window, Solume compares the current {tm.label} price with its own sample of that price from 15 or 30 minutes
-                  earlier (within 90 seconds); the tooltip names both times. With no such sample yet, or after a gap, it shows — rather than an
-                  interpolated figure. A {tm.label} change is also withheld (—) when {tm.label} last updated the token longer ago than the window:
-                  its figure would describe an earlier interval, not the last 5 minutes or hour.
-                </Row>
-                <Row term="Token volume">
-                  Trading activity for the <em>token</em> across every Solana venue {tm.label} indexes — aggregators and DEXes Solume does not measure
-                  included. It is not {dex} volume and is not expected to equal the sum of the pool volumes below it. Jupiter’s windows are checked for
-                  consistency: a figure is withheld (—) when a shorter window reports more than a longer one that contains it, or when the source last
-                  updated the token longer ago than the window. {tm.label}’s windows end when {tm.label} last updated the token; the tooltip shows that
-                  time separately from the time Solume fetched the figure.
-                </Row>
+                {two ? (
+                  <>
+                    <Row term="Source">
+                      Each figure on a card has <strong>one</strong> named source. The price and price change come from {two.primary} wherever its
+                      price can be used; otherwise from {two.fallback}, and the card says <em>via {two.fallback}</em> under the price with the reason
+                      in its tooltip. Token volume comes from {two.fallback} for every asset. No figure is a blend of the two. See{' '}
+                      <Jump to="sources">Data sources</Jump>.
+                    </Row>
+                    <Row term="Price">
+                      The token’s current price in USD: {two.primary}’s on-chain price for the token, converted to the token’s displayed units where
+                      the mint scales its balances — or {two.fallback}’s price for an asset marked <em>via {two.fallback}</em>. It is refreshed on
+                      Solume’s schedule (about every 55 seconds for assets with pools or active trading; see <Jump to="freshness">Freshness</Jump>)
+                      and is not tied to the timeframe.
+                    </Row>
+                    <Row term="Change">
+                      The token’s price change over the selected timeframe. For an asset priced by {two.primary}, 24H is {two.primary}’s own
+                      token-level figure and every shorter timeframe is Solume’s own: the current price against Solume’s sample of the price from one
+                      timeframe earlier (within 90 seconds); the tooltip names both times. For an asset marked <em>via {two.fallback}</em>, 5M, 1H, 6H and 24H
+                      are {two.fallback}’s figures and 15M and 30M are sampled the same way. With no such sample yet, or after a gap, it shows —
+                      rather than an interpolated figure. A {two.fallback} change is also withheld (—) when {two.fallback} last updated the token
+                      longer ago than the window.
+                    </Row>
+                    <Row term="Token volume / covered-pool volume">
+                      <strong>Token volume</strong> is {two.fallback}’s figure for the <em>token</em> across every Solana venue {two.fallback} indexes
+                      — aggregators and DEXes Solume does not measure included — for 5M, 1H, 6H and 24H. It is refreshed with the price (about every
+                      55 seconds for assets with pools), is withheld (—) when {two.fallback}’s windows contradict each other or are out of date, and
+                      its tooltip shows when {two.fallback} last updated the token separately from when Solume fetched the figure. At 15M and 30M,
+                      where {two.fallback} has no window, an asset priced by {two.primary} shows <strong>covered-pool volume</strong> (labelled{' '}
+                      <em>covered vol</em>): the volume {two.primary} reports for each of the token’s pools that Solume tracks through it, added up.
+                      It is not the token’s volume across every venue: pools {two.primary} does not index are not counted. Its tooltip says how many
+                      pools are added up, what share of {two.primary}’s own 24H volume for the token they hold, and when the oldest pool figure was
+                      fetched; it is withheld (—) while the pools are not collected yet, are too old or cover too little, or when too much of the
+                      sum would rest on figures older than the timeframe. Neither figure is {dex} volume, and neither is expected to equal the sum of
+                      the pool volumes below it.
+                    </Row>
+                  </>
+                ) : (
+                  <>
+                    <Row term="Price">
+                      The token’s current price in USD as reported by {tm.label}, Solume’s token-market source. It is refreshed on Solume’s schedule (about
+                      every 55 seconds for assets with pools or active trading; see <Jump to="freshness">Freshness</Jump>) and is not tied to the timeframe.
+                    </Row>
+                    <Row term="Change">
+                      The token’s price change over the selected timeframe, as reported by {tm.label} for that window ({tokenWindows}). At 15M and 30M,
+                      where {tm.label} has no window, Solume compares the current {tm.label} price with its own sample of that price from 15 or 30 minutes
+                      earlier (within 90 seconds); the tooltip names both times. With no such sample yet, or after a gap, it shows — rather than an
+                      interpolated figure. A {tm.label} change is also withheld (—) when {tm.label} last updated the token longer ago than the window:
+                      its figure would describe an earlier interval, not the last 5 minutes or hour.
+                    </Row>
+                    <Row term="Token volume">
+                      Trading activity for the <em>token</em> across every Solana venue {tm.label} indexes — aggregators and DEXes Solume does not measure
+                      included. It is not {dex} volume and is not expected to equal the sum of the pool volumes below it. Jupiter’s windows are checked for
+                      consistency: a figure is withheld (—) when a shorter window reports more than a longer one that contains it, or when the source last
+                      updated the token longer ago than the window. {tm.label}’s windows end when {tm.label} last updated the token; the tooltip shows that
+                      time separately from the time Solume fetched the figure.
+                    </Row>
+                  </>
+                )}
                 <Row term="Underlying">
                   Where underlying market data is enabled: the reference price of the listed stock or ETF the token tracks, from Alpaca Markets, with its
                   source and age beneath it (for example{' '}
@@ -850,7 +1004,7 @@ export function AboutPage() {
                 </Row>
                 <Row term="Price trend">
                   A small line of the token’s price over the selected timeframe, drawn from the same price samples as the headline price and the
-                  on-chain highs and lows (one per {tm.label} refresh, about one a minute for listed assets, kept 24 hours), downsampled to at most 36
+                  on-chain highs and lows (one per {two ? 'token-market' : tm.label} refresh, about one a minute for listed assets, kept 24 hours), downsampled to at most 36
                   points. Each point sits at the time its price was fetched and the line spans the whole window up to now, so a gap stays a gap: the
                   line is never stretched or extended to the present, and the newest point is the headline price. Direction only, no axes; it colours
                   by the timeframe’s price change where the source has that window, otherwise by first-to-last of the drawn samples. Its tooltip gives
@@ -1068,7 +1222,7 @@ export function AboutPage() {
                   USD because that is how they are applied.
                 </Row>
                 <Row term="SOL reference">
-                  The current price of wrapped SOL in USD from {tm.label}, about every 55 seconds. It is never a request of its own: it rides in a
+                  The current price of wrapped SOL in USD from {two ? `Solume’s token-market sources (${two.primary}, or ${two.fallback} where ${two.primary} cannot price it)` : tm.label}, about every 55 seconds. It is never a request of its own: it rides in a
                   token-market call Solume is making anyway, normally in a slot no asset that is due needs (if full calls keep it out for 15 seconds,
                   it takes one call’s last slot and that asset moves to the next call). The chip’s tooltip gives its fetch time and how long it stays
                   current; one reference serves the whole page, the newest the page has received.
@@ -1079,7 +1233,10 @@ export function AboutPage() {
                   in SOL at the time, and not the asset’s performance measured in SOL. Every converted tooltip names the rate and its time.
                 </Row>
                 <Row term="Percentages stay USD">
-                  Price changes are the USD price change reported by {tm.label} (or Solume’s USD samples at 15M and 30M). A SOL-denominated change
+                  {two
+                    ? 'Price changes are changes of the USD price: the price source’s own figure, or the change between two of Solume’s USD price samples.'
+                    : `Price changes are the USD price change reported by ${tm.label} (or Solume’s USD samples at 15M and 30M).`}{' '}
+                  A SOL-denominated change
                   would also move with SOL itself, so Solume does not recompute it; in SOL mode the change is labelled <em>USD</em>. The price-trend
                   line is likewise the USD price movement.
                 </Row>
@@ -1102,11 +1259,21 @@ export function AboutPage() {
             <Sub id="summary" title="Summary tiles">
               <dl className="about-rows">
                 <Row term="Assets">The number of assets in the current view, after the quote, DEX and filter selection.</Row>
-                <Row term="Token volume">
-                  The sum of {tm.label}’s token volume for the selected timeframe over the assets that have a current figure; the line beneath says how
-                  many. Assets with no figure (withheld, stale or not reported) are left out, never counted as $0, so the total covers only part of
-                  the view when some figures are unavailable. Not available at 15M and 30M, where {tm.label} has no volume window.
-                </Row>
+                {two ? (
+                  <Row term="Token volume / covered-pool volume">
+                    The sum of the volume shown on each card for the selected timeframe, over the assets that have a current figure; the line beneath
+                    names the source and says how many. At 5M, 1H, 6H and 24H it is {two.fallback}’s token volume. At 15M and 30M, where{' '}
+                    {two.fallback} has no window, it is covered-pool volume — {two.primary}’s figures for each token’s covered pools, not token-wide
+                    volume — and assets marked <em>via {two.fallback}</em> have no figure. Assets with no figure (withheld, stale or not reported)
+                    are left out, never counted as $0.
+                  </Row>
+                ) : (
+                  <Row term="Token volume">
+                    The sum of {tm.label}’s token volume for the selected timeframe over the assets that have a current figure; the line beneath says how
+                    many. Assets with no figure (withheld, stale or not reported) are left out, never counted as $0, so the total covers only part of
+                    the view when some figures are unavailable. Not available at 15M and 30M, where {tm.label} has no volume window.
+                  </Row>
+                )}
                 <Row term="Live now">
                   Assets whose token-market snapshot is within its scheduled refresh (about every 55 seconds for listed assets); the rest are shown
                   with their fetch time, marked stale.
@@ -1123,9 +1290,53 @@ export function AboutPage() {
               caption="Production data sources"
               head={['Source', 'What Solume takes', 'Kind', 'Feeds', 'Limits']}
               rows={[
+                // CoinGecko: listed only where it is used — as the token-market source, for the Market activity panel, or both.
+                ...(coingeckoUsed
+                  ? [
+                      [
+                        <>
+                          <Ext href={LINKS.coingecko}>CoinGecko API</Ext> (on-chain data)
+                          <br />
+                          <span className="muted small powered-by">
+                            <CoinGeckoCredit />
+                          </span>
+                        </>,
+                        two ? (
+                          <>
+                            Per token: its on-chain price, its 24H price change and 24H volume, and an aggregated price used only as a cross-check.
+                            Per pool of the token: volume for the 5M, 15M, 30M, 1H, 6H and 24H windows and liquidity
+                            {activityOn ? ', with the pool’s DEX and its buy and sell volume for the Market activity panel' : ''}.
+                          </>
+                        ) : (
+                          <>For each asset, the pools CoinGecko indexes for the token: each pool’s DEX, volume per window, buy and sell volume and liquidity.</>
+                        ),
+                        <>Market-data aggregator (CoinGecko indexes on-chain pools).</>,
+                        two ? (
+                          <>
+                            For every asset CoinGecko can price: Price, Change (24H), Price trend and On-chain H/L (from Solume’s samples of the
+                            price) and the token side of the premium; and Covered-pool volume at 15M and 30M{activityOn ? '. Also the Market activity panel' : ''}.
+                          </>
+                        ) : (
+                          <>The Market activity panel only; no other figure on the card.</>
+                        ),
+                        two ? (
+                          <>
+                            Covered-pool volume is a sum over the pools Solume tracks, not token-wide volume; pools CoinGecko does not index are not
+                            counted, and pool figures are read in turn within a limited number of calls, so they can be minutes old — which is why
+                            token volume stays with Jupiter. No token-level price change below 24H (Solume computes those from its own samples). A
+                            token whose CoinGecko price cannot stand — no price, too little liquidity, prices that disagree — is priced by Jupiter
+                            instead.
+                          </>
+                        ) : (
+                          <>Covers only the pools CoinGecko indexes, not all of Solana. Read in turn within a limited number of calls, so figures can be minutes old; the panel shows their age.</>
+                        ),
+                      ],
+                    ]
+                  : []),
                 [
                   <>
                     <Ext href={LINKS.jupiter}>Jupiter Tokens API</Ext>
+                    {two ? ' (token volume; price fallback)' : null}
                     <br />
                     <span className="muted small powered-by">
                       Powered by <Ext href={LINKS.jupiterSite}>Jupiter</Ext>
@@ -1133,7 +1344,15 @@ export function AboutPage() {
                   </>,
                   <>Token price (USD), volume and price change for the 5M, 1H, 6H and 24H windows, the time the token was last updated, and an icon.</>,
                   <>Market-data aggregator (Jupiter indexes Solana venues).</>,
-                  <>Price, Change, Token volume, Price trend, On-chain H/L (from Solume’s samples of the price), the token side of the premium, and the SOL/USD reference for the SOL display currency.</>,
+                  two ? (
+                    <>
+                      Token volume for every asset. For an asset CoinGecko cannot price (marked <em>via Jupiter</em>): also Price, Change, Price trend,
+                      On-chain H/L (from Solume’s samples of the price) and the token side of the premium. Its current price is also a cross-check of
+                      CoinGecko’s. The SOL/USD reference for the SOL display currency comes from whichever of the two prices wrapped SOL.
+                    </>
+                  ) : (
+                    <>Price, Change, Token volume, Price trend, On-chain H/L (from Solume’s samples of the price), the token side of the premium, and the SOL/USD reference for the SOL display currency.</>
+                  ),
                   <>
                     No 15M or 30M window (Solume computes those price changes from its own samples of the price; no 15M or 30M volume). Updated
                     asynchronously per window, so Solume withholds inconsistent or outdated windows. Requested in batches
@@ -1208,17 +1427,28 @@ export function AboutPage() {
             <dl className="about-rows">
               <Row term="Upstream vs derived">
                 Price, change, token volume, pool volume, fees, TVL, stock quotes and bars are <strong>upstream figures</strong> shown as reported.
+                {two ? ` Two exceptions under ${two.primary}: covered-pool volume is Solume’s sum of ${two.primary}’s pool figures, and the price is ${two.primary}’s on-chain price converted to the token’s displayed units.` : ''}{' '}
                 Vol/TVL, the LP Score and its fee-efficiency input, the premium/discount, the price trend, both high/low pairs and every “live /
                 stale” mark are{' '}
                 <strong>Solume’s own calculations</strong> from those figures. <em>≈</em> always marks an estimate or a partial window.
               </Row>
               <Row term="Not used">
-                Solume holds no other price feeds and no paid data. A second token-market integration exists in the code but is switched off and is
-                never blended in or used as a fallback. Raydium and Orca pool integrations exist but are switched off.
+                {two ? (
+                  <>
+                    Solume holds no other price feeds. Each token figure has one named source — {two.primary} for the price, {two.fallback} for token
+                    volume and for the price of an asset {two.primary} cannot price — and no figure is a blend of the two. A third token-market
+                    integration exists in the code but is switched off. Raydium and Orca pool integrations exist but are switched off.
+                  </>
+                ) : (
+                  <>
+                    Solume holds no other price feeds and no paid data. A second token-market integration exists in the code but is switched off and is
+                    never blended in or used as a fallback. Raydium and Orca pool integrations exist but are switched off.
+                  </>
+                )}
               </Row>
               <Row term="Nothing from your browser">
-                For market data the page talks only to Solume’s own server, which serves a central cache; your browser never calls Jupiter, Meteora,
-                Alpaca or an RPC node, and nothing you do on the page triggers an upstream request. Token logos load from the issuer’s or Jupiter’s image
+                For market data the page talks only to Solume’s own server, which serves a central cache; your browser never calls{' '}
+                {coingeckoUsed ? 'CoinGecko, ' : ''}Jupiter, Meteora, Alpaca or an RPC node, and nothing you do on the page triggers an upstream request. Token logos load from the issuer’s or Jupiter’s image
                 host, and links you open go to the sites named (see <Jump to="pools">Pool table</Jump> and the Privacy page).
               </Row>
             </dl>
@@ -1232,8 +1462,17 @@ export function AboutPage() {
               head={['Figure', ...TIMEFRAMES.map((t) => TIMEFRAME_LABEL_SHORT[t])]}
               rows={[
                 ['Token price', <>Current</>, <>Current</>, <>Current</>, <>Current</>, <>Current</>, <>Current</>],
-                ['Token price change', yes, <>Sampled</>, <>Sampled</>, yes, yes, yes],
-                ['Token volume', yes, no, no, yes, yes, yes],
+                ...(two
+                  ? [
+                      [`Price change (${two.primary}-priced)`, <>Sampled</>, <>Sampled</>, <>Sampled</>, <>Sampled</>, <>Sampled</>, yes],
+                      [`Price change (via ${two.fallback})`, yes, <>Sampled</>, <>Sampled</>, yes, yes, yes],
+                      [`Token volume (${two.fallback})`, yes, no, no, yes, yes, yes],
+                      [`Covered-pool volume (${two.primary}-priced)`, no, yes, yes, no, no, no],
+                    ]
+                  : [
+                      ['Token price change', yes, <>Sampled</>, <>Sampled</>, yes, yes, yes],
+                      ['Token volume', yes, no, no, yes, yes, yes],
+                    ]),
                 ['Pool volume', <>1 bucket</>, <>3 buckets</>, <>6 buckets</>, <>Rolling</>, <>72 + current</>, <>Rolling</>],
                 ['Pool fees', <>1 bucket</>, <>3 buckets</>, <>6 buckets</>, <>Rolling</>, <>72 + current</>, <>Rolling</>],
                 ['Vol/TVL', yes, yes, yes, yes, yes, yes],
@@ -1245,16 +1484,19 @@ export function AboutPage() {
             />
             <dl className="about-rows">
               <Row term="Yes / —">
-                <em>Yes</em>: available for that window. <em>—</em>: not available, because {tm.label} reports 5M, 1H, 6H and 24H windows only and Solume
-                never estimates a figure from another window. <em>Sampled</em>: the current {tm.label} price against Solume’s own sample of it from 15
-                or 30 minutes earlier, with both times in the tooltip. A dash never means zero.
+                <em>Yes</em>: available for that window. <em>—</em>: not available, because {two ? two.fallback : tm.label} reports 5M, 1H, 6H and 24H windows only and Solume
+                never estimates a figure from another window. <em>Sampled</em>:{' '}
+                {two
+                  ? 'the current price against Solume’s own sample of the price from one timeframe earlier, with both times in the tooltip. Covered-pool volume is shown only where there is no token volume.'
+                  : `the current ${tm.label} price against Solume’s own sample of it from 15 or 30 minutes earlier, with both times in the tooltip.`}{' '}
+                A dash never means zero.
               </Row>
               <Row term="Bucket">
                 Meteora publishes pool history in fixed 5-minute buckets, so 5M, 15M and 30M are the last 1, 3 and 6 <strong>complete</strong> buckets —
                 an interval that ended 0–5 minutes before the fetch, not “the last N minutes to now”. 6H is the last 72 complete buckets plus the
                 in-progress one (current to the fetch). The exact interval is in each figure’s tooltip and beside the Live indicator.
               </Row>
-              <Row term="Rolling">Meteora’s own 1-hour and 24-hour figures, rolling to the fetch; {tm.label}’s 5M, 1H, 6H and 24H token windows are rolling too.</Row>
+              <Row term="Rolling">Meteora’s own 1-hour and 24-hour figures, rolling to the fetch; {two ? `${two.fallback}’s 5M, 1H, 6H and 24H token windows and ${two.primary}’s pool windows` : `${tm.label}’s 5M, 1H, 6H and 24H token windows`} are rolling too.</Row>
               <Row term="LP Score cadence">
                 Every timeframe is re-ranked with every publication of pool figures (about every 30 seconds, and when a 5-minute bucket is
                 complete), from exactly the figures published. Where the inputs are bucketed (5M, 15M, 30M, 6H) the ranking moves to a new bucket
@@ -1324,7 +1566,8 @@ export function AboutPage() {
                 no ratios). In every case the dash or the mark says why.
               </Row>
               <Row term="Not real time">
-                Nothing here is a real-time feed. Pool figures are up to 30 seconds behind Meteora, token figures up to a minute behind Jupiter, stock
+                Nothing here is a real-time feed. Pool figures are up to 30 seconds behind Meteora,{' '}
+                {two ? `token prices and token volume up to a minute behind their source, covered-pool volume (15M and 30M) as old as its oldest ${two.primary} pool figure (minutes; the tooltip gives the time)` : 'token figures up to a minute behind Jupiter'}, stock
                 references up to 20 seconds behind IEX (and 15 minutes behind the consolidated tape). Treat every figure as a recent measurement, not a
                 live quote.
               </Row>

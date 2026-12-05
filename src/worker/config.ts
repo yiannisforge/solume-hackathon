@@ -53,6 +53,8 @@ export interface AppConfig {
   coingeckoApiKey: string | null;
   /** Market Activity is switched on AND has its key (MARKET_ACTIVITY=on + COINGECKO_API_KEY): otherwise the panel does not exist. */
   marketActivity: boolean;
+  /** The CoinGecko pool collector runs: the panel is on, or CoinGecko is the token-market provider (and the key is set). */
+  activityCollector: boolean;
   /** Solume's cap on CoinGecko calls per UTC day (COINGECKO_DAILY_CALLS). */
   coingeckoDailyCalls: number;
 }
@@ -90,7 +92,7 @@ export function enabledDexes(env: Partial<Record<keyof Env, unknown>>, scope: Ap
   return on.length > 0 ? on : ['meteora'];
 }
 
-/** TOKEN_MARKET_PROVIDER: gmgn | jupiter (case-insensitive); unset = jupiter; anything else is a configuration error. */
+/** TOKEN_MARKET_PROVIDER: gmgn | jupiter | coingecko (case-insensitive); unset = jupiter; anything else is a configuration error. */
 export function tokenMarketProvider(value: string | undefined): TokenMarketProviderId {
   const v = (value ?? '').trim().toLowerCase();
   if (v === '') return DEFAULT_TOKEN_MARKET_PROVIDER;
@@ -103,6 +105,15 @@ export function gmgnUnitsPerSec(value: string | undefined): number | null {
   const n = Number((value ?? '').trim());
   if (!value || value.trim() === '' || !Number.isFinite(n) || n <= 0) return null;
   return Math.min(4.5, Math.max(0.5, n));
+}
+
+/**
+ * The provider actually used. CoinGecko without its key runs on Jupiter: removing the COINGECKO_API_KEY secret (or
+ * setting TOKEN_MARKET_PROVIDER=jupiter) is a complete switch back, with no CoinGecko request left.
+ */
+export function effectiveTokenMarketProvider(value: string | undefined, coingeckoApiKey: string | null): TokenMarketProviderId {
+  const requested = tokenMarketProvider(value);
+  return requested === 'coingecko' && coingeckoApiKey === null ? 'jupiter' : requested;
 }
 
 export function loadConfig(env: Env): AppConfig {
@@ -128,7 +139,7 @@ export function loadConfig(env: Env): AppConfig {
     tokensXyzApiKey: nonEmpty(env.TOKENS_XYZ_API_KEY),
     jupiterApiKey: nonEmpty(env.JUPITER_API_KEY),
     gmgnApiKey: nonEmpty(env.GMGN_API_KEY),
-    tokenMarketProvider: tokenMarketProvider(env.TOKEN_MARKET_PROVIDER),
+    tokenMarketProvider: effectiveTokenMarketProvider(env.TOKEN_MARKET_PROVIDER, nonEmpty(env.COINGECKO_API_KEY)),
     gmgnUnitsPerSec: gmgnUnitsPerSec(env.GMGN_RATE_UNITS_PER_SEC),
     adminToken: nonEmpty(env.ADMIN_TOKEN),
     // Measured from Cloudflare's edge (Oct 2026): api.mainnet-beta.solana.com blocks
@@ -156,6 +167,7 @@ export function loadConfig(env: Env): AppConfig {
     badgeApi: (env.BADGE_API ?? 'on').trim().toLowerCase() !== 'off',
     coingeckoApiKey: nonEmpty(env.COINGECKO_API_KEY),
     marketActivity: (env.MARKET_ACTIVITY ?? 'off').trim().toLowerCase() === 'on' && nonEmpty(env.COINGECKO_API_KEY) !== null,
+    activityCollector: nonEmpty(env.COINGECKO_API_KEY) !== null && ((env.MARKET_ACTIVITY ?? 'off').trim().toLowerCase() === 'on' || tokenMarketProvider(env.TOKEN_MARKET_PROVIDER) === 'coingecko'),
     coingeckoDailyCalls: dailyCallCap(env.COINGECKO_DAILY_CALLS),
   };
 }

@@ -2,15 +2,19 @@ import { useSecond } from '../hooks/useNow';
 import { formatPrice } from '../lib/format';
 import { SOL_SIGN, referenceState, useCurrency, useMoney, useSolReference, type DisplayCurrency } from '../lib/money';
 import type { SolReferenceView } from '../../shared/api-types';
+import { useTokenMarket } from '../lib/dexes';
+import { hasSecondSource, referenceLabel } from '../lib/token-source';
 
 const hms = (ms: number) => new Date(ms).toISOString().slice(11, 19);
 
 /** The SOL/USD reference's tooltip: price, source, both times, freshness, what it is used for. Always in USD. */
-export function solReferenceText(ref: SolReferenceView | null, now: number, chosen: DisplayCurrency): string {
-  if (!ref) return `SOL/USD reference: not available yet (Jupiter, refreshed about every minute by Solume's background jobs).${chosen === 'SOL' ? ' Figures are shown in USD until it is.' : ''}`;
+export function solReferenceText(ref: SolReferenceView | null, now: number, chosen: DisplayCurrency, pendingSource = 'Jupiter'): string {
+  if (!ref) return `SOL/USD reference: not available yet (${pendingSource}, refreshed about every minute by Solume's background jobs).${chosen === 'SOL' ? ' Figures are shown in USD until it is.' : ''}`;
   const state = referenceState(ref, now);
+  // The reference names the source that priced wrapped SOL (its snapshot's own), with that source's update time when it has one.
+  const from = referenceLabel(ref.source);
   return [
-    `SOL/USD reference: ${formatPrice(ref.priceUsd)} — SOL's price from Jupiter, fetched by Solume at ${hms(ref.at)} UTC${ref.sourceAt ? ` (Jupiter last updated it at ${hms(ref.sourceAt)} UTC)` : ''}.`,
+    `SOL/USD reference: ${formatPrice(ref.priceUsd)} — SOL's price from ${from}, fetched by Solume at ${hms(ref.at)} UTC${ref.sourceAt ? ` (${ref.source === 'market:coingecko' ? `the trade ${from} takes it from was at` : `${from} last updated it at`} ${hms(ref.sourceAt)} UTC)` : ''}.`,
     state === 'live' ? `Current until ${hms(ref.freshUntil)} UTC (refreshed about every minute).` : `Not current: its refresh is overdue (it was due by ${hms(ref.freshUntil)} UTC).${chosen === 'SOL' ? ' Figures are shown in USD until a current price arrives — never converted with an outdated rate.' : ''}`,
     `Always shown in USD. With SOL selected, each USD figure is shown as its SOL equivalent at this one price (${SOL_SIGN} = USD ÷ ${formatPrice(ref.priceUsd)}); highs, lows, volume, fees and trends are not historical SOL-denominated values, and price changes stay USD-based.`,
   ].join('\n');
@@ -28,7 +32,8 @@ export function CurrencyControl() {
   // SOL chosen: the figures' own state (the provider's), so the chip never disagrees with them for a second.
   const state = currency === 'SOL' ? (money.fallback ?? 'live') : referenceState(ref, now);
   const fallback = currency === 'SOL' && money.currency === 'USD';
-  const text = solReferenceText(ref, now, currency);
+  const tm = useTokenMarket();
+  const text = solReferenceText(ref, now, currency, hasSecondSource(tm) ? `${tm.label} or ${tm.fallback!.label}` : undefined);
   return (
     <div className="filter-group filter-ccy" role="group" aria-label="Display currency">
       <span className="ctl-label" aria-hidden="true">

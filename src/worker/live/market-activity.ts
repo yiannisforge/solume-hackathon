@@ -9,8 +9,10 @@
  *               pool without 24h volume appears, the next page could add less than 0.2 %, or 5 pages were read. The
  *               pools holding 99.5 % of that volume (and every Meteora DLMM / DLMM Pro / DAMM v2 pool seen) are tracked.
  *   refresh   — tracked pools re-read 50 a call: pools of an asset someone has open every 30 s, pools trading in the
- *               last hour every 2 minutes, the rest every 15 minutes. One snapshot per pool, shared by both assets of
- *               an asset-to-asset pair.
+ *               last hour every 2.5 minutes, the rest every 20 minutes (at once when a quiet asset's token-level
+ *               volume shows it trading again). One snapshot per pool, shared by both assets of an asset-to-asset pair.
+ * The cadence is what the plan's 500,000 monthly calls allow with the token prices read every minute: about 11,000
+ * calls a day for ~1,800 pools of ~140 assets (measured 5 Dec 2026), under the 15,000 daily cap.
  * A failed or refused call leaves the last snapshot in place with its fetch time; nothing is blanked or zeroed.
  * Coverage is measured, not assumed: tracked 24h volume against CoinGecko's own token-level 24h volume.
  */
@@ -21,8 +23,11 @@ import { CallBudgetError, type CallLane } from '../providers/coingecko/budget';
 import { POOLS_PER_CALL, POOLS_PER_PAGE, TOKENS_PER_CALL, type CoinGeckoClient, type CoinGeckoPool, type KeyUsage } from '../providers/coingecko/client';
 
 export const ACTIVITY_TIMING = {
-  /** Re-discover an asset's pools this often (new pools, pools that started or stopped trading). */
-  discoveryMs: 2 * 3_600_000,
+  /**
+   * Re-discover an asset's pools this often (new pools, pools that started or stopped trading). A pool that starts to
+   * matter sooner is found by the coverage check below, within `rediscoverMinMs`.
+   */
+  discoveryMs: 6 * 3_600_000,
   /** After a failed discovery: 1 minute doubling, at most the regular interval. */
   discoveryRetryMs: 60_000,
   /** An asset whose tracked pools fall below this share of CoinGecko's token-level 24h volume is re-discovered early… */
@@ -37,10 +42,12 @@ export const ACTIVITY_TIMING = {
   minPools: 3,
   /** Refresh intervals: an opened asset's pools, pools trading in the last hour, the rest. */
   watchedMs: 30_000,
-  hotMs: 120_000,
-  warmMs: 15 * 60_000,
+  hotMs: 150_000,
+  warmMs: 20 * 60_000,
   /** A pool is "hot" from this much volume in the last hour. */
   hotMinUsd: 100,
+  /** A quiet asset whose token-level 24h volume rises by more than this (and 0.1 %) is trading again: its pools are re-read at once. */
+  pokeMinUsd: 25,
   /** An opened asset stays prioritised this long after the last request for it. */
   watchMs: 90_000,
   /** Assets held only because someone opened them are dropped after this long without a request. */
@@ -95,6 +102,8 @@ interface AssetState {
   tokenVolume24h: { usd: number; at: number } | null;
   /** When the reference was last asked for (answered or not). */
   volumeAskedAt: number;
+  /** When the token-level volume last showed a quiet asset trading again (its pools are due at the busy cadence since). */
+  pokedAt: number;
   watchUntil: number;
   lastRequestAt: number;
 }
@@ -163,7 +172,7 @@ export class MarketActivityService {
   }
 
   private create(mint: string): AssetState {
-    const a: AssetState = { mint, listed: false, order: Number.MAX_SAFE_INTEGER, tracked: [], discoveredAt: 0, nextDiscoveryAt: 0, discoveryFailures: 0, discoveredPools: 0, truncated: false, noPools: false, tokenVolume24h: null, volumeAskedAt: 0, watchUntil: 0, lastRequestAt: 0 };
+    const a: AssetState = { mint, listed: false, order: Number.MAX_SAFE_INTEGER, tracked: [], discoveredAt: 0, nextDiscoveryAt: 0, discoveryFailures: 0, discoveredPools: 0, truncated: false, noPools: false, tokenVolume24h: null, volumeAskedAt: 0, pokedAt: 0, watchUntil: 0, lastRequestAt: 0 };
     this.assets.set(mint, a);
     return a;
   }
@@ -212,7 +221,20 @@ export class MarketActivityService {
   noteTokenVolume(mint: string, usd: number | null, at: number): void {
     this.externalVolumeAt = Math.max(this.externalVolumeAt, at);
     const a = this.assets.get(mint);
-    if (a && usd !== null && Number.isFinite(usd) && usd >= 0) a.tokenVolume24h = { usd, at };
+    if (a && usd !== null && Number.isFinite(usd) && usd >= 0) this.setTokenVolume(a, usd, at);
+  }
+
+  /**
+   * Store the token-level 24h volume. For an asset none of whose tracked pools is busy, a rise in it means trades the
+   * held pool figures do not show yet: its pools become due at the busy cadence (once: a refresh clears it).
+   */
+  private setTokenVolume(a: AssetState, usd: number, at: number): void {
+    const prev = a.tokenVolume24h;
+    if (prev && a.discoveredAt > 0 && usd > prev.usd + Math.max(ACTIVITY_TIMING.pokeMinUsd, prev.usd * 0.001)) {
+      const quiet = a.tracked.every((address) => (this.pools.get(address)?.pool.volume['1h'] ?? 0) < ACTIVITY_TIMING.hotMinUsd);
+      if (quiet) a.pokedAt = at;
+    }
+    a.tokenVolume24h = { usd, at };
   }
 
   /** What is held for an asset right now (never a call). */
@@ -235,6 +257,7 @@ export class MarketActivityService {
 
   private interval(p: PoolState, now: number): number {
     for (const mint of p.owners) if ((this.assets.get(mint)?.watchUntil ?? 0) > now) return ACTIVITY_TIMING.watchedMs;
+    for (const mint of p.owners) if ((this.assets.get(mint)?.pokedAt ?? 0) > p.refreshedAt) return ACTIVITY_TIMING.hotMs;
     return (p.pool.volume['1h'] ?? 0) >= ACTIVITY_TIMING.hotMinUsd ? ACTIVITY_TIMING.hotMs : ACTIVITY_TIMING.warmMs;
   }
 
@@ -446,7 +469,8 @@ export class MarketActivityService {
       const v = prices.get(mint)?.volume24hUsd ?? null;
       // Asked: a token CoinGecko reports no volume for has no reference (never a stale one), and is asked again next round.
       a.volumeAskedAt = now;
-      a.tokenVolume24h = v !== null ? { usd: v, at: now } : null;
+      if (v !== null) this.setTokenVolume(a, v, now);
+      else a.tokenVolume24h = null;
     }
     this.rediscoverThin(now);
   }

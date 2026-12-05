@@ -1,6 +1,6 @@
 import { memo, useEffect, useState } from 'react';
 import type { AssetDetailResponse, AssetListItem, AssetPoolsResponse, LpVenueView, PoolView } from '../../shared/api-types';
-import { ASSET_TYPE_LABELS, TIMEFRAME_LABEL_SHORT, hasTokenChange, hasTokenMarket, type Timeframe } from '../../shared/domain';
+import { ASSET_TYPE_LABELS, TIMEFRAME_LABEL_SHORT, type Timeframe } from '../../shared/domain';
 import { QUOTE_KINDS, TRACKED_FAMILIES, dexParam, type QuoteKind, type TrackedFamily } from '../../shared/venues';
 import { dexFamilyName } from '../../shared/eligibility';
 import { useApi } from '../hooks/useApi';
@@ -9,6 +9,7 @@ import { changeClass, formatDate, formatPct, timeAgo } from '../lib/format';
 import { noteSolReference, useMoney } from '../lib/money';
 import { useDexes, useMarketActivity, useTokenMarket } from '../lib/dexes';
 import { sampledChangePending, sampledChangeText, staleTokenText, tokenChangeUnavailable, tokenVolumeTip, tokenVolumeUnavailable, tokenWindowText } from '../lib/timeframes';
+import { changeStaleText, fallbackTag, isSampled, priceTitle, samplesLabel, tokenSource, volumeIssueText, volumeLabel, volumeShortLabel, volumeSource } from '../lib/token-source';
 import { Address, Badge, ErrorBanner, Links, TokenIcon } from './common';
 import { Icon } from './Icon';
 import { LpMatrix, type VenueState } from './LpMatrix';
@@ -17,14 +18,9 @@ import { liveOnly, reportLive } from '../lib/live';
 import { clockNow } from '../lib/clock';
 import { TrendBox } from './Sparkline';
 import { TransferFeeText } from './TransferFee';
-import { DexVolume, tokenVolumeText } from './DexVolume';
+import { DexVolume, sourceVolumeText } from './DexVolume';
 import { MarketActivityPanel } from './MarketActivity';
 
-/** Why a live headline shows no token volume: the source's figure is not trustworthy for this window, so none is shown. */
-const VOLUME_ISSUE_TEXT: Record<NonNullable<AssetListItem['volumeIssue']>, (tf: string) => string> = {
-  source_inconsistent: (tf) => `${tf} token volume withheld: Jupiter's rolling windows currently contradict each other (a shorter window reports more volume than a longer one that contains it), so no ${tf} figure is shown until they agree.`,
-  source_stale: (tf) => `${tf} token volume withheld: Jupiter last updated this token longer ago than ${tf}, so its ${tf} figure no longer describes the last ${tf}.`,
-};
 import { Tip, UnderlyingBlock } from './Underlying';
 import { MarketRangeLine, OnchainRangeLine } from './PriceRange';
 
@@ -230,7 +226,13 @@ export const AssetCard = memo(function AssetCard({ a, timeframe, lpReady, others
     .map((v) => narrowQuotes(v, quotes))
     .map((v) => ({ ...v, usdc: feeOk(v.usdc), sol: feeOk(v.sol) }));
   const topPools = venues.flatMap((v) => [v.usdc, v.sol].filter((p): p is PoolView => p !== null));
+  // The asset's own sources, per metric: `src` for its price and price change, `vol` for the selected timeframe's
+  // volume. Under Jupiter or GMGN both are the provider. Under CoinGecko the price is CoinGecko's (or Jupiter's where
+  // CoinGecko's cannot stand), token volume is Jupiter's, and 15M / 30M volume is the sum over CoinGecko-covered pools.
+  // Every label and explanation below names the figure's own source, never the provider at large.
   const tm = useTokenMarket();
+  const src = tokenSource(tm, a);
+  const vol = volumeSource(tm, timeframe, a);
   const now = useLiveExpiry(
     topPools.map((p) => p.liveAt),
     [a.headlineFreshUntil],
@@ -240,24 +242,30 @@ export const AssetCard = memo(function AssetCard({ a, timeframe, lpReady, others
   // late or failing, as the last valid figures marked stale — never another provider's.
   const live = a.headlineAt !== null && (a.headlineStatus === 'live' || a.headlineStatus === 'stale');
   const stale = live && (a.headlineStatus === 'stale' || (a.headlineFreshUntil !== undefined && a.headlineFreshUntil !== null && now > a.headlineFreshUntil));
-  const staleText = stale ? staleTokenText(tm, a.headlineAt!, now) : null;
+  const staleText = stale ? staleTokenText(src, a.headlineAt!, now) : null;
   const staleCls = stale ? ' is-stale' : '';
-  // A timeframe the provider has no window for (Jupiter: 15M / 30M): token volume is unavailable (—, with the reason);
-  // the price change is Solume's own, from its samples of the provider's price (the two sample times in the title).
-  const tokenWindow = hasTokenMarket(timeframe, tm.provider);
-  const changeWindow = hasTokenChange(timeframe, tm.provider);
-  const sampled = changeWindow && !tokenWindow;
-  const unavailable = tokenWindow ? null : tokenVolumeUnavailable(timeframe, tm);
+  // A timeframe no source has a volume window for (Jupiter: 15M / 30M): token volume is unavailable (—, with the
+  // reason). A change the price source does not report (Jupiter: 15M / 30M; CoinGecko: everything but 24H) is Solume's
+  // own, from its samples of the price (the two sample times in the title).
+  const tokenWindow = vol.kind !== 'none';
+  const changeWindow = src.changeTimeframes.includes(timeframe);
+  const sampled = isSampled(src, timeframe);
+  const unavailable = tokenWindow ? null : tokenVolumeUnavailable(timeframe, src);
   // Not available at all, or (sampled) not computable yet: a muted dash with the reason, like every missing figure.
   const changeUnavailable = !changeWindow
-    ? tokenChangeUnavailable(timeframe, tm)
+    ? tokenChangeUnavailable(timeframe, src)
     : sampled && live && a.priceChange === null
-      ? sampledChangePending(timeframe, tm)
+      ? sampledChangePending(timeframe, src)
       : live && a.changeIssue === 'source_stale'
-        ? `${tf} price change withheld: ${tm.label} last updated this token longer ago than ${tf}, so its ${tf} change describes an earlier interval, not the last ${tf}.`
+        ? changeStaleText(timeframe, src)
         : null;
-  const windowText = tokenWindowText(timeframe, tm, a.headlineWindow);
-  const changeTitle = sampled ? (a.headlineChangeWindow ? sampledChangeText(timeframe, tm, a.headlineChangeWindow) : sampledChangePending(timeframe, tm)) : `Price change over ${windowText}`;
+  const windowText = tokenWindowText(timeframe, src, a.headlineWindow);
+  const changeTitle = sampled ? (a.headlineChangeWindow ? sampledChangeText(timeframe, src, a.headlineChangeWindow) : sampledChangePending(timeframe, src)) : `Price change over ${windowText}`;
+  // What the third figure is: token volume, or — where only CoinGecko's pools have the window — the volume of its covered pools.
+  const volName = volumeLabel(vol);
+  const volAbout = sourceVolumeText(families, vol);
+  // Priced by the fallback: a quiet tag beside the figures says so, with the reason.
+  const viaTag = fallbackTag(src);
   const change = live && changeWindow ? changeClass(a.priceChange) : 'flat';
   const scores = venueScores(a, dexes, lpReady);
   // Each top pool row's state as displayed (live ≤ 60 s, stale, withdrawn after 15 min): the score cell naming that pool
@@ -319,10 +327,16 @@ export const AssetCard = memo(function AssetCard({ a, timeframe, lpReady, others
         <div className="card-figs">
           <dl className="card-market">
             <div>
-              <dt title={`Token price (${tm.label})`}>Price</dt>
+              <dt title={priceTitle(src, a)}>Price</dt>
               <dd className={`num${staleCls}`} title={[staleText, money.note].filter(Boolean).join('\n') || undefined}>
                 {live ? money.price(a.priceUsd) : '—'}
               </dd>
+              {/* Served by the fallback: a source line under the price (as the underlying has one), opening the reason. */}
+              {viaTag ? (
+                <dd className="src-via">
+                  <Tip className="src-tag" label={viaTag.label} ariaLabel={viaTag.label} text={viaTag.text} />
+                </dd>
+              ) : null}
             </div>
             <div>
               {/* Price changes are USD-based (the provider's USD price): said beside the value while SOL figures are shown. */}
@@ -341,12 +355,12 @@ export const AssetCard = memo(function AssetCard({ a, timeframe, lpReady, others
               )}
             </div>
             <div>
-              <dt className="has-tip" title={unavailable ?? `${tf} token volume${a.headlineWindow ? ` over ${windowText}` : ''}: ${tokenVolumeText(families, tm.label)}`}>
-                {tf} token volume
+              <dt className="has-tip" title={unavailable ?? (src.served === 'single' ? `${tf} token volume${a.headlineWindow ? ` over ${windowText}` : ''}: ${volAbout}` : `${tokenVolumeTip(timeframe, vol, a, false)} ${volAbout}`)}>
+                {tf} {volumeShortLabel(vol)}
                 {unavailable ? (
                   <Tip className="tip-figure" ariaLabel={`Why there is no ${tf} token volume`} text={unavailable} />
                 ) : (
-                  <Tip className="tip-figure" ariaLabel={`How the ${tf} token volume is measured`} text={`${tokenVolumeTip(timeframe, tm, a)} ${tokenVolumeText(families, tm.label)}`} />
+                  <Tip className="tip-figure" ariaLabel={`How the ${tf} ${volName} is measured`} text={`${tokenVolumeTip(timeframe, vol, a)} ${volAbout}`} />
                 )}
               </dt>
               {unavailable ? (
@@ -354,7 +368,7 @@ export const AssetCard = memo(function AssetCard({ a, timeframe, lpReady, others
                   —
                 </dd>
               ) : (
-                <dd className={`num strong${staleCls}`} title={live && a.volumeIssue ? VOLUME_ISSUE_TEXT[a.volumeIssue](tf) : ([staleText, money.note].filter(Boolean).join('\n') || undefined)}>
+                <dd className={`num strong${staleCls}`} title={live && a.volumeIssue ? volumeIssueText(a.volumeIssue, timeframe, vol) : ([staleText, money.note].filter(Boolean).join('\n') || undefined)}>
                   {live ? money.compact(a.volume) : '—'}
                 </dd>
               )}
@@ -372,11 +386,11 @@ export const AssetCard = memo(function AssetCard({ a, timeframe, lpReady, others
           {tf} high / low
         </span>
         <dl className="card-ranges" aria-label={`${tf} highs and lows`}>
-          <OnchainRangeLine range={a.ranges?.onchain} timeframe={timeframe} providerLabel={tm.label} now={now} />
+          <OnchainRangeLine range={a.ranges?.onchain} timeframe={timeframe} providerLabel={samplesLabel(src)} now={now} />
           <MarketRangeLine range={a.ranges?.underlying} timeframe={timeframe} underlying={a.underlying} now={now} />
         </dl>
         <div className="card-spark">
-          <TrendBox points={a.sparkline} timeframeLabel={tf} {...(live && tokenWindow ? { trend: change } : {})} {...(a.sparklineWindow ? { window: a.sparklineWindow } : {})} />
+          <TrendBox points={a.sparkline} timeframeLabel={tf} sources={src.sources} {...(live && changeWindow && !sampled ? { trend: change } : {})} {...(a.sparklineWindow ? { window: a.sparklineWindow } : {})} />
         </div>
         <div className="card-meta">
           <dl className="card-details">
@@ -429,7 +443,7 @@ export const AssetCard = memo(function AssetCard({ a, timeframe, lpReady, others
 
       {a.meteora || (a.venues?.length ?? 0) > 0 || includeAll ? (
         <div className="card-pools" role="table" aria-label={`${a.symbol} tracked pools`}>
-          {families.length > 1 ? <DexVolume split={a.split} tokenVolume={a.volume} timeframe={timeframe} tokenLive={live} /> : null}
+          {families.length > 1 ? <DexVolume split={a.split} tokenVolume={a.volume} timeframe={timeframe} tokenLive={live} source={vol} /> : null}
           {topPools.length > 0 ? (
             <>
               <PoolHead timeframe={timeframe} pools={topPools} />

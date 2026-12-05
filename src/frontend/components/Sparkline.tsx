@@ -71,17 +71,34 @@ export function Sparkline({ points: all, width = 96, height = 28, trend, window 
  * The card's price-trend chart: a small labelled box, coloured by the selected
  * timeframe's movement (green up, red down, amber flat), tied to that timeframe.
  */
-export function TrendBox({ points, timeframeLabel, trend, window }: { points: SparkPoint[]; timeframeLabel: string; trend?: 'up' | 'down' | 'flat'; window?: { start: number; end: number } }) {
+export function TrendBox({
+  points,
+  timeframeLabel,
+  trend,
+  window,
+  sources,
+}: {
+  points: SparkPoint[];
+  timeframeLabel: string;
+  trend?: 'up' | 'down' | 'flat';
+  window?: { start: number; end: number };
+  /** The sources the asset's price samples can come from (the provider's own when absent); two under a provider with a fallback. */
+  sources?: readonly string[];
+}) {
   const cls = trend ?? seriesTrend(points);
   const tm = useTokenMarket();
   const money = useMoney();
+  // Samples are kept across a change of source, so under a provider with a fallback the line is not one source's history.
+  const mixed = sources !== undefined && sources.length > 1;
+  const samples = mixed ? `price samples, each from the source serving the asset when it was taken: ${sources.join(' or ')}` : `${sources?.[0] ?? tm.label} price samples`;
+  const fetched = mixed ? 'its price was fetched' : `${sources?.[0] ?? tm.label}'s price was fetched`;
   // SOL mode: every point would be divided by the same current SOL price, so the line keeps its shape — it is the USD
   // price's movement, not a SOL-denominated price history (which would also move with SOL itself).
   const solNote = money.currency === 'SOL' ? '\n\nWith SOL selected the line is unchanged: it shows the movement of the USD price (one current SOL/USD rate does not change its shape), not a history of the price in SOL.' : '';
   const span = points.length > 0 ? `
-${points.length} samples, ${hms(points[0]![0])}–${hms(points[points.length - 1]![0])} UTC (each at the time ${tm.label}'s price was fetched; nothing is drawn where there is no sample)` : '';
+${points.length} samples, ${hms(points[0]![0])}–${hms(points[points.length - 1]![0])} UTC (each at the time ${fetched}; nothing is drawn where there is no sample)` : '';
   return (
-    <div className={`trend-box trend-${cls}`} title={`Price over the last ${timeframeLabel} (${tm.label} price samples); colour follows ${trend ? `the ${timeframeLabel} change` : 'the samples drawn'}${span}${solNote}`}>
+    <div className={`trend-box trend-${cls}`} title={`Price over the last ${timeframeLabel} (${samples}); colour follows ${trend ? `the ${timeframeLabel} change` : 'the samples drawn'}${span}${solNote}`}>
       <span className="trend-label">
         Price trend <span className="trend-tf">{timeframeLabel}</span>
       </span>

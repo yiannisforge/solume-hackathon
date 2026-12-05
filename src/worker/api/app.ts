@@ -17,7 +17,7 @@ import type { z } from 'zod';
 import type { ApiErrorBody, AppConfigResponse, AssetDetailResponse, StatusResponse, SupportConfigResponse } from '../../shared/api-types';
 import type { MarketStatusResponse } from '../../shared/underlying';
 import { BADGE_APP_ID } from '../../shared/badge';
-import { LIVE_MAX_AGE_MS, TOKEN_MARKET_INFO } from '../../shared/domain';
+import { LIVE_MAX_AGE_MS, TOKEN_MARKET_FALLBACK, TOKEN_MARKET_INFO } from '../../shared/domain';
 import { USDC_MINT } from '../../shared/eligibility';
 import { SUPPORT_LABEL, SUPPORT_MESSAGE } from '../../shared/support';
 import { parseDexParam } from '../../shared/venues';
@@ -383,7 +383,18 @@ export function createApp(opts: AppOptions = {}) {
     cached(c, EDGE_TTL.config, CACHE_PARAMS.none, async () => {
       const config = c.get('config');
       const info = TOKEN_MARKET_INFO[config.tokenMarketProvider];
-      const body: AppConfigResponse = { dexes: config.dexes, tokenMarket: { provider: config.tokenMarketProvider, label: info.label, timeframes: [...info.timeframes], changeTimeframes: [...info.changeTimeframes] }, ...(config.marketActivity ? { marketActivity: true } : {}) };
+      const fallback = TOKEN_MARKET_FALLBACK[config.tokenMarketProvider];
+      const body: AppConfigResponse = {
+        dexes: config.dexes,
+        tokenMarket: {
+          provider: config.tokenMarketProvider,
+          label: info.label,
+          timeframes: [...info.timeframes],
+          changeTimeframes: [...info.changeTimeframes],
+          ...(fallback ? { fallback: { provider: fallback, label: TOKEN_MARKET_INFO[fallback].label, timeframes: [...TOKEN_MARKET_INFO[fallback].timeframes] } } : {}),
+        },
+        ...(config.marketActivity ? { marketActivity: true } : {}),
+      };
       return c.json(body, 200, { 'cache-control': 'no-store' });
     }),
   );

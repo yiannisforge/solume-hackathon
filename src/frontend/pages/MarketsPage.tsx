@@ -4,6 +4,7 @@ import { DEFAULT_TIMEFRAME, TIMEFRAMES, isValidSort, poolSortKey, poolSortOf, ty
 import { dexFamilyName } from '../../shared/eligibility';
 import { TRACKED_FAMILIES, dexParam, familiesText, parseDexParam, parseQuoteParam, quoteParam, selectionLabel, type QuoteKind, type TrackedFamily } from '../../shared/venues';
 import { AssetBatch } from '../components/AssetBatch';
+import { TokenSourceLine } from '../components/DataCredit';
 import { EmptyState, ErrorBanner } from '../components/common';
 import { MultiSeg, type SegOption } from '../components/FilterSeg';
 import { FiltersPanel, activeFilterCount, parseMinFees, type FilterValues } from '../components/FiltersPanel';
@@ -271,6 +272,8 @@ export function MarketsPage() {
       </div>
 
       {markets.data ? <MarketStripView markets={markets.data.markets} now={clock} /> : null}
+      {/* CoinGecko provider only: which source the token figures come from, with CoinGecko's attribution. */}
+      <TokenSourceLine />
 
       {first?.status === 'error' ? <ErrorBanner message={first.error ?? 'Request failed'} onRetry={first.reload} /> : null}
 

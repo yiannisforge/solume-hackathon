@@ -61,6 +61,7 @@ const onchainPriceSchema = z.object({
       h24_volume_usd: z.record(z.string(), numeric).nullish(),
       h24_price_change_percentage: z.record(z.string(), numeric).nullish(),
       total_reserve_in_usd: z.record(z.string(), numeric).nullish(),
+      last_trade_timestamp: z.record(z.string(), numeric).nullish(),
     }),
   }),
 });
@@ -89,6 +90,11 @@ export interface OnchainTokenPrice {
   change24hPct: number | null;
   /** Both sides of every pool of the token, USD (a liquidity floor for trusting the price). */
   reserveUsd: number | null;
+  /**
+   * When the trade this price comes from happened (unix ms): the on-chain price is the last trade's price in the pool
+   * CoinGecko's routing picks for the token, however long ago that was. null = CoinGecko did not say.
+   */
+  lastTradeAt: number | null;
 }
 
 /** CoinGecko's aggregated (coin-level) price for a contract, with its own update time (unix ms). */
@@ -227,12 +233,17 @@ export class CoinGeckoClient {
     return json === null ? [] : this.pools(json);
   }
 
-  /** Token-level on-chain price, 24h volume, 24h change and total reserve for up to 100 mints (absent = unknown to CoinGecko). */
+  /**
+   * Token-level on-chain price, 24h volume, 24h change, total reserve and the time of the trade the price comes from, for
+   * up to 100 mints (absent = unknown to CoinGecko). `include_inactive_source` is what makes CoinGecko report that time
+   * (`last_trade_timestamp`); it also returns the last price of a token none of whose pools is active any more, which
+   * the caller's age rule then rejects.
+   */
   async onchainPrices(mints: readonly string[], lane: CallLane): Promise<Map<string, OnchainTokenPrice>> {
     const valid = [...new Set(mints.filter(isSolanaAddress))].slice(0, TOKENS_PER_CALL);
     const out = new Map<string, OnchainTokenPrice>();
     if (valid.length === 0) return out;
-    const json = await this.get(`/onchain/simple/networks/solana/token_price/${valid.join(',')}?include_24hr_vol=true&include_24hr_price_change=true&include_total_reserve_in_usd=true`, lane, 'onchain_price', true);
+    const json = await this.get(`/onchain/simple/networks/solana/token_price/${valid.join(',')}?include_24hr_vol=true&include_24hr_price_change=true&include_total_reserve_in_usd=true&include_inactive_source=true`, lane, 'onchain_price', true);
     if (json === null) return out;
     const parsed = onchainPriceSchema.safeParse(json);
     if (!parsed.success) throw new Error('coingecko returned an unexpected token price response');
@@ -243,11 +254,14 @@ export class CoinGeckoClient {
       const price = num(a.token_prices[mint]);
       const volume = num(a.h24_volume_usd?.[mint]);
       const reserve = num(a.total_reserve_in_usd?.[mint]);
+      const traded = num(a.last_trade_timestamp?.[mint]);
       out.set(mint, {
         priceUsd: price !== null && price > 0 ? price : null,
         volume24hUsd: volume !== null && volume >= 0 ? volume : null,
         change24hPct: num(a.h24_price_change_percentage?.[mint]),
         reserveUsd: reserve !== null && reserve >= 0 ? reserve : null,
+        // Unix seconds.
+        lastTradeAt: traded !== null && traded > 0 ? Math.round(traded * 1000) : null,
       });
     }
     return out;

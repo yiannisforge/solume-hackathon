@@ -104,9 +104,29 @@ export interface AssetListItem {
    * Why `volume` is null although the headline is live: Jupiter's nested window figures contradicted each other, or its
    * figure for the window came from an update older than the window (withheld, never corrected).
    */
-  volumeIssue?: 'source_inconsistent' | 'source_stale' | null;
+  volumeIssue?: 'source_inconsistent' | 'source_stale' | 'no_window' | 'source_unavailable' | PoolVolumeIssueView | null;
   /** Why the selected timeframe's price change is withheld: the provider's figure describes an interval that has ended. */
   changeIssue?: 'source_stale' | null;
+  /**
+   * Under the CoinGecko token-market provider only: the source of this asset's PRICE and price change, and for
+   * Jupiter, why CoinGecko's price could not stand (null after a restart, until the next refresh says). Absent under
+   * the other providers, and without a snapshot.
+   */
+  headlineSource?: { id: 'coingecko' | 'jupiter'; label: string; fallback: TokenFallbackReasonView | null } | null;
+  /**
+   * Under the CoinGecko provider only: the source of the selected timeframe's `volume`. `kind` token = that source's
+   * token-wide rolling window (Jupiter: 5M / 1H / 6H / 24H); pools = the sum over the asset's CoinGecko-covered pools
+   * (15M / 30M; see volumeCoverage) — never token-wide volume. `at` = when Solume fetched it (pools: the oldest pool
+   * figure), `sourceAt` = the source's own update time; both null after a restart until the next refresh.
+   * `carried` = the source did not answer the last refresh and its previous figure is shown. Null = the asset has no
+   * volume source for this timeframe (see volumeIssue).
+   */
+  volumeSource?: { id: 'coingecko' | 'jupiter'; label: string; kind: 'token' | 'pools'; at: number | null; sourceAt: number | null; carried?: boolean } | null;
+  /**
+   * Covered-pool volume only (volumeSource.kind = pools): the pools tracked, their share of CoinGecko's own token-level
+   * 24h volume (null = it reports none) and the fetch time of the oldest pool figure. Null / absent otherwise.
+   */
+  volumeCoverage?: { pools: number; share: number | null; asOf: number } | null;
   /** Number of eligible SOL/USDC pools (structural). */
   poolCount: number;
   dexes: DexPresence[];
@@ -166,10 +186,26 @@ export interface AppConfigResponse {
    * The token-market provider (TOKEN_MARKET_PROVIDER): the timeframes it reports token volume for (`timeframes`) and
    * those with a token price change (`changeTimeframes`: its own windows plus the ones Solume computes from its samples).
    */
-  tokenMarket?: { provider: TokenMarketProviderId; label: string; timeframes: Timeframe[]; changeTimeframes?: Timeframe[] };
+  tokenMarket?: {
+    provider: TokenMarketProviderId;
+    label: string;
+    timeframes: Timeframe[];
+    changeTimeframes?: Timeframe[];
+    /**
+     * The provider's second source (CoinGecko → Jupiter), with the windows IT reports: it supplies the token-wide volume
+     * of every asset at those windows, and the whole headline of the assets the provider cannot price. At the other
+     * windows volume exists only as the provider's covered-pool sum.
+     */
+    fallback?: { provider: TokenMarketProviderId; label: string; timeframes: Timeframe[] };
+  };
   /** Market Activity (CoinGecko on-chain pools) is switched on and configured: the card offers its panel. Absent / false = it does not exist. */
   marketActivity?: boolean;
 }
+
+/** Why an asset's price (and whole headline) comes from the fallback source under the CoinGecko provider (see TokenFallbackReason). */
+export type TokenFallbackReasonView = 'coingecko_unavailable' | 'budget' | 'no_price' | 'stale_price' | 'multiplier_unknown' | 'thin_liquidity' | 'price_disagrees';
+/** Why a CoinGecko-priced asset's covered-pool volume (15M / 30M) is withheld (see PoolVolumeIssue). */
+export type PoolVolumeIssueView = 'no_pools' | 'pools_pending' | 'pools_stale' | 'low_coverage';
 
 /**
  * GET /api/assets/:mint/activity: where the asset trades across Solana DEXes, from CoinGecko's on-chain pool data.

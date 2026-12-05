@@ -4,6 +4,7 @@ import { dexFamilyName } from '../../shared/eligibility';
 import { TRACKED_FAMILIES, familiesText, volumeAttribution } from '../../shared/venues';
 import { useDexes, useTokenMarket } from '../lib/dexes';
 import { useMoney } from '../lib/money';
+import { volumeSource, type VolumeSourceView } from '../lib/token-source';
 import { Tip } from './Underlying';
 
 /** What the DEX shares cover: the tracked venues switched on, never all of Solana. */
@@ -22,6 +23,16 @@ export function tokenVolumeText(families: readonly string[] = TRACKED_FAMILIES, 
 }
 
 /**
+ * The same explanation for ONE asset's volume source at the selected timeframe (lib/token-source.ts). Covered-pool
+ * volume is the sum over the token's covered pools Solume tracks, so it is never described as activity across every
+ * venue; a token-wide figure reads exactly as above, naming its own source.
+ */
+export function sourceVolumeText(families: readonly string[], src: VolumeSourceView): string {
+  if (src.kind !== 'pools') return tokenVolumeText(families, src.label);
+  return `COVERED-POOL VOLUME is the volume ${src.label} reports for the token’s pools that Solume tracks through it, added up; it is not the token’s volume across every venue. POOL VOLUME is activity observed in specific Solume-tracked ${familiesText(families)} pools, as the DEX itself reports it. The two are not expected to match: sources, coverage and measurement differ.`;
+}
+
+/**
  * Why no "Other / unattributed" residual is shown: Solume has not established that the token-level
  * figure covers the tracked pools with the same window construction and venue set, so a residual
  * percentage would be manufactured. Set to true only once that comparability is proven.
@@ -33,12 +44,12 @@ export const TOKEN_SOURCE_COMPATIBLE = false;
  * volume and its share of the tracked total. The headline TOKEN VOLUME is a different measurement and
  * is never used as the denominator.
  */
-export function DexVolume({ split, tokenVolume, timeframe, tokenLive }: { split: VolumeSplitView | null; tokenVolume: number | null; timeframe: Timeframe; tokenLive: boolean }) {
+export function DexVolume({ split, tokenVolume, timeframe, tokenLive, source }: { split: VolumeSplitView | null; tokenVolume: number | null; timeframe: Timeframe; tokenLive: boolean; /** The asset's own volume source at this timeframe (the provider's when absent). */ source?: VolumeSourceView }) {
   const money = useMoney();
   const families = useDexes();
   const tm = useTokenMarket();
   const TRACKED_COVERAGE_TEXT = trackedCoverageText(families);
-  const TOKEN_VOLUME_TEXT = tokenVolumeText(families, tm.label);
+  const TOKEN_VOLUME_TEXT = sourceVolumeText(families, source ?? volumeSource(tm, timeframe));
   const tf = TIMEFRAME_LABEL_SHORT[timeframe];
   // Meteora 5M / 15M / 30M are complete five-minute buckets, not rolling windows: never comparable with a rolling token figure.
   const attribution = volumeAttribution({ split, tokenVolume: tokenLive ? tokenVolume : null, timeframe, tokenTimeframe: timeframe, poolWindowsRolling: !isBucketWindow(timeframe), tokenSourceCompatible: TOKEN_SOURCE_COMPATIBLE });

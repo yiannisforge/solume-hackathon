@@ -375,6 +375,9 @@ describe('CoinGecko call budget', () => {
   });
 });
 
+const HOT = ACTIVITY_TIMING.hotMs;
+const WARM = ACTIVITY_TIMING.warmMs;
+
 // ---- Scripted CoinGecko ----------------------------------------------------------------
 
 interface RawSpec {
@@ -566,7 +569,7 @@ describe('CoinGecko client', () => {
     const urls: string[] = [];
     const fetchFn: FetchFn = async (url) => {
       urls.push(url);
-      if (url.includes('/onchain/simple/')) return Response.json({ data: { attributes: { token_prices: { [A]: '1.5', [B]: null, [OTHER]: '9' }, h24_volume_usd: { [A]: '1000.5' }, h24_price_change_percentage: { [A]: '-2.5' }, total_reserve_in_usd: { [A]: '50000' } } } });
+      if (url.includes('/onchain/simple/')) return Response.json({ data: { attributes: { token_prices: { [A]: '1.5', [B]: null, [OTHER]: '9' }, h24_volume_usd: { [A]: '1000.5' }, h24_price_change_percentage: { [A]: '-2.5' }, last_trade_timestamp: { [A]: '1796469000' }, total_reserve_in_usd: { [A]: '50000' } } } });
       if (url.includes('/simple/token_price/solana')) return Response.json({ [A]: { usd: 2.5, last_updated_at: 1_796_470_000 }, [B]: { usd: null }, [OTHER]: { usd: 1 } });
       return Response.json({ plan: 'Analyst', rate_limit_request_per_minute: 500, monthly_call_credit: 500_000, current_total_monthly_calls: 10, current_remaining_monthly_calls: 499_990 });
     };
@@ -576,9 +579,9 @@ describe('CoinGecko client', () => {
     const onchain = await client.onchainPrices([A, B, A, 'junk'], 'price');
     // Only what was asked for; a token without an active pool has no price (not zero).
     expect([...onchain.keys()]).toEqual([A, B]);
-    expect(onchain.get(A)).toEqual({ priceUsd: 1.5, volume24hUsd: 1000.5, change24hPct: -2.5, reserveUsd: 50_000 });
-    expect(onchain.get(B)).toEqual({ priceUsd: null, volume24hUsd: null, change24hPct: null, reserveUsd: null });
-    expect(urls[0]).toBe(`${COINGECKO_BASE}/onchain/simple/networks/solana/token_price/${A},${B}?include_24hr_vol=true&include_24hr_price_change=true&include_total_reserve_in_usd=true`);
+    expect(onchain.get(A)).toEqual({ priceUsd: 1.5, volume24hUsd: 1000.5, change24hPct: -2.5, reserveUsd: 50_000, lastTradeAt: 1_796_469_000_000 });
+    expect(onchain.get(B)).toEqual({ priceUsd: null, volume24hUsd: null, change24hPct: null, reserveUsd: null, lastTradeAt: null });
+    expect(urls[0]).toBe(`${COINGECKO_BASE}/onchain/simple/networks/solana/token_price/${A},${B}?include_24hr_vol=true&include_24hr_price_change=true&include_total_reserve_in_usd=true&include_inactive_source=true`);
 
     const coin = await client.coinPrices([A, B], 'crosscheck');
     expect(coin.get(A)).toEqual({ priceUsd: 2.5, updatedAt: 1_796_470_000_000 });
@@ -707,7 +710,7 @@ describe('market activity collector', () => {
     expect(service.coveredVolumes(E)).toBeNull();
   });
 
-  it('refreshes busy pools every 2 minutes, quiet ones every 15, an opened asset’s every 30 seconds, and re-discovers every 2 hours', async () => {
+  it('refreshes busy pools, quiet pools and an opened asset’s pools each at their own interval, and re-discovers on schedule', async () => {
     const { cg, clock, service, settle, budget } = rig();
     const hot = spec('s-hot', 'meteora', 50_000, { mint: A, h1: 5_000 });
     const quiet = spec('s-quiet', 'orca', 100, { mint: A, h1: 0 });
@@ -718,15 +721,15 @@ describe('market activity collector', () => {
     expect(await settle()).toBe(4); // coverage reference, discovery, first refresh, account counters
     const multiIds = () => cg.of('pools_multi').map((r) => [...r.ids].sort());
 
-    clock.t = T0 + 119_000;
+    clock.t = T0 + HOT - 1_000;
     expect(await settle()).toBe(0);
-    clock.t = T0 + 121_000;
+    clock.t = T0 + HOT + 1_000;
     expect(await settle()).toBe(1);
     expect(multiIds().at(-1)).toEqual([hot.address]);
-    expect(service.snapshot(A).pools.map((p) => p.at).sort()).toEqual([T0, T0 + 121_000]);
+    expect(service.snapshot(A).pools.map((p) => p.at).sort()).toEqual([T0, T0 + HOT + 1_000]);
 
-    // 15 minutes on, the quiet pool is due too: it rides in the same call as the busy one.
-    clock.t = T0 + 901_000;
+    // One quiet interval on, the quiet pool is due too: it rides in the same call as the busy one.
+    clock.t = T0 + WARM + 1_000;
     await settle();
     expect(multiIds().at(-1)).toEqual([hot.address, quiet.address].sort());
     expect(cg.of('token_pools').length).toBe(1); // coverage is fine: no early re-discovery
@@ -790,25 +793,27 @@ describe('market activity collector', () => {
 
     cg.multiStatus = 500;
     cg.rows.set(hot.address, { ...hot, h1: 9_000 });
-    clock.t = T0 + 121_000;
+    clock.t = T0 + HOT + 1_000;
     // One attempt, then the pool waits twice its interval: a failing provider is not hammered.
     expect(await settle()).toBe(1);
     expect(await settle()).toBe(0);
     expect(JSON.stringify(service.snapshot(A))).toBe(held);
     expect(budget.stats()).toMatchObject({ used, failedAttempts: 1 });
-    expect(service.diagnostics()).toMatchObject({ refreshFailures: 1, lastFailure: { what: 'pools_hot', at: T0 + 121_000 } });
+    expect(service.diagnostics()).toMatchObject({ refreshFailures: 1, lastFailure: { what: 'pools_hot', at: T0 + HOT + 1_000 } });
 
     // The API says how old the figures are instead of presenting them as current.
     const view = (now: number) => marketActivityResponse({ mint: A, symbol: 'A' }, '1h', { enabled: true, known: true, now, snapshot: service.snapshot(A) });
-    expect(view(T0 + 121_000)).toMatchObject({ status: 'ok', stale: false });
+    expect(view(T0 + HOT + 1_000)).toMatchObject({ status: 'ok', stale: false });
     expect(view(T0 + ACTIVITY_STALE_MS + 1)).toMatchObject({ status: 'ok', stale: true, activity: { asOf: { oldest: T0, newest: T0 } } });
 
     cg.multiStatus = 200;
-    clock.t = T0 + 239_000;
+    clock.t = T0 + 2 * HOT - 1_000;
     expect(await settle()).toBe(0);
-    clock.t = T0 + 241_000;
-    expect(await settle()).toBe(1);
-    expect(service.snapshot(A).pools.find((p) => p.address === hot.address)).toMatchObject({ at: T0 + 241_000, volume: { '1h': 9_000 } });
+    clock.t = T0 + 2 * HOT + 1_000;
+    const reads = cg.of('pools_multi').length;
+    await settle(); // (the coverage reference may be due at the same moment: count the pool reads)
+    expect(cg.of('pools_multi').length).toBe(reads + 1);
+    expect(service.snapshot(A).pools.find((p) => p.address === hot.address)).toMatchObject({ at: T0 + 2 * HOT + 1_000, volume: { '1h': 9_000 } });
   });
 
   it('stops after three failed attempts in an outage, and at once on a 429, without blanking anything', async () => {
@@ -831,7 +836,7 @@ describe('market activity collector', () => {
     await limited.settle();
     const held = JSON.stringify(limited.service.snapshot(A));
     limited.cg.allStatus = 429;
-    limited.clock.t = T0 + 901_000;
+    limited.clock.t = T0 + WARM + 1_000;
     const before = limited.cg.requests.length;
     expect(await limited.service.runSlice(limited.clock.t + 20_000)).toEqual({ calls: 1, stoppedBy: 'paused' });
     limited.clock.t += 59_000;
@@ -920,20 +925,52 @@ describe('market activity collector', () => {
     cg.volumes.set(A, 10_000);
     clock.t = T0 + 16 * 60_000;
     await settle();
-    expect(cg.of('token_pools').length).toBe(2); // 16 minutes in, not 2 hours
+    expect(cg.of('token_pools').length).toBe(2); // 16 minutes in, not at the regular interval
     expect(service.snapshot(A).pools.map((p) => p.address).sort()).toEqual([newcomer.address, only.address].sort());
     expect(service.diagnostics().coverage.min).toBeCloseTo(1, 9);
     expect(await settle()).toBe(0);
 
     // A row for the same address that claims another DEX is not this pool's data: the held snapshot stays.
     cg.rows.set(only.address, { ...only, dex: 'orca', h24: 123_456 });
-    clock.t += 16 * 60_000;
+    clock.t += WARM + 60_000;
     const before = cg.of('pools_multi').length;
     await settle();
     expect(cg.of('pools_multi').length - before).toBeLessThanOrEqual(2); // asked once (twice with the early re-discovery), never in a loop
     const kept = service.snapshot(A).pools.find((p) => p.address === only.address);
     if (kept) expect(kept).toMatchObject({ dexId: 'meteora', volume: { '24h': 1_000 } });
     expect(service.diagnostics().identityMismatches).toBeGreaterThanOrEqual(1);
+  });
+
+  it('re-reads a quiet asset’s pools at the busy interval once its token-level volume rises', async () => {
+    const { cg, clock, service, settle } = rig();
+    const quiet = spec('k-quiet', 'meteora', 1_000, { mint: A, h1: 0 });
+    cg.setPools(A, [[quiet]]);
+    service.setAssets([A]);
+    service.noteTokenVolume(A, 1_000, T0);
+    await settle();
+    const reads = () => cg.of('pools_multi').length;
+    const before = reads();
+
+    // A rise too small to be a trade worth a call changes nothing: the pool keeps its quiet interval.
+    clock.t = T0 + HOT + 1_000;
+    service.noteTokenVolume(A, 1_000 + ACTIVITY_TIMING.pokeMinUsd, clock.t);
+    await settle();
+    expect(reads()).toBe(before);
+
+    // A real rise means trades the held pool figures do not show yet: the pool is read now, not a quiet interval later.
+    cg.rows.set(quiet.address, { ...quiet, h24: 1_600, h1: 50 });
+    service.noteTokenVolume(A, 1_600, clock.t);
+    await settle();
+    expect(reads()).toBe(before + 1);
+    expect(service.snapshot(A).pools[0]).toMatchObject({ at: clock.t, volume: { '24h': 1_600, '1h': 50 } });
+
+    // Once: the refresh answers the rise, and the still-quiet pool is back on its quiet interval.
+    clock.t += HOT + 1_000;
+    await settle();
+    expect(reads()).toBe(before + 1);
+    clock.t = T0 + HOT + WARM + 2_000;
+    await settle();
+    expect(reads()).toBe(before + 2);
   });
 
   it('uses a token-level volume supplied from elsewhere instead of calling for it', async () => {

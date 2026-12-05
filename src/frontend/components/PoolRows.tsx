@@ -6,7 +6,8 @@ import { formatFeePct, type FeeValue } from '../../shared/pools';
 import { dexFamilyName } from '../../shared/eligibility';
 import { familiesText } from '../../shared/venues';
 import { useSecond } from '../hooks/useNow';
-import { useDexes } from '../lib/dexes';
+import { useDexes, useTokenMarket } from '../lib/dexes';
+import { poolRowHeadlineNote } from '../lib/token-source';
 import { bucketWindowText, bucketsText } from '../lib/timeframes';
 import { formatDate } from '../lib/format';
 import { useMoney } from '../lib/money';
@@ -67,14 +68,21 @@ export function windowNote(pool: PoolView, tf: Timeframe, nowMs = clockNow()): s
   return `between ${hhmm(w.start)} and ${hhmm(w.end)} UTC (rolling: ${w.buckets} complete five-minute buckets plus the in-progress one, current to the fetch)`;
 }
 
-/** Volume tooltip by provenance (Meteora Data API, on-chain swap events, or the DEX's own 24 h API figure). */
-export function volumeNote(pool: PoolView, tf: Timeframe, nowMs = clockNow()): string {
+/** What a bucketed pool figure's tooltip says about the card's token volume, where every asset has one token source. */
+const TOKEN_HEADLINE_NOTE = "The card's token volume is the token-market provider's rolling window ending at its own update time, over every venue it indexes: a different interval and source, never reconciled with this figure.";
+
+/**
+ * Volume tooltip by provenance (Meteora Data API, on-chain swap events, or the DEX's own 24 h API figure). `headline`:
+ * the sentence about the card's own volume figure — the token volume's, unless the provider has a second source (then
+ * the row passes the sentence naming that figure's own source).
+ */
+export function volumeNote(pool: PoolView, tf: Timeframe, nowMs = clockNow(), headline = TOKEN_HEADLINE_NOTE): string {
   const label = TIMEFRAME_LABEL_SHORT[tf];
   const note = windowNote(pool, tf, nowMs);
   const src = pool.windowSource?.[tf] ?? null;
   if (src === 'api') return `${label} pool volume as reported by the ${pool.familyName} API at this row's last refresh: the DEX's own rolling 24 h figure, not an on-chain measurement by Solume`;
   if (src === 'onchain') return `${label} pool volume ${note ?? `measured from the pool's on-chain swap events (rolling ${label} to the fetch)`}`;
-  if (note) return `${label} volume traded on Meteora ${note}. The card's token volume is the token-market provider's rolling window ending at its own update time, over every venue it indexes: a different interval and source, never reconciled with this figure.`;
+  if (note) return `${label} volume traded on Meteora ${note}. ${headline}`;
   return `${label} pool volume reported by the DEX (rolling ${label} to the fetch)`;
 }
 
@@ -339,6 +347,9 @@ export function poolLabel(p: PoolView): { quote: string; detail: string | null; 
 /** One tracked pool (Meteora, Raydium or Orca): venue and quote, selected-timeframe volume, LP fees, TVL, its venue-relative LP Score and ratios; only live (≤ 60 s) values. */
 export const PoolRow = memo(function PoolRow({ pool, timeframe, now, lpReady = true, transferFee, primary = false, best = false }: PoolRowProps) {
   const money = useMoney();
+  // A provider with a second source (CoinGecko with Jupiter): the row's volume tooltip names the source of the card's
+  // own volume figure at this timeframe. One source: the sentence it always carried.
+  const headlineNote = poolRowHeadlineNote(useTokenMarket(), timeframe);
   const tf = TIMEFRAME_LABEL_SHORT[timeframe];
   const p = liveOnly(pool, now);
   const r = poolRatios(p, timeframe);
@@ -368,7 +379,7 @@ export const PoolRow = memo(function PoolRow({ pool, timeframe, now, lpReady = t
       </span>
       <span className="num strong" role="cell" data-label="Vol">
         {p.volumes[timeframe] !== null ? (
-          <Tip className="tip-value" label={money.compact(p.volumes[timeframe])} ariaLabel={`How the ${tf} pool volume is measured`} text={[volumeNote(p, timeframe, now), money.note].filter(Boolean).join('\n\n')} />
+          <Tip className="tip-value" label={money.compact(p.volumes[timeframe])} ariaLabel={`How the ${tf} pool volume is measured`} text={[volumeNote(p, timeframe, now, headlineNote ?? undefined), money.note].filter(Boolean).join('\n\n')} />
         ) : p.warming.includes(timeframe) ? (
           <span className="muted small" title={`Measured on-chain; shown once the whole ${tf} window has been observed (${warmingText(p, timeframe)})`}>
             {warmingText(p, timeframe)}

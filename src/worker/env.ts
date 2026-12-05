@@ -69,8 +69,10 @@ export interface Env {
   /** Underlying research snapshots (5-minute) retention in days (default 90). */
   UNDERLYING_RESEARCH_RETENTION_DAYS?: string;
   /**
-   * Token-market provider (token price, token-wide volume, price change): jupiter | gmgn (default jupiter). Only the
-   * selected one is fetched; the other makes no request, is never blended in and is never an automatic fallback.
+   * Token-market provider (token price, token volume, price change): jupiter | coingecko | gmgn (default jupiter).
+   * coingecko needs COINGECKO_API_KEY (without it Solume runs on Jupiter) and serves each token from one source:
+   * CoinGecko, or — labelled, with the reason — Jupiter when CoinGecko cannot serve it honestly. jupiter and gmgn are
+   * fetched alone. A provider that is not selected makes no request; figures are never blended within a token.
    */
   TOKEN_MARKET_PROVIDER?: string;
   /** Solume's own GMGN rate cap in rate-limit units per second (default 4; clamped to 0.5–4.5, below GMGN's 5). */

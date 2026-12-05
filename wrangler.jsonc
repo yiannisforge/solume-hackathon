@@ -90,13 +90,22 @@
     "DEX_METEORA": "on",
     "DEX_RAYDIUM": "off",
     "DEX_ORCA": "off",
-    // Token-market provider (token price, token-wide volume, price change): jupiter | gmgn. Only the selected one is
-    // fetched — centrally, by the LiveMarket object's schedule; the other makes no request, is never blended in and is
-    // never an automatic fallback. GMGN stays implemented but dormant: from Cloudflare Workers its per-IP rate limit
-    // is shared with every other Worker and was found banned (edge test, Nov 2026). gmgn would need GMGN_API_KEY.
+    // Token-market provider (token price, token volume, price change): jupiter | coingecko | gmgn. Fetched centrally,
+    // by the LiveMarket object's schedule.
+    //   jupiter   — Jupiter alone, as before the hackathon work: no CoinGecko request is made for token data.
+    //               Setting this back is the complete rollback.
+    //   coingecko — CoinGecko for the price (needs the COINGECKO_API_KEY secret; without it Solume runs on Jupiter):
+    //               on-chain price ÷ the mint's UI multiplier, and its 24H change. Token-wide volume (5M/1H/6H/24H)
+    //               stays Jupiter's, asked once per batch as before; 15M/30M show CoinGecko covered-pool volume,
+    //               labelled as such. A token whose CoinGecko price cannot stand (old trade, thin pools,
+    //               disagreement, unknown multiplier, budget) is priced by Jupiter, labelled with the reason. Each
+    //               figure has one named source, never a blend.
+    //   gmgn      — implemented but dormant: from Cloudflare Workers its per-IP rate limit is shared with every other
+    //               Worker and was found banned (edge test, Nov 2026). Would need GMGN_API_KEY.
     "TOKEN_MARKET_PROVIDER": "jupiter",
     // Market Activity (CoinGecko on-chain pools, shown in the asset card): "on" | "off". It also needs the
-    // COINGECKO_API_KEY secret; without both, no CoinGecko request is made and the panel does not exist.
+    // COINGECKO_API_KEY secret; without both the panel does not exist. No CoinGecko request is made at all unless the
+    // key is set AND (this is on OR TOKEN_MARKET_PROVIDER is coingecko).
     "MARKET_ACTIVITY": "off",
     // Underlying market data (Alpaca; secrets ALPACA_API_KEY_ID / ALPACA_API_SECRET_KEY): on | off. Off makes no Alpaca
     // request and serves nothing from the layer (reference price, premium / discount, market H/L, New York session);

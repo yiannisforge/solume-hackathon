@@ -16,14 +16,15 @@
  * closes (one kline response serves both). A refresh that fails leaves the previous snapshot in place (never blanked,
  * never zeroed) and is retried with backoff; a 429 pauses the provider until its reset time (ProviderLimiter).
  */
-import { TIMEFRAMES, TIMEFRAME_MS, isSampledChange, type TokenMarketProviderId } from '../../shared/domain';
+import { TIMEFRAMES, TIMEFRAME_MS, isSampledChange, type Timeframe, type TokenMarketProviderId } from '../../shared/domain';
 import type { AppConfig } from '../config';
 import { RateLimitedError, type HttpClient } from '../lib/http';
 import { errorMessage, type Logger } from '../lib/log';
 import { ProviderLimiter, ProviderPausedError } from '../lib/provider-limiter';
 import { CANDLE_MS, GMGN_WEIGHT, createGmgnMarketProvider } from '../providers/market/gmgn-tokens';
-import { createJupiterMarketProvider } from '../providers/market/jupiter-tokens';
-import type { CandleWindowProvider, CandleWindows, TokenMarketProvider, TokenMarketStats } from '../providers/market/types';
+import { COINGECKO_SAMPLED_CHANGES, JUPITER_SAMPLED_CHANGES, createCoinGeckoMarketProvider, type CoinGeckoMarketDeps } from '../providers/market/coingecko-tokens';
+import { JUPITER_MARKET_ID, createJupiterMarketProvider } from '../providers/market/jupiter-tokens';
+import { PartialTokenStatsError, type CandleWindowProvider, type CandleWindows, type TokenMarketProvider, type TokenMarketStats } from '../providers/market/types';
 import type { TokenSnapshotWrite } from '../services/token-markets';
 import type { PriceSampleStore } from './price-samples';
 
@@ -73,6 +74,17 @@ export const TOKEN_SCHEDULES: Record<TokenMarketProviderId, TokenSchedule> = {
     limit: { ratePerSec: 4, burst: 4, providerRatePerSec: 5 },
   },
   jupiter: {
+    every: { listed: 55_000, hot: 55_000, warm: 5 * 60_000, cold: 30 * 60_000, unknown: 30 * 60_000 },
+    candleDelayMs: null,
+    candleBuckets: { listed: 1, other: 1 },
+    candleSpreadMs: 0,
+    batchWaitMs: 15_000,
+    limit: { ratePerSec: 0.5, burst: 1, providerRatePerSec: 1 },
+  },
+  // CoinGecko with Jupiter beside it: Jupiter's cadence and limiter, unchanged. A batch makes exactly one Jupiter call
+  // (token-wide volume for every token, everything for those CoinGecko cannot price), so Jupiter is asked exactly as
+  // often as when it is the provider; the CoinGecko calls inside a batch are paced by Solume's CoinGecko call budget.
+  coingecko: {
     every: { listed: 55_000, hot: 55_000, warm: 5 * 60_000, cold: 30 * 60_000, unknown: 30 * 60_000 },
     candleDelayMs: null,
     candleBuckets: { listed: 1, other: 1 },
@@ -189,18 +201,32 @@ export interface TokenSchedulerDeps {
  * so it can make no request and can never stand in for the selected one. GMGN without its key is selected but not
  * configured (nothing is fetched; token figures are unavailable and the reason is reported).
  */
-export function createTokenScheduler(config: Pick<AppConfig, 'tokenMarketProvider' | 'gmgnApiKey' | 'jupiterApiKey'> & Partial<Pick<AppConfig, 'gmgnUnitsPerSec'>>, deps: { http: HttpClient; store: Map<string, LiveToken>; samples?: PriceSampleStore; log: Logger; now: () => number }): TokenScheduler {
+export function createTokenScheduler(
+  config: Pick<AppConfig, 'tokenMarketProvider' | 'gmgnApiKey' | 'jupiterApiKey'> & Partial<Pick<AppConfig, 'gmgnUnitsPerSec'>>,
+  deps: { http: HttpClient; store: Map<string, LiveToken>; samples?: PriceSampleStore; log: Logger; now: () => number; coingecko?: Pick<CoinGeckoMarketDeps, 'client' | 'activity' | 'multipliers' | 'background'> },
+): TokenScheduler {
   const providerKey = config.tokenMarketProvider;
   const base = TOKEN_SCHEDULES[providerKey];
   // GMGN: an operator-set cap (GMGN_RATE_UNITS_PER_SEC) replaces the default; bursts never exceed the cap.
   const cap = providerKey === 'gmgn' && config.gmgnUnitsPerSec ? config.gmgnUnitsPerSec : null;
   const schedule = cap ? { ...base, limit: { ...base.limit, ratePerSec: cap, burst: Math.min(base.limit.burst, Math.max(GMGN_WEIGHT.kline, Math.floor(cap))) } } : base;
-  const keyless = providerKey === 'jupiter' && !config.jupiterApiKey;
+  const keyless = providerKey !== 'gmgn' && !config.jupiterApiKey;
   const limiter = new ProviderLimiter({ provider: providerKey, ratePerSec: keyless ? schedule.limit.ratePerSec / 2 : schedule.limit.ratePerSec, burst: schedule.limit.burst, now: deps.now });
-  const provider =
-    providerKey === 'gmgn'
-      ? createGmgnMarketProvider({ http: deps.http, apiKey: config.gmgnApiKey, acquire: (w) => limiter.acquire(w), now: deps.now })
-      : createJupiterMarketProvider({ http: deps.http, apiKey: config.jupiterApiKey, now: deps.now, gate: { acquire: () => limiter.acquire(1), get granted() { return limiter.stats().granted; } } });
+  let provider: TokenMarketProvider & Partial<CandleWindowProvider>;
+  if (providerKey === 'gmgn') provider = createGmgnMarketProvider({ http: deps.http, apiKey: config.gmgnApiKey, acquire: (w) => limiter.acquire(w), now: deps.now });
+  else if (providerKey === 'coingecko') {
+    if (!deps.coingecko) throw new Error('TOKEN_MARKET_PROVIDER=coingecko needs the CoinGecko client and pool collector');
+    // The existing Jupiter adapter, unchanged, behind a pass-through gate: the batch itself takes the limiter's slot.
+    const jupiter = createJupiterMarketProvider({ http: deps.http, apiKey: config.jupiterApiKey, now: deps.now, gate: { acquire: async () => undefined, granted: 0 } });
+    const inner = createCoinGeckoMarketProvider({ ...deps.coingecko, jupiter, log: deps.log, now: deps.now });
+    provider = {
+      ...inner,
+      async getTokenStats(mints) {
+        await limiter.acquire(1);
+        return inner.getTokenStats(mints);
+      },
+    };
+  } else provider = createJupiterMarketProvider({ http: deps.http, apiKey: config.jupiterApiKey, now: deps.now, gate: { acquire: () => limiter.acquire(1), get granted() { return limiter.stats().granted; } } });
   if (deps.samples) deps.samples.nominalIntervalMs = schedule.every.listed;
   return new TokenScheduler({ provider, providerKey, schedule, limiter, store: deps.store, ...(deps.samples ? { samples: deps.samples } : {}), log: deps.log, now: deps.now, configured: providerKey === 'gmgn' ? config.gmgnApiKey !== null : true });
 }
@@ -238,6 +264,22 @@ export class TokenScheduler {
 
   get providerId(): string {
     return this.deps.provider.id;
+  }
+
+  /** Tokens beyond the listed assets whose pools the Market Activity collector should keep current (CoinGecko provider; else none). */
+  extraAssets(): string[] {
+    return this.deps.provider.tradedTokens?.() ?? [];
+  }
+
+  /**
+   * The timeframes whose price change is computed from Solume's samples for a snapshot: the snapshot's own list (a
+   * provider with two sources), else its source's under the CoinGecko provider (a snapshot restored from D1 carries no
+   * list), else the provider-wide rule.
+   */
+  private sampled(stats: TokenMarketStats): readonly Timeframe[] {
+    if (stats.sampledChanges) return stats.sampledChanges;
+    if (this.deps.providerKey === 'coingecko') return stats.source === JUPITER_MARKET_ID ? JUPITER_SAMPLED_CHANGES : COINGECKO_SAMPLED_CHANGES;
+    return TIMEFRAMES.filter((tf) => isSampledChange(tf, this.deps.providerKey));
   }
 
   /** The assets to keep current (reloaded from D1 every few minutes); new ones are due at once. */
@@ -457,27 +499,45 @@ export class TokenScheduler {
   private async refreshInfo(mints: string[]): Promise<'ok' | 'failed' | 'rate_limited' | 'paused'> {
     const started = this.deps.now();
     let rows: TokenMarketStats[];
+    let unanswered: ReadonlySet<string> = new Set();
+    let limited = false;
+    const retryLater = (failed: Iterable<string>) => {
+      for (const m of failed) {
+        const e = this.entries.get(m);
+        if (!e) continue;
+        e.failures++;
+        e.nextAt = started + Math.min(this.deps.schedule.every[this.tier(m, e)], RETRY_BASE_MS * 2 ** (e.failures - 1));
+      }
+    };
     try {
       this.counters.infoRequests++;
       rows = await this.deps.provider.getTokenStats(mints);
     } catch (err) {
-      const outcome = this.onError(err, 'info', mints);
-      if (outcome === 'failed') {
-        for (const m of mints) {
-          const e = this.entries.get(m);
-          if (!e) continue;
-          e.failures++;
-          e.nextAt = started + Math.min(this.deps.schedule.every[this.tier(m, e)], RETRY_BASE_MS * 2 ** (e.failures - 1));
-        }
+      if (err instanceof PartialTokenStatsError) {
+        // One of the provider's two sources failed: what the other answered is stored below; the rest keep their last
+        // snapshot and are retried with backoff. A 429 from the failing source still pauses the schedule.
+        rows = err.rows;
+        unanswered = new Set(err.failed);
+        this.counters.failures++;
+        this.counters.lastFailure = { at: this.deps.now(), error: errorMessage(err.cause).slice(0, 160) };
+        this.deps.log.warn('tokens.refresh_partial', { provider: this.deps.provider.id, answered: rows.length, unanswered: err.failed.length, error: errorMessage(err.cause).slice(0, 160) });
+        if (err.cause instanceof RateLimitedError) {
+          limited = true;
+          this.deps.limiter.rateLimited(err.cause.retryAfterMs);
+        } else retryLater(err.failed);
+      } else {
+        const outcome = this.onError(err, 'info', mints);
+        if (outcome === 'failed') retryLater(mints);
+        return outcome;
       }
-      return outcome;
     }
     const at = this.deps.now();
-    this.deps.limiter.succeeded();
+    if (unanswered.size === 0 && !limited) this.deps.limiter.succeeded();
     this.counters.lastSuccessAt = at;
     // Attributed by the exact mint the provider returned; a mint it did not return has no data (unknown).
     const byMint = new Map(rows.map((r) => [r.mint, r]));
     for (const m of mints) {
+      if (unanswered.has(m)) continue;
       const stats = byMint.get(m) ?? null;
       const e = this.entries.get(m);
       // Valid data never gives way to an empty answer at once: the last snapshot stays (stale) and is asked again.
@@ -567,7 +627,7 @@ export class TokenScheduler {
    * interpolated. Token volume is never derived here.
    */
   private withSampledChanges(mint: string, at: number, stats: TokenMarketStats | null): TokenMarketStats | null {
-    const tfs = TIMEFRAMES.filter((tf) => isSampledChange(tf, this.deps.providerKey));
+    const tfs = stats ? this.sampled(stats) : [];
     if (!stats || tfs.length === 0 || !this.deps.samples) return stats;
     const priceChange = { ...stats.priceChange };
     const changeWindows: NonNullable<TokenMarketStats['changeWindows']> = {};
@@ -585,7 +645,7 @@ export class TokenScheduler {
    * moving between none and 0 % must not cost a row rewrite (the idle-row skip stays intact).
    */
   private persistable(stats: TokenMarketStats | null): TokenMarketStats | null {
-    const tfs = TIMEFRAMES.filter((tf) => isSampledChange(tf, this.deps.providerKey));
+    const tfs = stats ? this.sampled(stats) : [];
     if (!stats || tfs.length === 0) return stats;
     const priceChange = { ...stats.priceChange };
     for (const tf of tfs) priceChange[tf] = null;
@@ -662,6 +722,8 @@ export class TokenScheduler {
       candlesCurrentBucket: withCandles,
       ...this.counters,
       limiter: this.deps.limiter.stats(),
+      /** Provider-specific counters (CoinGecko: tokens per source, fallback reasons, calls). */
+      detail: this.deps.provider.diagnostics?.() ?? null,
     };
   }
 }

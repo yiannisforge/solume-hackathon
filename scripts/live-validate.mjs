@@ -18,6 +18,9 @@ import { writeFileSync } from 'node:fs';
 
 const args = Object.fromEntries(process.argv.slice(2).map((a) => { const [k, ...v] = a.replace(/^--/, '').split('='); return [k, v.length ? v.join('=') : true]; }));
 const BASE = String(args.url ?? 'http://localhost:5173').replace(/\/$/, '');
+// The owner token is only ever sent over https, or to this machine: never in clear text across a network.
+const OWNER_TOKEN = process.env.ADMIN_TOKEN && (BASE.startsWith('https://') || ['localhost', '127.0.0.1', '[::1]'].includes(new URL(BASE).hostname)) ? process.env.ADMIN_TOKEN : null;
+if (process.env.ADMIN_TOKEN && !OWNER_TOKEN) console.error('ADMIN_TOKEN ignored: it is only sent over https or to localhost (owner checks skipped).');
 const ASSETS = String(args.assets ?? 'TTWO,SPCX,NVDAx,TSLAx,MCDx,ANDURIL').split(',');
 const TFS = ['5m', '1h', '6h', '24h'];
 const LIVE_S = 60;
@@ -50,7 +53,7 @@ const js = [...html.matchAll(/src="(\/assets\/[^"]+\.js)"/g)].map((m) => m[1]);
 const css = [...html.matchAll(/href="(\/assets\/[^"]+\.css)"/g)].map((m) => m[1]);
 const bundle = (await Promise.all([...js, ...css].map(async (p) => (await fetch(BASE + p)).text()))).join('\n');
 check(js.length > 0 && !/geckoterminal/i.test(bundle), `browser bundle (${[...js, ...css].join(', ')}) makes no GeckoTerminal requests`);
-const SECRET_NAMES = ['HELIUS_API_KEY', 'ADMIN_TOKEN', 'ALPACA_API_KEY_ID', 'ALPACA_API_SECRET_KEY', 'APCA-API-KEY-ID', 'APCA-API-SECRET-KEY', 'JUPITER_API_KEY', 'TOKENS_XYZ_API_KEY', 'SOLANA_RPC_URL', 'x-api-key', 'api-key=', 'sk_live_', 'sk_test_', 'helius-rpc.com'];
+const SECRET_NAMES = ['HELIUS_API_KEY', 'ADMIN_TOKEN', 'ALPACA_API_KEY_ID', 'ALPACA_API_SECRET_KEY', 'APCA-API-KEY-ID', 'APCA-API-SECRET-KEY', 'JUPITER_API_KEY', 'TOKENS_XYZ_API_KEY', 'GMGN_API_KEY', 'COINGECKO_API_KEY', 'x-cg-pro-api-key', 'x_cg_pro_api_key', 'SOLANA_RPC_URL', 'x-api-key', 'api-key=', 'sk_live_', 'sk_test_', 'helius-rpc.com'];
 const hits = SECRET_NAMES.filter((n) => bundle.includes(n));
 check(hits.length === 0, `bundle contains no secret names or key-bearing URLs (${SECRET_NAMES.length} patterns checked${hits.length ? `; found ${hits.join(', ')}` : ''})`);
 check(!/import\.meta\.env\.VITE_|VITE_[A-Z_]+/.test(bundle), 'bundle uses no client-exposed VITE_ variables');
@@ -63,7 +66,7 @@ for (const p of ['/status', '/candidates', '/status/', '/candidates/']) check((a
 for (const p of ['/api/status', '/api/candidates', '/api/live/onchain']) {
   const s = await status(`${BASE}${p}`);
   check(s === 401 || s === 404, `${p} is closed to the public (HTTP ${s})`);
-  if (process.env.ADMIN_TOKEN) check((await status(`${BASE}${p}`, { headers: { authorization: 'Bearer wrong' } })) === 401, `${p} rejects a wrong owner token`);
+  if (OWNER_TOKEN) check((await status(`${BASE}${p}`, { headers: { authorization: 'Bearer wrong' } })) === 401, `${p} rejects a wrong owner token`);
 }
 const support = await get(`${BASE}/api/support`);
 // Public values only: the Stripe Payment Link, the receiving wallet, the canonical USDC mint and the Solana Pay
@@ -78,8 +81,8 @@ for (const p of ['/api/assets?timeframe=1h&limit=5', '/api/filters', '/api/healt
   const body = await (await fetch(`${BASE}${p}`)).text();
   check(SECRET_NAMES.every((n) => !body.includes(n)) && !/"env"|HELIUS|ADMIN/.test(body), `${p}: response carries no secret name`);
 }
-if (process.env.ADMIN_TOKEN) {
-  const st = await get(`${BASE}/api/status`, { headers: { authorization: `Bearer ${process.env.ADMIN_TOKEN}` } });
+if (OWNER_TOKEN) {
+  const st = await get(`${BASE}/api/status`, { headers: { authorization: `Bearer ${OWNER_TOKEN}` } });
   log(`- (owner) ${st.counts.verified} verified, ${st.counts.corroborated} verified (independent); ${st.counts.assetsWithMarkets} with eligible markets; ${st.counts.pools} eligible pools on ${st.counts.dexes} DEXes; live headline ${st.live.liveAssets}/${st.live.trackedAssets}`);
   for (const s of [...st.sources, ...st.jobs].filter((x) => x.kind !== 'rwa_source')) log(`- (owner) \`${s.id}\` ${s.label}: ${s.status}${s.error ? ` (${s.error})` : ''}`);
   const rec = st.jobs.find((j) => j.id === 'job:reconcile');

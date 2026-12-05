@@ -70,14 +70,16 @@ export interface NormalizedPool {
 
 /**
  * Normalised token-level market data (token price, token-wide volume, token price change) from the active token-market
- * provider (GMGN or Jupiter). Every figure in one snapshot comes from that one provider (`source`); a timeframe the
- * provider cannot report is null (unavailable), never estimated or taken from another window or provider.
+ * provider. Under GMGN or Jupiter every figure in one snapshot comes from that one provider (`source`); a timeframe
+ * the provider cannot report is null (unavailable), never estimated or taken from another window. Under the CoinGecko
+ * provider `source` is the source of the PRICE, and a CoinGecko-priced snapshot names the source of each volume
+ * window (`volumeOrigin`, `coverage`): no figure is ever a blend of two sources.
  */
 export interface TokenMarketStats {
   mint: string;
   /** When Solume fetched it. */
   capturedAt: number;
-  /** The provider's own update time for the token, when it reports one (Jupiter). */
+  /** The source's own time for the price, when it reports one: Jupiter's update time; under CoinGecko, the time of the trade the price comes from. */
   providerUpdatedAt: number | null;
   priceUsd: number | null;
   liquidityUsd: number | null;
@@ -105,7 +107,37 @@ export interface TokenMarketStats {
   volumeStale?: Timeframe[];
   /** Price changes withheld for the same reason: the provider's figure describes an interval that has already ended (Jupiter). */
   changeStale?: Timeframe[];
+  /**
+   * The timeframes whose price change the schedule computes from Solume's own samples for THIS snapshot (set by a
+   * provider that serves tokens from more than one source; absent = the provider-wide rule).
+   */
+  sampledChanges?: Timeframe[];
+  /**
+   * Under the CoinGecko provider, a snapshot served by Jupiter instead (`source` = market:jupiter): why CoinGecko's
+   * price could not stand for this token. Absent on a CoinGecko-priced snapshot, and under the other providers.
+   */
+  fallback?: TokenFallbackReason;
+  /**
+   * CoinGecko-priced snapshots: where the volume windows come from.
+   *   token       the token-wide windows (5M / 1H / 6H / 24H) are Jupiter's: when Solume fetched them, Jupiter's own
+   *               update time, and whether they are Jupiter's previous answer shown again because it did not answer
+   *               this batch (`carried`). null = Jupiter gave no figure for the token (those windows are null).
+   *   poolsIssue  why the covered-pool windows (15M / 30M) are withheld; null = they stand (see `coverage`).
+   */
+  volumeOrigin?: { token: { source: string; fetchedAt: number; updatedAt: number | null; carried: boolean } | null; poolsIssue: PoolVolumeIssue | null };
+  /**
+   * CoinGecko-priced snapshots: the token's CoinGecko-covered pools Solume tracks, whose sum is the 15M / 30M volume —
+   * not token-wide volume. `share` = their 24h volume ÷ CoinGecko's own token-level 24h volume (null when it reports
+   * none); `asOf` = the fetch time of the oldest pool figure in the sums.
+   */
+  coverage?: { pools: number; share: number | null; tokenVolume24h: number | null; asOf: number };
 }
+
+/** Why a token's PRICE (and with it the whole snapshot) is served by Jupiter under the CoinGecko provider. */
+export type TokenFallbackReason = 'coingecko_unavailable' | 'budget' | 'no_price' | 'multiplier_unknown' | 'stale_price' | 'thin_liquidity' | 'price_disagrees';
+
+/** Why a CoinGecko-priced token's covered-pool volume (15M / 30M) is withheld. */
+export type PoolVolumeIssue = 'no_pools' | 'pools_pending' | 'pools_stale' | 'low_coverage';
 
 /** A token-market provider adapter: maps one vendor into TokenMarketStats; nothing vendor-specific leaves it. */
 export interface TokenMarketProvider {
@@ -114,6 +146,25 @@ export interface TokenMarketProvider {
   /** Mints per getTokenStats call (Jupiter 100; GMGN 1). */
   readonly batchSize: number;
   getTokenStats(mints: string[]): Promise<TokenMarketStats[]>;
+  /** Tokens beyond the listed assets whose pools the Market Activity collector should keep current (CoinGecko provider). */
+  tradedTokens?(): string[];
+  /** Provider-specific counters for the owner diagnostics (never a secret). */
+  diagnostics?(): unknown;
+}
+
+/**
+ * Part of a batch was answered and part was not (a provider with two sources, one of them failing): `rows` are stored
+ * as usual; the `failed` mints keep their last snapshot and are retried, exactly as after a failed call.
+ */
+export class PartialTokenStatsError extends Error {
+  constructor(
+    readonly rows: TokenMarketStats[],
+    readonly failed: string[],
+    override readonly cause: unknown,
+  ) {
+    super(`token stats answered in part (${failed.length} tokens unanswered)`);
+    this.name = 'PartialTokenStatsError';
+  }
 }
 
 /** 15M / 30M (and their bounds) from a provider's complete 5-minute candles, as of one bucket boundary. */

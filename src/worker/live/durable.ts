@@ -26,13 +26,14 @@ import { heliusConfig, heliusEndpoints, heliusUsage } from '../onchain/helius';
 import { RANKING_PREFIX, decodeRankings, encodeRanking, staleRankingKeys } from './lp-rankings';
 import { createRpcClient, rpcEndpoints, type CreditUsage, type RpcClient } from '../onchain/rpc';
 import type { TrackedPool } from '../onchain/turnover';
-import { TOKEN_MARKET_INFO } from '../../shared/domain';
+import { TOKEN_MARKET_INFO, tokenMarketSources } from '../../shared/domain';
 import { recordFailure, recordSuccess } from '../db/sync-state';
 import { loadPriceSeries, loadTokenSnapshots, loadTokenUniverse, persistTokenSnapshots } from '../services/token-markets';
 import { createTokenScheduler, type TokenScheduler } from './token-scheduler';
 import { MarketActivityService, type HeldActivity } from './market-activity';
 import { CallBudget, type CallBudgetState } from '../providers/coingecko/budget';
 import { CoinGeckoClient } from '../providers/coingecko/client';
+import { UiMultiplierStore } from '../providers/chain/ui-multiplier';
 import { mapUnderlying } from '../underlying/mapping';
 import type { MarketStatusResponse, UnderlyingView } from '../../shared/underlying';
 import { AlpacaClient, type CalendarDay } from '../underlying/alpaca';
@@ -76,6 +77,8 @@ const TOKEN_FLUSH_MS = 60_000;
 const UNDERLYING_INTEREST_MS = 10 * 60_000;
 /** Market Activity: a slice works through what is due (a dozen calls at most); the alarm starts the next one. */
 const ACTIVITY_SLICE_MS = 20_000;
+/** Tokens beyond the listed assets whose pools the collector keeps current under the CoinGecko provider (busiest first). */
+const EXTRA_ACTIVITY_ASSETS = 150;
 /** Storage key of the day's CoinGecko call counters (a restart can neither reset the daily cap nor refill it). */
 const COINGECKO_BUDGET_KEY = 'cg:budget:v1';
 const COINGECKO_BUDGET_SAVE_MS = 60_000;
@@ -107,8 +110,13 @@ export class LiveMarket extends DurableObject<Env> {
   /** The active token-market provider's central schedule (the only token-market fetcher). */
   private readonly tokenScheduler: TokenScheduler;
   private tokenSlice: Promise<unknown> | null = null;
-  /** Market Activity (CoinGecko on-chain pools): null unless MARKET_ACTIVITY=on with a key — then nothing of it exists. */
+  /**
+   * The CoinGecko pool collector: null unless the key is set and either Market Activity is on or CoinGecko is the
+   * token-market provider — then nothing of it exists and no CoinGecko request is made.
+   */
   private readonly activity: MarketActivityService | null = null;
+  /** Token-2022 UI multipliers of the mints priced by CoinGecko (CoinGecko provider only). */
+  private readonly multipliers: UiMultiplierStore | null = null;
   private readonly coingeckoBudget: CallBudget | null = null;
   private activitySlice: Promise<unknown> | null = null;
   private lastBudgetSave = 0;
@@ -192,7 +200,26 @@ export class LiveMarket extends DurableObject<Env> {
     const core = this.core;
     // Token-market data: ONLY the selected provider exists here (TOKEN_MARKET_PROVIDER); the other is never built, so it
     // can make no request and can never stand in. GMGN without a key is selected-but-unconfigured: nothing is fetched.
-    this.tokenScheduler = createTokenScheduler(this.config, { http, store: core.tokens, samples: core.samples, log: this.log, now });
+    // CoinGecko: one client and one call budget for everything that uses it (the Market Activity collector, and the
+    // token-market provider when TOKEN_MARKET_PROVIDER=coingecko). The key exists only here (from the secret) and only
+    // ever travels in a request header to CoinGecko.
+    let coingecko: CoinGeckoClient | null = null;
+    if (this.config.activityCollector) {
+      const budget = new CallBudget({ dailyCap: this.config.coingeckoDailyCalls, now });
+      this.coingeckoBudget = budget;
+      coingecko = new CoinGeckoClient({ http, apiKey: this.config.coingeckoApiKey, budget, now });
+      this.activity = new MarketActivityService({ client: coingecko, log: this.log, now });
+      void ctx.blockConcurrencyWhile(async () => {
+        try {
+          budget.restore(await ctx.storage.get<CallBudgetState>(COINGECKO_BUDGET_KEY));
+        } catch (err) {
+          this.log.warn('activity.budget_restore_failed', { error: errorMessage(err) });
+        }
+      });
+    }
+    const primary = coingecko && this.activity && this.config.tokenMarketProvider === 'coingecko' ? { client: coingecko, activity: this.activity, multipliers: new UiMultiplierStore({ http, endpoints: this.config.solanaRpcEndpoints, log: this.log, now }) } : null;
+    this.multipliers = primary?.multipliers ?? null;
+    this.tokenScheduler = createTokenScheduler(this.config, { http, store: core.tokens, samples: core.samples, log: this.log, now, ...(primary ? { coingecko: { ...primary, background: (work: Promise<unknown>) => ctx.waitUntil(work) } } : {}) });
     // SOL/USD. The on-chain collector values swaps with it, so while it runs SOL is a regular hot token (as before).
     // Otherwise it is only the display-currency reference: a filler that rides in the spare slots of token-market calls
     // made anyway — never a request of its own.
@@ -202,7 +229,7 @@ export class LiveMarket extends DurableObject<Env> {
       try {
         // The last stored snapshots of THIS provider (never another's): served with their fetch time until refreshed.
         tokens.setUniverse(await loadTokenUniverse(env.DB));
-        const restored = tokens.restore(await loadTokenSnapshots(env.DB, tokens.providerId));
+        const restored = tokens.restore(await loadTokenSnapshots(env.DB, tokenMarketSources(this.config.tokenMarketProvider)));
         // The stored price series (this provider's) seeds the timeframe high / low samples a restart would otherwise lose.
         let seeded = 0;
         const t = Date.now();
@@ -226,19 +253,6 @@ export class LiveMarket extends DurableObject<Env> {
         this.log.warn('lp.rankings_restore_failed', { error: errorMessage(err) });
       }
     });
-    if (this.config.marketActivity) {
-      // The key exists only here (from the secret) and only ever travels in a request header to CoinGecko.
-      const budget = new CallBudget({ dailyCap: this.config.coingeckoDailyCalls, now });
-      this.coingeckoBudget = budget;
-      this.activity = new MarketActivityService({ client: new CoinGeckoClient({ http, apiKey: this.config.coingeckoApiKey, budget, now }), log: this.log, now });
-      void ctx.blockConcurrencyWhile(async () => {
-        try {
-          budget.restore(await ctx.storage.get<CallBudgetState>(COINGECKO_BUDGET_KEY));
-        } catch (err) {
-          this.log.warn('activity.budget_restore_failed', { error: errorMessage(err) });
-        }
-      });
-    }
     this.underlying = new UnderlyingService({
       // Keys exist only here (from secrets) and only ever travel in request headers to Alpaca.
       client: this.config.alpaca ? new AlpacaClient({ http, log: this.log, now, credentials: this.config.alpaca, gate: createSpacingGate(350, now) }) : null,
@@ -366,6 +380,8 @@ export class LiveMarket extends DurableObject<Env> {
       tokenMarket: this.tokenScheduler.diagnostics(now),
       // Market Activity (CoinGecko): assets, pools, freshness, measured coverage and the call budget; null = switched off.
       marketActivity: this.activity ? this.activity.diagnostics(now) : null,
+      // Token-2022 UI multipliers read from the chain for CoinGecko-priced mints; null = CoinGecko is not the provider.
+      uiMultipliers: this.multipliers ? this.multipliers.diagnostics(now) : null,
       // Every upstream request this object has sent since it started, by provider (requests never add to these).
       upstreamRequests: this.http.requests?.() ?? {},
       live: this.core.stats(),
@@ -587,7 +603,8 @@ export class LiveMarket extends DurableObject<Env> {
    */
   async marketActivity(mint: string): Promise<HeldActivity> {
     const now = Date.now();
-    if (!this.activity) return { enabled: false, known: false, now, snapshot: null };
+    // The collector may run for the token-market provider alone: the panel exists only when it is switched on.
+    if (!this.activity || !this.config.marketActivity) return { enabled: false, known: false, now, snapshot: null };
     await this.ensureLoop();
     const known = this.activity.watch(mint);
     return { enabled: true, known, now, snapshot: known ? this.activity.snapshot(mint) : null };
@@ -669,7 +686,10 @@ export class LiveMarket extends DurableObject<Env> {
         this.tokenScheduler.setListed(u.map((a) => a.mint));
         // Market Activity keeps the same listed assets current; any verified asset can be opened on demand.
         this.activity?.setUniverse(tokens.map((t) => t.mint));
-        this.activity?.setAssets(u.map((a) => a.mint));
+        // Under the CoinGecko provider, also the other tokens CoinGecko shows trading (their volume comes from their pools).
+        const listed = u.map((a) => a.mint);
+        const listedSet = new Set(listed);
+        this.activity?.setAssets([...listed, ...this.tokenScheduler.extraAssets().filter((m) => !listedSet.has(m)).slice(0, EXTRA_ACTIVITY_ASSETS)]);
         this.universeAt = now;
       })
       .catch((err: unknown) => this.log.warn('live.universe_failed', { error: errorMessage(err) }))

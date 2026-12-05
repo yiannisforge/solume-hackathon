@@ -1,5 +1,6 @@
 import type { MarketStatusResponse, MarketStatusView } from '../../shared/underlying';
 import { hasTokenMarket, type Timeframe } from '../../shared/domain';
+import { aggregateVolumeLabel, aggregateVolumeNote, volumeSource } from '../lib/token-source';
 import { TIMEFRAME_SHORT } from './TimeframeSelect';
 import { familiesText } from '../../shared/venues';
 import { tokenVolumeText } from './DexVolume';
@@ -18,13 +19,14 @@ export interface SummaryStats {
 }
 
 /** What the volume total covers: only current figures; unavailable ones are left out, never counted as $0. */
-function volumeTileText(label: string, stats: SummaryStats | null, about: string): string {
-  if (!stats) return about;
+function volumeTileText(label: string, stats: SummaryStats | null, about: string, pools = ''): string {
+  if (!stats) return pools || about;
   const counted = stats.volumeCount ?? stats.liveCount;
   const withheld = stats.volumeCount !== undefined ? stats.liveCount - stats.volumeCount : 0;
   const notLive = stats.total - stats.liveCount;
   return [
-    `Sum of the current ${label} token-level volume for the selected timeframe over ${counted} assets with a current figure.`,
+    // A timeframe only covered pools have (CoinGecko at 15M / 30M): the sum is of covered-pool volume, and says what that is.
+    pools ? `Sum of the covered-pool volume shown on each card for the selected timeframe, over ${counted} assets with a current figure. ${pools}` : `Sum of the current ${label} token-level volume for the selected timeframe over ${counted} assets with a current figure.`,
     withheld > 0 ? `${withheld} live ${withheld === 1 ? 'asset has' : 'assets have'} no figure for this window (withheld or unavailable): left out, not counted as $0.` : null,
     notLive > 0 ? `${notLive} ${notLive === 1 ? 'asset has' : 'assets have'} no current token snapshot and ${notLive === 1 ? 'is' : 'are'} not included.` : null,
     about,
@@ -81,6 +83,10 @@ export function SummaryCards({
   const tm = useTokenMarket();
   const tf = TIMEFRAME_SHORT[timeframe];
   const tokenWindow = hasTokenMarket(timeframe, tm.provider);
+  // The volume's own source at this timeframe: the provider's token-wide figure; under CoinGecko, Jupiter's — or, at
+  // 15M / 30M, the sum over CoinGecko-covered pools, which the tile names and its tooltip explains.
+  const vol = volumeSource(tm, timeframe);
+  const poolsAbout = aggregateVolumeNote(timeframe, tm);
   const venues = families.length > 1 ? `a tracked DEX (${familiesText(families, 'or')})` : familiesText(families);
   const scope = narrowed
     ? `Assets with at least one eligible pool matching the selection (${narrowed})${includeAll ? ', plus assets without a matching pool' : ''}`
@@ -94,10 +100,10 @@ export function SummaryCards({
       <Card icon="layers" label="Assets" value={stats ? String(stats.total) : '—'} sub={stats ? (narrowed ?? 'all tracked pools') : 'loading'} title={`${scope}${fees}.`} tone="cyan" />
       <Card
         icon="chart"
-        label={`${tf} token volume`}
+        label={aggregateVolumeLabel(timeframe, tm)}
         value={stats && tokenWindow ? money.compact(stats.totalVolume) : '—'}
-        sub={stats && tokenWindow ? `${tm.label} · ${stats.volumeCount ?? stats.liveCount} assets` : tokenWindow ? 'loading' : 'not available at this window'}
-        title={tokenWindow ? [volumeTileText(tm.label, stats, tokenVolumeText(families, tm.label)), money.note].filter(Boolean).join(' ') : tokenVolumeUnavailable(timeframe, tm)}
+        sub={stats && tokenWindow ? `${vol.label} · ${stats.volumeCount ?? stats.liveCount} assets` : tokenWindow ? 'loading' : 'not available at this window'}
+        title={tokenWindow ? [volumeTileText(vol.label, stats, poolsAbout ? '' : tokenVolumeText(families, vol.label), poolsAbout), money.note].filter(Boolean).join(' ') : tokenVolumeUnavailable(timeframe, tm)}
       />
       <Card
         icon="pulse"
