@@ -10,7 +10,7 @@
  */
 import type { MarketActivityResponse } from '../../shared/api-types';
 import { MOVEMENT, dexLabel, type DexActivity, type ShareMovement } from '../../shared/market-activity';
-import { formatPct } from './format';
+import { ageLabel, formatPct } from './format';
 
 /** The scope every figure of the panel has. */
 export const SCOPE_LABEL = 'CoinGecko-covered pools';
@@ -167,6 +167,16 @@ export function foldDexes(dexes: readonly DexActivity[], top = TOP_DEXES): DexRo
       sellUsd: sum((d) => d.sellUsd),
     },
   ];
+}
+
+/**
+ * When the pool set was last searched. The coverage percentage is a 24-hour measure, so it cannot show a pool that
+ * began trading after the search: such a pool is missing from the short windows until the next search (measured on a
+ * token with several new pools an hour: about half of one 5-minute window). Said beside the coverage, with the time.
+ */
+export function searchedText(discoveredAt: number | null, now: number): string | null {
+  if (discoveredAt === null || discoveredAt <= 0) return null;
+  return `Pools last searched ${ageLabel(discoveredAt, now)} · a pool that began trading since is not counted yet`;
 }
 
 export const poolsText = (n: number): string => `${n.toLocaleString('en-US')} ${n === 1 ? 'pool' : 'pools'}`;

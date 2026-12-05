@@ -11,6 +11,7 @@ import {
   STALE_TEXT,
   WARMING_TEXT,
   coverageText,
+  searchedText,
   foldDexes,
   movementReading,
   otherVenues,
@@ -310,6 +311,7 @@ export function MarketActivityView({ data, busy = false, failing = false }: { da
         {/* e. How complete, how fresh, what scope, whose data. */}
         <footer className="mact-foot">
           {data.coverage ? <span title={`${poolsText(data.coverage.discoveredPools)} of this token were seen trading when CoinGecko was last searched; the largest by 24h volume are tracked. A completeness check, not a market figure.`}>{coverageText(data.coverage)}</span> : null}
+          {data.coverage && searchedText(data.coverage.discoveredAt, data.generatedAt) ? <span>{searchedText(data.coverage.discoveredAt, data.generatedAt)}</span> : null}
           {a.asOf ? <span className={data.stale ? 'mact-fresh is-late' : 'mact-fresh'}>{`Oldest figure fetched ${ageLabel(a.asOf.oldest, data.generatedAt)}${data.stale ? ' · stale' : ''}`}</span> : null}
           <span>
             Scope: {SCOPE_LABEL} of {symbol} only; none of this enters the LP Score or the pool rows.

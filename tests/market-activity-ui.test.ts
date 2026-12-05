@@ -14,7 +14,7 @@ import type { LpScore } from '../src/shared/lp-score';
 import { MOVEMENT, computeMarketActivity, shareMovement, type ActivityPool, type DexActivity } from '../src/shared/market-activity';
 import { AssetCard } from '../src/frontend/components/AssetCard';
 import { MarketActivityPanel, MarketActivityView } from '../src/frontend/components/MarketActivity';
-import { ATTRIBUTION_TEXT, NO_POOLS_TEXT, SCOPE_LABEL, coverageText, foldDexes, movementReading, otherVenues, ppText, ratioText, shareText } from '../src/frontend/lib/activity-text';
+import { ATTRIBUTION_TEXT, NO_POOLS_TEXT, SCOPE_LABEL, coverageText, foldDexes, movementReading, otherVenues, ppText, ratioText, searchedText, shareText } from '../src/frontend/lib/activity-text';
 import { DexesProvider, MarketActivityProvider } from '../src/frontend/lib/dexes';
 import { formatUsdCompact } from '../src/frontend/lib/format';
 import { CurrencyProvider, SOL_SIGN, noteSolReference, resetSolReference, type DisplayCurrency } from '../src/frontend/lib/money';
@@ -150,6 +150,8 @@ describe('Market Activity panel: the NVDAx capture (DLMM share up, DLMM dollar v
 
   it('ends with coverage and freshness', () => {
     expect(text).toContain('61 pools tracked · covers 99% of CoinGecko’s 24h volume for this token');
+    // The percentage is a 24-hour measure: what it cannot show (a pool that began trading after the search) is said.
+    expect(text).toContain('Pools last searched 10s ago · a pool that began trading since is not counted yet');
     expect(text).toContain('Oldest figure fetched 9s ago');
     expect(text).not.toContain('stale');
     expect(text).not.toContain('Stale');
@@ -257,6 +259,14 @@ describe('Market Activity wording (pure)', () => {
     expect(coverageText({ ...c, trackedPools: 1, share: 1 })).toBe('1 pool tracked · covers 100% of CoinGecko’s 24h volume for this token');
     expect(coverageText({ ...c, truncated: true })).toBe('61 pools tracked · covers 99% of CoinGecko’s 24h volume for this token · more pools exist than were read (the smallest by 24h volume are left out)');
     expect(coverageText({ ...c, share: null, tokenVolume24h: null })).toBe('61 pools tracked · CoinGecko reports no 24h volume for this token to compare them with');
+  });
+
+  it('coverage: when the pools were last searched, and that a pool trading since then is not counted yet', () => {
+    const now = Date.UTC(2026, 11, 5, 20);
+    expect(searchedText(now - 3 * 3_600_000 - 5_000, now)).toBe('Pools last searched 3h ago · a pool that began trading since is not counted yet');
+    expect(searchedText(now - 12 * 60_000, now)).toBe('Pools last searched 12m ago · a pool that began trading since is not counted yet');
+    expect(searchedText(null, now)).toBeNull();
+    expect(searchedText(0, now)).toBeNull();
   });
 });
 
