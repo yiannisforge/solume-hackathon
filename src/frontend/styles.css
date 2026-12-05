@@ -4994,3 +4994,407 @@ html[data-scrolled] .scanner-bar::after {
     scrollbar-width: none;
   }
 }
+
+/* ---------- Market Activity: where the asset trades across CoinGecko-covered pools (a card panel, opened on demand) ---------- */
+/* The toggle sits beside "Verification details" at the end of the details strip; the panel is a full-width sheet in
+   the card, like the verification evidence. Sections: the DLMM share movement, by DEX, Meteora by pool type, buying
+   against selling, then coverage / freshness / scope / attribution. Bars are inline SVG (no inline styles). */
+.activity-toggle {
+  white-space: nowrap;
+}
+.mact {
+  padding: var(--sp-4) var(--sp-6) var(--sp-5);
+}
+.mact-panel {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr);
+  gap: var(--sp-5);
+  padding: var(--sp-5) var(--sp-6);
+  background: rgba(3, 6, 24, 0.35);
+  border: 1px solid var(--line);
+  border-radius: var(--r-md);
+  font-size: var(--fs-sm);
+  color: var(--text-2);
+}
+.mact-head {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: var(--sp-2) var(--sp-4);
+}
+.mact-scope {
+  color: var(--text-2);
+  border-color: var(--line-3);
+}
+.mact-head-note {
+  font-size: var(--fs-xs);
+  color: var(--muted);
+}
+.mact-state {
+  margin: 0;
+  line-height: 1.45;
+}
+/* Stale / failing / still collecting: one visible line above the figures (amber for the first two). */
+.mact-alert {
+  display: flex;
+  align-items: flex-start;
+  gap: 6px;
+  margin: 0;
+  padding: 6px 10px;
+  border: 1px solid rgba(251, 191, 36, 0.45);
+  border-radius: var(--r-sm);
+  background: var(--warn-wash);
+  color: var(--warn);
+  font-size: var(--fs-xs);
+  line-height: 1.45;
+}
+.mact-alert .icon {
+  flex: none;
+  margin-top: 2px;
+}
+.mact-warming {
+  border-color: var(--line-2);
+  background: rgba(255, 255, 255, 0.04);
+  color: var(--text-2);
+}
+.mact-block {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr);
+  align-content: start;
+  gap: var(--sp-3);
+  min-width: 0;
+}
+.mact-panel > .mact-block + .mact-block,
+.mact-pair,
+.mact-panel > .mact-foot {
+  padding-top: var(--sp-5);
+  border-top: 1px solid var(--line);
+}
+.mact-pair {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  align-items: start;
+  gap: var(--sp-5) var(--sp-8);
+}
+.mact-cap {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: var(--sp-2) var(--sp-4);
+  margin: 0;
+  font-family: var(--sans);
+  font-size: 10.5px;
+  font-weight: 600;
+  letter-spacing: 0.07em;
+  text-transform: uppercase;
+  color: var(--muted);
+}
+.mact-cap-sub {
+  font-size: var(--fs-xs);
+  font-weight: 500;
+  font-variant-numeric: tabular-nums;
+  letter-spacing: 0;
+  text-transform: none;
+}
+.mact-tag.tone-shift {
+  color: var(--accent-text);
+  border-color: var(--accent-line);
+  background: var(--accent-wash);
+}
+.mact-tag.tone-unread {
+  color: var(--warn);
+  border-color: rgba(251, 191, 36, 0.45);
+  background: var(--warn-wash);
+}
+/* The one-line reading: the largest text of the panel. */
+.mact-reading {
+  margin: 0;
+  max-width: 110ch;
+  font-size: var(--fs-lg);
+  font-weight: 500;
+  line-height: 1.4;
+  color: var(--text);
+}
+.mact-move-body {
+  display: grid;
+  grid-template-columns: minmax(0, 5fr) minmax(0, 7fr);
+  align-items: center;
+  gap: var(--sp-4) var(--sp-8);
+}
+/* The two shares as two bars on one scale (0–100 %): the last hour above the 23 hours before it. */
+.mact-bars {
+  display: grid;
+  gap: var(--sp-3);
+  margin: 0;
+}
+.mact-bars > div {
+  display: grid;
+  grid-template-columns: 136px minmax(0, 1fr);
+  align-items: center;
+  gap: var(--sp-4);
+}
+.mact-bars dt {
+  color: var(--text-2);
+}
+.mact-bars dd {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) 68px;
+  align-items: center;
+  gap: var(--sp-4);
+  margin: 0;
+}
+.mact-bars dd .num {
+  text-align: right;
+  font-weight: 600;
+  color: var(--text);
+}
+.mact-meter {
+  display: block;
+  width: 100%;
+  height: 4px;
+  border-radius: 2px;
+  overflow: hidden;
+}
+.mact-bars .mact-meter {
+  height: 8px;
+  border-radius: 4px;
+}
+.mact-meter-track {
+  fill: var(--line-2);
+}
+.mact-meter-fill {
+  fill: var(--accent);
+}
+.mact-bars > div:first-child .mact-meter-fill {
+  fill: var(--signal);
+}
+.mact-bars > div:last-child .mact-meter-fill {
+  fill: var(--tier-3);
+}
+.mact-stats {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(132px, 1fr));
+  gap: var(--sp-4) var(--sp-6);
+  margin: 0;
+}
+.mact-stats > div {
+  display: grid;
+  /* A label that wraps grows upwards: the values of one line stay on one baseline. */
+  grid-template-rows: 1fr auto;
+  gap: 2px;
+  min-width: 0;
+}
+.mact-stats > div[title] {
+  cursor: help;
+}
+.mact-stats dt {
+  align-self: end;
+  font-size: var(--fs-xs);
+  line-height: 1.3;
+  color: var(--muted);
+}
+.mact-stats dd {
+  margin: 0;
+  font-size: var(--fs-lg);
+  font-weight: 600;
+  color: var(--text);
+}
+.mact-sub {
+  font-size: var(--fs-xs);
+  font-weight: 400;
+  color: var(--muted);
+}
+.mact-note {
+  margin: 0;
+  max-width: 130ch;
+  font-size: var(--fs-xs);
+  line-height: 1.45;
+  color: var(--muted);
+}
+/* The three small tables share one row: a name, right-aligned figures, and a share as a thin bar with its percentage. */
+.mact-table {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr);
+  min-width: 0;
+}
+.mact-row {
+  display: grid;
+  align-items: center;
+  gap: 0 var(--sp-5);
+  min-height: var(--h-row-sm);
+  padding: 0 var(--sp-3);
+  border-bottom: 1px solid var(--line);
+}
+.mact-row:last-child {
+  border-bottom: 0;
+}
+.mact-dexes .mact-row {
+  grid-template-columns: minmax(150px, 1.5fr) 84px minmax(140px, 1.7fr) 84px 108px 116px;
+}
+.mact-types .mact-row {
+  grid-template-columns: minmax(150px, 1.5fr) 84px minmax(120px, 1.4fr);
+}
+.mact-sides .mact-row {
+  grid-template-columns: minmax(110px, 1.2fr) 92px 84px minmax(120px, 1.4fr);
+}
+.mact-row-head {
+  min-height: 24px;
+  border-bottom-color: var(--line-2);
+  font-size: 10.5px;
+  font-weight: 600;
+  letter-spacing: 0.07em;
+  text-transform: uppercase;
+  color: var(--muted);
+}
+.mact-row-head [title] {
+  cursor: help;
+}
+.mact-row .num {
+  text-align: right;
+}
+.mact-row > [title] {
+  cursor: help;
+}
+.mact-name {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: baseline;
+  gap: 0 6px;
+  min-width: 0;
+  font-weight: 500;
+  color: var(--text);
+}
+.mact-share {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) 48px;
+  align-items: center;
+  gap: var(--sp-4);
+}
+.mact-row.is-other .mact-name {
+  color: var(--text-2);
+}
+.mact-row.is-combined {
+  background: rgba(255, 255, 255, 0.03);
+}
+.mact-row.is-combined .mact-name {
+  font-weight: 600;
+}
+.mact-row.is-combined .mact-meter-fill {
+  fill: var(--signal);
+}
+.mact-foot {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: var(--sp-2) var(--sp-6);
+  margin: 0;
+  font-size: var(--fs-xs);
+  line-height: 1.45;
+  color: var(--muted);
+}
+.mact-fresh {
+  font-variant-numeric: tabular-nums;
+}
+.mact-fresh.is-late {
+  color: var(--warn);
+}
+.mact-attribution {
+  margin-left: auto;
+  font-weight: 500;
+  white-space: nowrap;
+}
+/* Another timeframe's answer is on its way: the timeframe sections dim (they carry their own timeframe label). */
+.mact-panel.is-busy .mact-tf {
+  opacity: 0.55;
+}
+/* Narrower cards: one column per section. */
+@media (max-width: 1100px) {
+  .mact-move-body,
+  .mact-pair {
+    grid-template-columns: minmax(0, 1fr);
+  }
+  .mact-pair > .mact-block + .mact-block {
+    padding-top: var(--sp-5);
+    border-top: 1px solid var(--line);
+  }
+}
+/* Phones: every table row becomes a labelled block (name, then its figures three to a line): no squeezed columns,
+   no horizontal scroll, down to 360 px. */
+@media (max-width: 760px) {
+  .mact {
+    padding: var(--sp-3) var(--sp-5) var(--sp-4);
+  }
+  .mact-panel {
+    gap: var(--sp-4);
+    padding: 10px var(--sp-5);
+  }
+  .mact-panel > .mact-block + .mact-block,
+  .mact-pair,
+  .mact-panel > .mact-foot,
+  .mact-pair > .mact-block + .mact-block {
+    padding-top: var(--sp-4);
+  }
+  .mact-pair {
+    gap: var(--sp-4);
+  }
+  .mact-reading {
+    font-size: var(--fs-md);
+  }
+  .mact-bars > div {
+    grid-template-columns: 128px minmax(0, 1fr);
+  }
+  .mact-stats {
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+    gap: var(--sp-4) var(--sp-5);
+  }
+  .mact-stats dd {
+    font-size: var(--fs-md);
+  }
+  .mact-row-head {
+    display: none;
+  }
+  .mact-dexes .mact-row,
+  .mact-types .mact-row,
+  .mact-sides .mact-row {
+    grid-template-columns: repeat(3, minmax(0, 1fr));
+    align-items: start;
+    gap: 4px 10px;
+    padding: 7px 0;
+  }
+  .mact-row.is-combined {
+    padding-left: var(--sp-3);
+    padding-right: var(--sp-3);
+  }
+  .mact-row > .mact-name {
+    grid-column: 1 / span 3;
+  }
+  .mact-row > [data-label] {
+    display: grid;
+    gap: 1px;
+    min-width: 0;
+    text-align: left;
+  }
+  .mact-row > [data-label]::before {
+    content: attr(data-label);
+    font-family: var(--sans);
+    font-size: 10px;
+    font-weight: 600;
+    letter-spacing: 0.06em;
+    text-transform: uppercase;
+    color: var(--muted);
+  }
+  .mact-row > .mact-share {
+    grid-column: span 2;
+    grid-template-columns: minmax(0, 1fr) auto;
+    gap: 1px var(--sp-4);
+  }
+  .mact-row > .mact-share::before {
+    grid-column: 1 / span 2;
+  }
+  .mact-sides .mact-row > .mact-share {
+    grid-column: 1 / span 3;
+  }
+  .mact-attribution {
+    margin-left: 0;
+  }
+}

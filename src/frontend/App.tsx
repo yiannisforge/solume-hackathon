@@ -2,7 +2,7 @@ import { useEffect, type MouseEvent, type ReactNode } from 'react';
 import { Icon, type IconName } from './components/Icon';
 import { navigate, usePathname } from './hooks/useRouter';
 import { useNow } from './hooks/useNow';
-import { DexesProvider, TokenMarketProvider, useAppConfig } from './lib/dexes';
+import { DexesProvider, MarketActivityProvider, TokenMarketProvider, useAppConfig } from './lib/dexes';
 import { CurrencyProvider } from './lib/money';
 import { liveLabel, useLiveParts, windowLabel, windowParts } from './lib/live';
 import { requestRefresh, useRefresh } from './lib/refresh';
@@ -177,7 +177,9 @@ export function App() {
         {config ? (
           <DexesProvider value={config.dexes}>
             <TokenMarketProvider value={config.tokenMarket}>
-              <CurrencyProvider>{page}</CurrencyProvider>
+              <MarketActivityProvider value={config.marketActivity}>
+                <CurrencyProvider>{page}</CurrencyProvider>
+              </MarketActivityProvider>
             </TokenMarketProvider>
           </DexesProvider>
         ) : null}

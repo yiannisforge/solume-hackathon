@@ -50,12 +50,31 @@ export function useDexes(): readonly TrackedFamily[] {
   return useContext(DexesContext);
 }
 
+/**
+ * Market Activity (CoinGecko on-chain pools; server MARKET_ACTIVITY plus its key, served by GET /api/config): whether
+ * the card offers its panel. Off unless the server says it is on — outside a provider (component tests), on a server
+ * without the field, and when the config read fails — so the panel simply does not exist there.
+ */
+const MarketActivityContext = createContext<boolean>(false);
+
+export const MarketActivityProvider = MarketActivityContext.Provider;
+
+export function useMarketActivity(): boolean {
+  return useContext(MarketActivityContext);
+}
+
 /** Retry a failed config read this many times (1 s, 2 s, 4 s) before rendering with every tracked DEX. */
 const RETRIES = 3;
 
-/** The enabled DEXes and the token-market provider from the server; null until known (the app renders its content only once it is). */
-export function useAppConfig(): { dexes: readonly TrackedFamily[]; tokenMarket: TokenMarketView } | null {
-  const [config, setConfig] = useState<{ dexes: readonly TrackedFamily[]; tokenMarket: TokenMarketView } | null>(null);
+export interface AppConfigView {
+  dexes: readonly TrackedFamily[];
+  tokenMarket: TokenMarketView;
+  marketActivity: boolean;
+}
+
+/** The enabled DEXes, the token-market provider and the Market Activity switch from the server; null until known (the app renders its content only once it is). */
+export function useAppConfig(): AppConfigView | null {
+  const [config, setConfig] = useState<AppConfigView | null>(null);
   useEffect(() => {
     let cancelled = false;
     let timer: ReturnType<typeof setTimeout> | undefined;
@@ -63,12 +82,12 @@ export function useAppConfig(): { dexes: readonly TrackedFamily[]; tokenMarket: 
       apiGet<AppConfigResponse>('/api/config')
         .then((r) => {
           const on = TRACKED_FAMILIES.filter((f) => r.dexes?.includes(f));
-          if (!cancelled) setConfig({ dexes: on.length > 0 ? on : TRACKED_FAMILIES, tokenMarket: readTokenMarket(r) });
+          if (!cancelled) setConfig({ dexes: on.length > 0 ? on : TRACKED_FAMILIES, tokenMarket: readTokenMarket(r), marketActivity: r.marketActivity === true });
         })
         .catch(() => {
           if (cancelled) return;
           // The server still serves only the DEXes switched on and its own provider's figures; this only decides labels.
-          if (attempt >= RETRIES) setConfig({ dexes: TRACKED_FAMILIES, tokenMarket: tokenMarketView(DEFAULT_TOKEN_MARKET_PROVIDER) });
+          if (attempt >= RETRIES) setConfig({ dexes: TRACKED_FAMILIES, tokenMarket: tokenMarketView(DEFAULT_TOKEN_MARKET_PROVIDER), marketActivity: false });
           else timer = setTimeout(() => load(attempt + 1), 1_000 * 2 ** attempt);
         });
     };

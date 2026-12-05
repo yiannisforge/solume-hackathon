@@ -7,7 +7,7 @@ import { useApi } from '../hooks/useApi';
 import { useLiveExpiry } from '../hooks/useNow';
 import { changeClass, formatDate, formatPct, timeAgo } from '../lib/format';
 import { noteSolReference, useMoney } from '../lib/money';
-import { useDexes, useTokenMarket } from '../lib/dexes';
+import { useDexes, useMarketActivity, useTokenMarket } from '../lib/dexes';
 import { sampledChangePending, sampledChangeText, staleTokenText, tokenChangeUnavailable, tokenVolumeTip, tokenVolumeUnavailable, tokenWindowText } from '../lib/timeframes';
 import { Address, Badge, ErrorBanner, Links, TokenIcon } from './common';
 import { Icon } from './Icon';
@@ -18,6 +18,7 @@ import { clockNow } from '../lib/clock';
 import { TrendBox } from './Sparkline';
 import { TransferFeeText } from './TransferFee';
 import { DexVolume, tokenVolumeText } from './DexVolume';
+import { MarketActivityPanel } from './MarketActivity';
 
 /** Why a live headline shows no token volume: the source's figure is not trustworthy for this window, so none is shown. */
 const VOLUME_ISSUE_TEXT: Record<NonNullable<AssetListItem['volumeIssue']>, (tf: string) => string> = {
@@ -215,6 +216,10 @@ export const AssetCard = memo(function AssetCard({ a, timeframe, lpReady, others
   // The display currency (USD, or SOL equivalents at the shared reference): every amount on the card goes through it.
   const money = useMoney();
   const [verOpen, setVerOpen] = useState(false);
+  // Market Activity (CoinGecko-covered pools): its toggle exists only where the server has it switched on; the panel is
+  // fetched when opened. Closed, or switched off, the card is exactly what it was.
+  const activityOn = useMarketActivity();
+  const [activityOpen, setActivityOpen] = useState(false);
   // Other pools as loaded (null until open); the list's count may trail a pool discovered on opening.
   const [loadedOthers, setLoadedOthers] = useState<number | null>(null);
   // Tracked venues narrowed to the selection; older responses without venues fall back to the Meteora pair.
@@ -412,9 +417,15 @@ export const AssetCard = memo(function AssetCard({ a, timeframe, lpReady, others
           <button type="button" className="row-toggle ver-toggle" aria-expanded={verOpen} onClick={() => setVerOpen((v) => !v)}>
             Verification details <Icon name={verOpen ? 'chevron-down' : 'chevron-right'} size={12} className="chevron" />
           </button>
+          {activityOn ? (
+            <button type="button" className="row-toggle activity-toggle" aria-expanded={activityOpen} onClick={() => setActivityOpen((v) => !v)}>
+              Market activity <Icon name={activityOpen ? 'chevron-down' : 'chevron-right'} size={12} className="chevron" />
+            </button>
+          ) : null}
         </div>
       </div>
       {verOpen ? <Verification mint={a.mint} timeframe={timeframe} /> : null}
+      {activityOn && activityOpen ? <MarketActivityPanel mint={a.mint} timeframe={timeframe} /> : null}
 
       {a.meteora || (a.venues?.length ?? 0) > 0 || includeAll ? (
         <div className="card-pools" role="table" aria-label={`${a.symbol} tracked pools`}>
