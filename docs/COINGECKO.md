@@ -96,6 +96,7 @@ and volume exactly as under `TOKEN_MARKET_PROVIDER=jupiter`, marked "via Jupiter
 | `multiplier_unknown` | The mint's UI multiplier has not been read from the chain (or the reading is over 3 hours old) |
 | `thin_liquidity` | The token's pools hold under $5,000 in total: the price would be one small pool's last trade |
 | `price_disagrees` | CoinGecko's on-chain price differs by more than 1 % from CoinGecko's own aggregated price, or from Jupiter's price of the same batch (each only when updated within 15 minutes) |
+| `price_unconfirmed` | The mint's UI multiplier is more than 1 % from 1 and neither second price is recent enough (15 minutes) to confirm the converted price |
 | `coingecko_unavailable` / `budget` | CoinGecko did not answer, or Solume's own call budget is spent |
 
 A token that left CoinGecko over data quality (an old trade, thin liquidity, disagreement) stays on Jupiter for 10 minutes, so a
@@ -105,6 +106,22 @@ has no 15M / 30M volume (Jupiter has no window, and the figure is not borrowed).
 The second price check uses the Jupiter answer the batch already has, at no extra cost. It catches what the aggregated
 price cannot see in time — above all a UI multiplier that has just changed on-chain (a split or dividend adjustment)
 before Solume's next reading of it.
+
+**When the 1 % tolerance applies.** A second price is compared only when it is itself current: CoinGecko's aggregated
+price when CoinGecko updated it within 15 minutes, Jupiter's when Jupiter updated the token within 15 minutes. An
+older second price says nothing about the price now, so it neither confirms nor contradicts. Two consequences:
+
+- A token with a multiplier within 1 % of 1 (most tokens: no multiplier, or a small dividend adjustment) whose second
+  prices are both older than 15 minutes is served from CoinGecko unchecked, as long as its own trade is under 60
+  minutes old. Its price can then stand further than 1 % from Jupiter's older one. Measured on 5 December 2026: one
+  asset of 66 was in that state, 1.65 % from production's Jupiter price (its trade 53 minutes old, Jupiter's update 29
+  minutes old); the 64–65 assets whose Jupiter price was current were all within 0.86 %.
+- A token whose multiplier is more than 1 % from 1 is never served unchecked (`price_unconfirmed`, see
+  [why the UI multiplier matters](#why-the-ui-multiplier-matters)): Jupiter's price is shown instead, labelled. When
+  Jupiter has no price for it either, or does not answer, nothing new is stored: the asset keeps its last snapshot,
+  shown with its age and marked stale once overdue, and is asked again (after 30 seconds, then at its usual cadence).
+  Such a token returns to CoinGecko as soon as a second price confirms it; there is no waiting period, because the
+  price was not found wrong.
 
 ### What an on-chain price is, and why its age is checked
 
@@ -158,6 +175,16 @@ Solume reads each mint account from Solana (`getMultipleAccounts`, `jsonParsed`)
 
 A mint that could not be read is *unknown*, never assumed to be 1: the token is served by Jupiter until it is read.
 
+**The unit of CoinGecko's price is not the same in every pool.** Measured on 5 December 2026 on a token with
+multiplier 8: CoinGecko priced its largest pool (on one DEX, about $100,000 of volume a day) per *displayed* token,
+about $103, and its fourteen other traded pools per raw unit, about $826. The token-level price follows the pool that
+traded last, so price ÷ multiplier was right at one moment and eight times too low at the next. Of the eight listed
+assets with a multiplier of 1.4 or more, this was the only one with such a pool. Solume therefore does not rely on
+the conversion alone: a price converted by a multiplier more than 1 % from 1 is used only when a current second price
+confirms it within 1 % (the rule above). A multiplier within 1 % of 1 needs no confirmation — a mistaken unit there
+moves the price by less than the check itself allows, which also means it cannot be detected: such a price can be off
+by the multiplier's distance from 1.
+
 ### Measured (5 December 2026)
 
 The local build against the live APIs and against production (which runs on Jupiter), Saturday 5 December 2026. The US
@@ -171,6 +198,8 @@ rows are from the evening run, with the 1 % price check in force.
 | CoinGecko-priced assets against CoinGecko price ÷ on-chain multiplier, read independently | median 0.00 %, 90th percentile 0.00 %, largest 0.11 % (a trade between the two reads); 24 scaled-multiplier mints included |
 | The same assets against Jupiter's price | median 0.21 %, 90th percentile 0.49 %, largest 0.83 % |
 | Age of the trade behind a CoinGecko price when fetched | median 7 minutes, 90th percentile 45, largest 58 |
+| The same from Cloudflare (preview Worker with production's catalogue, late evening) | 138 listed, as in production; 65–71 CoinGecko, the rest Jupiter, labelled; served price = CoinGecko price ÷ on-chain multiplier read independently: median 0.00 %, 90th percentile 0.05 % (20 scaled-multiplier mints among them) |
+| Assets with a multiplier more than 1 % from 1, with the confirmation rule in force | 20 listed: 3 priced by CoinGecko, each confirmed by a Jupiter price under 5 minutes old and within 0.51 % of production; 17 by Jupiter, labelled |
 | Jupiter-priced assets against Jupiter | median 0.00 % |
 | Token volume (5M / 1H / 6H / 24H) | 127 of 127 labelled Jupiter with both times; fetched a median 34 s before (90th percentile 39 s); the 24H figure equals Jupiter's own (median difference 0.00 %) |
 | Covered-pool volume (15M / 30M) | shown for the 81 CoinGecko-priced assets and no others; tracked pools hold 99.4 % of CoinGecko's token-level 24h volume at the 10th percentile (lowest 96.8 %); oldest pool figure a median 6.7 minutes old |
@@ -331,13 +360,16 @@ The two switches are independent: the provider can run without the panel and the
   asset at the same moment differed from production's by a median 0.18 percentage points (90th percentile 0.48, largest
   0.82): 428 pairs over four rounds, each pair fetched by the two apps within 90 seconds, both prices per UI token,
   against the same reference (Saturday 5 December 2026, market closed, so every comparison was against the last
-  close). A CoinGecko price more than 1 % from Jupiter's is not used, which is what bounds the difference. Within that
+  close). A CoinGecko price more than 1 % from a *current* Jupiter price is not used, which bounds the difference
+  whenever Jupiter updated the token within 15 minutes (see
+  [when the 1 % tolerance applies](#when-coingeckos-price-cannot-stand-jupiter-whole-and-labelled)); on a later run one
+  asset of 66 without a current Jupiter price stood 1.65 % from production's. Within the
   bound, 9 of 58 CoinGecko-priced assets stood in a different convergence-risk band than in production and 1 had the
   other sign — each a premium closer to a band edge than the two prices were to each other. The age of the trade
   behind the price made little difference (trades up to 5 minutes old: largest 0.63 points; 5 to 60 minutes old: 0.82).
   Assets priced by Jupiter reproduced production's figure. The formula is unchanged and the LP Score is not affected.
   Not measured: a live session, when the reference moves while a token's last trade ages; the same 1 % check against
-  Jupiter's current price is the bound there.
+  Jupiter's price is the bound there while that price is current.
 - **Quiet hours hand more assets to Jupiter.** A price needs a trade in the last 60 minutes. On a Saturday evening 43 of
   126 assets had none and were priced by Jupiter, labelled; they return by themselves when they trade.
 - **Token multipliers need a keyed Solana RPC endpoint on Cloudflare.** A CoinGecko price is divided by the mint's
@@ -346,7 +378,9 @@ The two switches are independent: the provider can run without the panel and the
   labelled. The reads go through the one Helius key Solume uses (`HELIUS_LANE=on`, `HELIUS_API_KEY_1`), under the
   RPC pool's existing request management: the key is paced, cools when it throttles
   or is refused, and every call is counted against its daily and monthly credit budget. Only the keyed endpoint is
-  asked (100 mints a call — a few calls every half hour, against 27,000 credits a day).
+  asked (100 mints a call, against 27,000 credits a day). Measured on a preview Worker with that one key on
+  5 December 2026: 298 multipliers read within three minutes of a restart, 555 mints over 55 calls in
+  the first 33 minutes, no failure and no throttle; the key's usage carried across the next restart.
   When no key is configured, or the key cannot take a read, it goes to `SOLANA_RPC_URL` if set and then to the keyless
   public endpoints — which do not serve Cloudflare's shared addresses reliably: from a preview Worker on 5 December
   2026, without a key, one answered 401 and the other 429 after a few calls (40 of 287 multipliers in the first

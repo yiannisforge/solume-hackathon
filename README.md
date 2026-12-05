@@ -60,8 +60,9 @@ CoinGecko Pro API, on-chain DEX endpoints for the `solana` network (details, rul
   Jupiter's.
 - **One source per metric:** each figure has one named source with its own timestamps, in the API and in the
   interface; nothing is a blend. When CoinGecko's price cannot stand (no price, a price from a trade over an hour old, unknown
-  multiplier, thin liquidity, a disagreement of more than 1 % with CoinGecko's aggregated price or with Jupiter's,
-  outage, budget), that asset is priced by Jupiter and marked "via Jupiter" with the reason.
+  multiplier, thin liquidity, a disagreement of more than 1 % with CoinGecko's aggregated price or with Jupiter's when
+  either is current, a price converted by a multiplier other than 1 that no current second price confirms, outage,
+  budget), that asset is priced by Jupiter and marked "via Jupiter" with the reason.
 - **Within the plan:** about 15,000 calls a day measured for the current universe, under a self-imposed daily cap
   (default 18,000) that lowers itself to what the plan's remaining credits allow until the month ends (the Analyst
   plan allows 500,000 a month; Solume reads the plan's own counters), paced at 2 a second. Calls are filled — 50 pools or 100 tokens each — and when the cap is near, work stops in order of value.

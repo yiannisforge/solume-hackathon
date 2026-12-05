@@ -71,8 +71,9 @@ fallback.
 - Calculations are pure functions with tests on real captured pool data (three fixtures) and on edge cases: zero,
   missing, stale and inconsistent windows, shared pools counted once, base / quote orientation.
 - Measured against Jupiter on live data: median price difference 0.2 %, largest 0.83 %. A token whose CoinGecko price comes from a
-  trade over an hour old, differs by more than 1 % from CoinGecko's aggregated price or from Jupiter's, whose pools
-  hold under $5,000, or whose multiplier is unknown is not priced from CoinGecko.
+  trade over an hour old, differs by more than 1 % from CoinGecko's aggregated price or from Jupiter's (each when
+  updated within 15 minutes), whose pools hold under $5,000, whose multiplier is unknown, or whose multiplier is not 1
+  while no current second price confirms the converted price, is not priced from CoinGecko.
 - Covered-pool volume was measured too (a median 0.94 × Jupiter's token-wide 24h figure, refreshed every 2.5–24
   minutes), which is why it is shown only where it is labelled as such and the existing token-wide windows were kept.
 - A covered-pool window resting on pool figures older than the window is withheld rather than shown as current.
