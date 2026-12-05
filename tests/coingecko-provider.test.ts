@@ -17,10 +17,11 @@ import { effectiveTokenMarketProvider, loadConfig } from '../src/worker/config';
 import type { Env } from '../src/worker/env';
 import { createHttpClient, RateLimitedError, type FetchFn } from '../src/worker/lib/http';
 import { silentLogger } from '../src/worker/lib/log';
+import { RpcBusyError, type RpcClient } from '../src/worker/onchain/rpc';
 import type { ActivitySnapshot } from '../src/worker/live/market-activity';
 import { TOKEN_SCHEDULES, createTokenScheduler } from '../src/worker/live/token-scheduler';
 import { SPL_TOKEN_PROGRAM, TOKEN_2022_PROGRAM } from '../src/worker/providers/chain/token-fees';
-import { UI_MULTIPLIER_TIMING, UiMultiplierStore, effectiveMultiplier, parseUiMultiplier } from '../src/worker/providers/chain/ui-multiplier';
+import { KEYED_BATCH, UI_MULTIPLIER_TIMING, UiMultiplierStore, effectiveMultiplier, parseUiMultiplier } from '../src/worker/providers/chain/ui-multiplier';
 import { CallBudgetError } from '../src/worker/providers/coingecko/budget';
 import type { CoinGeckoClient, CoinPrice, OnchainTokenPrice } from '../src/worker/providers/coingecko/client';
 import { COINGECKO_MARKET_ID, COINGECKO_SAMPLED_CHANGES, JUPITER_SAMPLED_CHANGES, PRIMARY_RULES, createCoinGeckoMarketProvider, poolVolumes } from '../src/worker/providers/market/coingecko-tokens';
@@ -95,7 +96,7 @@ describe('UI multiplier: read from the mint account, never assumed', () => {
     for (const bad of [scaled('0', '1', 0), scaled('abc', '1', 0), scaled('1', '-2', 0), scaled('1', '1', 'soon'), scaled(null, '1', 0)]) expect(parseUiMultiplier(mintAccount(TOKEN_2022_PROGRAM, [bad]))).toBeNull();
   });
 
-  function store(answers: Record<string, (mints: string[]) => Response>) {
+  function store(answers: Record<string, (mints: string[]) => Response>, pool?: Pick<RpcClient, 'call'>) {
     const clock = { t: T0 };
     const calls: { url: string; mints: string[] }[] = [];
     const fetchFn: FetchFn = async (url, init) => {
@@ -103,7 +104,7 @@ describe('UI multiplier: read from the mint account, never assumed', () => {
       calls.push({ url, mints: body.params[0] });
       return (answers[url] ?? (() => new Response('nope', { status: 500 })))(body.params[0]);
     };
-    const s = new UiMultiplierStore({ http: createHttpClient(silentLogger, fetchFn, async () => undefined), endpoints: Object.keys(answers).map((url) => ({ url, batchSize: 100 })), log: silentLogger, now: () => clock.t });
+    const s = new UiMultiplierStore({ http: createHttpClient(silentLogger, fetchFn, async () => undefined), ...(pool ? { pool } : {}), endpoints: Object.keys(answers).map((url) => ({ url, batchSize: 100 })), log: silentLogger, now: () => clock.t });
     return { s, clock, calls };
   }
   const rpcResult = (accounts: unknown[]) => Response.json({ jsonrpc: '2.0', id: 1, result: { context: { slot: 1 }, value: accounts } });
@@ -144,6 +145,45 @@ describe('UI multiplier: read from the mint account, never assumed', () => {
     expect([a, b]).toEqual([1, 1]); // the second call joined the first run
     expect(calls.length).toBe(1);
     expect(await s.refresh([])).toBe(0);
+  });
+
+  it('with the keyed endpoint in the on-chain RPC pool (the Helius key) the read goes through it, 100 mints a call, keyed only; the direct endpoints serve only when the key cannot', async () => {
+    const many = Array.from({ length: 150 }, (_, i) => addr(`cgp-many-${i}`));
+    let keyUp = true;
+    let directUp = true;
+    const pooled: { method: string; mints: string[]; opts: unknown }[] = [];
+    const pool: Pick<RpcClient, 'call'> = {
+      call: async <T>(method: string, params: unknown[], opts?: unknown): Promise<T> => {
+        const mints = params[0] as string[];
+        pooled.push({ method, mints, opts });
+        if (!keyUp) throw new RpcBusyError('getMultipleAccounts: no RPC endpoint available now');
+        return { context: { slot: 1 }, value: mints.map(() => mintAccount(TOKEN_2022_PROGRAM, [scaled('2', '2', 0)])) } as T;
+      },
+    };
+    const { s, clock, calls } = store({ 'https://direct.test/': (mints) => (directUp ? rpcResult(mints.map(() => mintAccount(SPL_TOKEN_PROGRAM))) : new Response('down', { status: 503 })) }, pool);
+    expect(await s.refresh(many)).toBe(150);
+    expect(pooled.map((c) => [c.method, c.mints.length, c.opts])).toEqual([
+      ['getMultipleAccounts', KEYED_BATCH, { keyedOnly: true }],
+      ['getMultipleAccounts', 50, { keyedOnly: true }],
+    ]);
+    expect(calls.length).toBe(0); // the direct endpoint was not asked
+    expect(s.get(many[0]!)).toBe(2);
+    expect(s.diagnostics()).toMatchObject({ held: 150, reads: 150, keyedReads: 150, failures: 0 });
+
+    // The key cannot take the read (cooling, paced out or out of credits): the direct endpoints, as before.
+    keyUp = false;
+    clock.t += UI_MULTIPLIER_TIMING.refreshMs;
+    expect(await s.refresh([X])).toBe(1);
+    expect(calls.map((c) => c.mints)).toEqual([[X]]);
+    expect(s.get(X)).toBe(1);
+    expect(s.diagnostics()).toMatchObject({ reads: 151, keyedReads: 150, failures: 0 });
+
+    // Neither: the reading stands, and the failure says what the keyed endpoint answered first.
+    directUp = false;
+    clock.t += UI_MULTIPLIER_TIMING.refreshMs;
+    expect(await s.refresh([X])).toBe(0);
+    expect(s.get(X)).toBe(1);
+    expect(s.diagnostics().lastFailure?.error).toMatch(/^keyed: getMultipleAccounts: no RPC endpoint available now · /);
   });
 });
 

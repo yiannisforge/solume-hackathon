@@ -340,13 +340,17 @@ The two switches are independent: the provider can run without the panel and the
   Jupiter's current price is the bound there.
 - **Quiet hours hand more assets to Jupiter.** A price needs a trade in the last 60 minutes. On a Saturday evening 43 of
   126 assets had none and were priced by Jupiter, labelled; they return by themselves when they trade.
-- **Token multipliers need a Solana RPC endpoint that answers Cloudflare.** A CoinGecko price is divided by the mint's
+- **Token multipliers need a keyed Solana RPC endpoint on Cloudflare.** A CoinGecko price is divided by the mint's
   Token-2022 UI multiplier, read from the chain (`getMultipleAccounts`, every 30 minutes; kept in memory, so read again
   after every restart). Until a mint's multiplier has been read its asset is priced by Jupiter (`multiplier_unknown`),
-  labelled. The keyless public endpoints do not serve Cloudflare's shared addresses reliably: from a preview Worker on
-  5 December 2026 one answered 401 and the other 429 after a few calls — 40 of 287 multipliers in the first twenty
-  minutes — while the same endpoint answered every call from a home connection. With `TOKEN_MARKET_PROVIDER=coingecko`
-  on Cloudflare, set `SOLANA_RPC_URL` to an endpoint with a key (100 mints a call: a handful of calls every half hour).
+  labelled. The reads go through the one Helius key Solume uses (`HELIUS_LANE=on`, `HELIUS_API_KEY_1`), under the
+  RPC pool's existing request management: the key is paced, cools when it throttles
+  or is refused, and every call is counted against its daily and monthly credit budget. Only the keyed endpoint is
+  asked (100 mints a call — a few calls every half hour, against 27,000 credits a day).
+  When no key is configured, or the key cannot take a read, it goes to `SOLANA_RPC_URL` if set and then to the keyless
+  public endpoints — which do not serve Cloudflare's shared addresses reliably: from a preview Worker on 5 December
+  2026, without a key, one answered 401 and the other 429 after a few calls (40 of 287 multipliers in the first
+  twenty minutes), while the same endpoint answered every call from a home connection.
 - **A pool that starts trading between discoveries is missed until the next one.** Pools are discovered every six
   hours (sooner when the tracked pools fall under 90 % of CoinGecko's token-level volume — a 24-hour measure, which a
   pool that has just started barely moves). Until then a new pool's volume is missing from Market Activity and from

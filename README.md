@@ -398,10 +398,10 @@ Nothing a cron writes is shown as a current market value.
 | `LIVE` | Durable Object binding | **required** | Live market service (`LiveMarket`) |
 | `ADMIN_TOKEN` | secret | optional | Enables `POST /api/admin/jobs/:job` |
 | `JUPITER_API_KEY` | secret | optional (free) | `api.jup.ag` at 1 req/s per organisation; keyless `lite-api` otherwise |
-| `SOLANA_RPC_URL` | var / secret | optional; needed in practice with `TOKEN_MARKET_PROVIDER=coingecko` on Cloudflare | Your own free-tier RPC endpoint (fee inspection and the Token-2022 UI multipliers CoinGecko prices are divided by; tried first by the on-chain layer). The keyless public endpoints answer 401 / 429 to Cloudflare's shared addresses |
+| `SOLANA_RPC_URL` | var / secret | optional | Your own free-tier RPC endpoint (fee inspection; the Token-2022 UI multipliers when no Helius key is configured or it cannot take the read; tried first by the on-chain layer). The keyless public endpoints answer 401 / 429 to Cloudflare's shared addresses |
 | `SOLANA_WS_URL` | var / secret | optional | WebSocket endpoint paired with `SOLANA_RPC_URL` (default: derived from it) |
 | `ONCHAIN_WINDOWS` | var | optional | `off` \| `shadow` \| `on` — the Raydium/Orca 5m/1h/6h layer |
-| `HELIUS_API_KEY_1` | secret | optional | The Helius key for the on-chain RPC pool: one HTTP endpoint, `helius`, with one budget |
+| `HELIUS_API_KEY_1` | secret | optional; needed in practice with `TOKEN_MARKET_PROVIDER=coingecko` on Cloudflare | The Helius key for the on-chain RPC pool: one HTTP endpoint, `helius`, with one budget. It is the only Helius secret read. With `HELIUS_LANE=on` and CoinGecko as the price provider, the Token-2022 UI multipliers CoinGecko prices are divided by are read through it (100 mints a call, a few calls every half hour), whether or not the on-chain windows are collected |
 | `HELIUS_LANE` | var | optional | `on` \| `off` (default; any other value is off) — whether the Helius key joins the RPC pool |
 | `HELIUS_KEY_DAILY_CREDITS` / `HELIUS_KEY_MONTHLY_CREDITS` | var | optional | The key's credit limits per UTC day / month (defaults 27000 / 850000); one number each |
 | `HELIUS_KEY_MAX_RPS` | var | optional | The key's request-rate ceiling (default 5/s, at most 9; Helius Free allows 10/s) |

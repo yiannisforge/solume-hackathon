@@ -12,10 +12,15 @@
  *
  * A mint without the extension (plain SPL Token, or Token-2022 without it) has multiplier 1. A mint that could not be
  * read is UNKNOWN, never assumed to be 1: the caller must not use a raw-unit price for it.
+ *
+ * Where the read goes: through the on-chain RPC pool's keyed endpoint (the Helius key, onchain/rpc.ts) when there is
+ * one — the pool's pacing, credit budget and cooldowns apply, and each call counts as one credit — and otherwise, or
+ * when the key cannot take it, straight to the configured endpoints in order.
  */
 import type { HttpClient } from '../../lib/http';
 import { errorMessage, type Logger } from '../../lib/log';
 import { chunk, isSolanaAddress } from '../../lib/util';
+import type { RpcClient } from '../../onchain/rpc';
 import { SPL_TOKEN_PROGRAM, TOKEN_2022_PROGRAM, rpc } from './token-fees';
 
 export interface UiMultiplier {
@@ -63,9 +68,14 @@ export const UI_MULTIPLIER_TIMING = {
   retryMs: 2 * 60_000,
 } as const;
 
+/** Mints per call through a keyed endpoint (getMultipleAccounts takes 100 accounts). */
+export const KEYED_BATCH = 100;
+
 export interface UiMultiplierDeps {
   http: HttpClient;
-  /** Tried in order; each with the most mints it accepts per call. */
+  /** The on-chain RPC pool, given only when it has the keyed endpoint: read through that first (never its keyless ones). */
+  pool?: Pick<RpcClient, 'call'> | null;
+  /** Without the keyed endpoint, or when it cannot take the read: tried in order; each with the most mints it accepts per call. */
   endpoints: readonly { url: string; batchSize: number }[];
   log: Logger;
   now: () => number;
@@ -76,7 +86,7 @@ export class UiMultiplierStore {
   private readonly held = new Map<string, { value: UiMultiplier; readAt: number }>();
   private readonly attemptedAt = new Map<string, number>();
   private running: Promise<number> | null = null;
-  private readonly counters = { reads: 0, failures: 0, lastSuccessAt: null as number | null, lastFailure: null as { at: number; error: string } | null };
+  private readonly counters = { reads: 0, keyedReads: 0, failures: 0, lastSuccessAt: null as number | null, lastFailure: null as { at: number; error: string } | null };
 
   constructor(private readonly deps: UiMultiplierDeps) {}
 
@@ -110,12 +120,18 @@ export class UiMultiplierStore {
   }
 
   private async read(mints: string[]): Promise<number> {
-    let lastError: unknown = null;
-    for (const endpoint of this.deps.endpoints) {
+    const errors: string[] = [];
+    const pool = this.deps.pool;
+    const params = (batch: string[]) => [batch, { encoding: 'jsonParsed' }];
+    const sources: { keyed: boolean; batchSize: number; call: (batch: string[]) => Promise<unknown> }[] = [
+      ...(pool ? [{ keyed: true, batchSize: KEYED_BATCH, call: (batch: string[]) => pool.call<unknown>('getMultipleAccounts', params(batch), { keyedOnly: true }) }] : []),
+      ...this.deps.endpoints.map((e) => ({ keyed: false, batchSize: e.batchSize, call: (batch: string[]) => rpc(this.deps.http, e.url, 'getMultipleAccounts', params(batch)) })),
+    ];
+    for (const source of sources) {
       try {
         let n = 0;
-        for (const batch of chunk(mints, Math.max(1, Math.min(100, endpoint.batchSize)))) {
-          const result = (await rpc(this.deps.http, endpoint.url, 'getMultipleAccounts', [batch, { encoding: 'jsonParsed' }])) as { value?: (ParsedMintAccount | null)[] } | null;
+        for (const batch of chunk(mints, Math.max(1, Math.min(100, source.batchSize)))) {
+          const result = (await source.call(batch)) as { value?: (ParsedMintAccount | null)[] } | null;
           if (!result || !Array.isArray(result.value) || result.value.length !== batch.length) throw new Error('getMultipleAccounts: unexpected response');
           const at = this.deps.now();
           batch.forEach((mint, i) => {
@@ -128,15 +144,18 @@ export class UiMultiplierStore {
           });
         }
         this.counters.reads += n;
+        if (source.keyed) this.counters.keyedReads += n;
         this.counters.lastSuccessAt = this.deps.now();
         return n;
       } catch (err) {
-        lastError = err;
+        errors.push(`${source.keyed ? 'keyed: ' : ''}${errorMessage(err)}`);
       }
     }
+    // What the keyed endpoint said comes first, then the last endpoint tried.
+    const error = [...new Set([errors[0], errors.at(-1)])].filter(Boolean).join(' · ').slice(0, 160);
     this.counters.failures++;
-    this.counters.lastFailure = { at: this.deps.now(), error: errorMessage(lastError).slice(0, 160) };
-    this.deps.log.warn('multipliers.read_failed', { mints: mints.length, error: errorMessage(lastError).slice(0, 160) });
+    this.counters.lastFailure = { at: this.deps.now(), error };
+    this.deps.log.warn('multipliers.read_failed', { mints: mints.length, error });
     return 0;
   }
 

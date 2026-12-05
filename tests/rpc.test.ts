@@ -248,6 +248,21 @@ describe('RPC client: the keyed endpoint (one Helius key)', () => {
     expect(h.sent.slice(4).map((s) => s.name)).toEqual(['free', 'free']);
   });
 
+  it('a keyed-only call is never sent to a keyless endpoint, whatever the key answers', async () => {
+    const h = harness([key(), FREE], (name) => (name === 'free' ? ok() : throttled('600')));
+    // The key refuses: the call fails; the keyless endpoint, which would answer, is not asked.
+    await expect(h.client.call('getMultipleAccounts', [[]], { keyedOnly: true })).rejects.toThrow(/rate limited/);
+    expect(h.sent.map((s) => s.name)).toEqual(['helius']);
+    // The same call without the restriction is served by the keyless endpoint while the key cools.
+    await expect(h.client.call('getMultipleAccounts', [[]])).resolves.toBe('free:getMultipleAccounts');
+    // The key cooling: a keyed-only call is refused locally, nothing sent.
+    const before = h.sent.length;
+    const err = await h.client.call('getMultipleAccounts', [[]], { keyedOnly: true }).catch((e: unknown) => e);
+    expect(isRpcBusy(err)).toBe(true);
+    expect(h.sent.length).toBe(before);
+    expect(h.sent.filter((s) => s.name === 'free').length).toBe(1);
+  });
+
   it('a throttled key cools for the server Retry-After: the keyless endpoint serves meanwhile, then one probe reopens it', async () => {
     const h = harness([key(), FREE], (name, _m, n) => (name === 'helius' && n === 1 ? throttled('30') : ok()));
     await expect(h.client.call('getSlot', [])).resolves.toBe('free:getSlot');

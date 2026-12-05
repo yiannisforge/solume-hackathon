@@ -117,6 +117,13 @@ export class LiveMarket extends DurableObject<Env> {
   private readonly activity: MarketActivityService | null = null;
   /** Token-2022 UI multipliers of the mints priced by CoinGecko (CoinGecko provider only). */
   private readonly multipliers: UiMultiplierStore | null = null;
+  /**
+   * The RPC pool the multiplier reads go through when the Helius key is configured (HELIUS_LANE=on): the collector's
+   * own pool when it runs, otherwise a pool of that one endpoint — the same pacing, cooldowns and credit budget.
+   */
+  private readonly multiplierRpc: RpcClient | null = null;
+  /** Credits counted when the key's usage was last stored (without the collector it is stored only when it changed). */
+  private usageStored = -1;
   private readonly coingeckoBudget: CallBudget | null = null;
   private activitySlice: Promise<unknown> | null = null;
   private lastBudgetSave = 0;
@@ -160,9 +167,10 @@ export class LiveMarket extends DurableObject<Env> {
     const http = createHttpClient(this.log);
     this.http = http;
     const now = Date.now;
+    const helius = heliusEndpoints(heliusConfig(env as unknown as Record<string, unknown>));
     if (this.config.onchainWindows !== 'off') {
       // The Helius key (HELIUS_LANE=on) first, with its own pace and credit budget; the keyless endpoints as fallback.
-      const endpoints = [...heliusEndpoints(heliusConfig(env as unknown as Record<string, unknown>)), ...rpcEndpoints(env)];
+      const endpoints = [...helius, ...rpcEndpoints(env)];
       this.rpc = createRpcClient(http, endpoints, this.log, now);
       this.collector = new OnchainCollector({
         now,
@@ -217,7 +225,23 @@ export class LiveMarket extends DurableObject<Env> {
         }
       });
     }
-    const primary = coingecko && this.activity && this.config.tokenMarketProvider === 'coingecko' ? { client: coingecko, activity: this.activity, multipliers: new UiMultiplierStore({ http, endpoints: this.config.solanaRpcEndpoints, log: this.log, now }) } : null;
+    // Token-2022 multiplier reads go through the Helius key when there is one. The collector's pool already holds
+    // it; without the collector it is a pool of its own, whose usage continues from the stored counters.
+    if (coingecko && this.config.tokenMarketProvider === 'coingecko' && helius.length > 0) {
+      if (this.rpc) this.multiplierRpc = this.rpc;
+      else {
+        const keyed = createRpcClient(http, helius, this.log, now);
+        this.multiplierRpc = keyed;
+        void ctx.blockConcurrencyWhile(async () => {
+          try {
+            keyed.restoreUsage?.(heliusUsage(await ctx.storage.get<Record<string, CreditUsage>>(USAGE_KEY)));
+          } catch (err) {
+            this.log.warn('multipliers.usage_restore_failed', { error: errorMessage(err) });
+          }
+        });
+      }
+    }
+    const primary = coingecko && this.activity && this.config.tokenMarketProvider === 'coingecko' ? { client: coingecko, activity: this.activity, multipliers: new UiMultiplierStore({ http, pool: this.multiplierRpc, endpoints: this.config.solanaRpcEndpoints, log: this.log, now }) } : null;
     this.multipliers = primary?.multipliers ?? null;
     this.tokenScheduler = createTokenScheduler(this.config, { http, store: core.tokens, samples: core.samples, log: this.log, now, ...(primary ? { coingecko: { ...primary, background: (work: Promise<unknown>) => ctx.waitUntil(work) } } : {}) });
     // SOL/USD. The on-chain collector values swaps with it, so while it runs SOL is a regular hot token (as before).
@@ -381,7 +405,8 @@ export class LiveMarket extends DurableObject<Env> {
       // Market Activity (CoinGecko): assets, pools, freshness, measured coverage and the call budget; null = switched off.
       marketActivity: this.activity ? this.activity.diagnostics(now) : null,
       // Token-2022 UI multipliers read from the chain for CoinGecko-priced mints; null = CoinGecko is not the provider.
-      uiMultipliers: this.multipliers ? this.multipliers.diagnostics(now) : null,
+      // rpcPool: the keyed endpoint the reads go through, by name only ("helius") — never a key or a URL; null = none.
+      uiMultipliers: this.multipliers ? { ...this.multipliers.diagnostics(now), rpcPool: this.multiplierRpc?.stats?.() ?? null } : null,
       // Every upstream request this object has sent since it started, by provider (requests never add to these).
       upstreamRequests: this.http.requests?.() ?? {},
       live: this.core.stats(),
@@ -567,6 +592,16 @@ export class LiveMarket extends DurableObject<Env> {
       this.lastTokenFlush = now;
       await this.flushTokens(now);
     }
+    // Without the collector (which stores the key's usage every minute) the multiplier reads are the key's only use:
+    // its usage is stored when it has changed, so a restart cannot reset the credit guard.
+    if (!this.collector && this.multiplierRpc && now - this.lastUsageSave >= 60_000) {
+      this.lastUsageSave = now;
+      const used = Object.values(this.multiplierRpc.usage?.() ?? {}).reduce((n, u) => n + u.monthUsed, 0);
+      if (used !== this.usageStored) {
+        this.usageStored = used;
+        await this.saveUsage();
+      }
+    }
   }
 
   /**
@@ -731,7 +766,7 @@ export class LiveMarket extends DurableObject<Env> {
   }
 
   private async saveUsage() {
-    const usage = this.rpc?.usage?.();
+    const usage = (this.rpc ?? this.multiplierRpc)?.usage?.();
     if (!usage || Object.keys(usage).length === 0) return;
     try {
       await this.ctx.storage.put(USAGE_KEY, usage);

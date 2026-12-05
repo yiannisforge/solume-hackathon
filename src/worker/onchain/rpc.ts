@@ -97,9 +97,14 @@ export interface CreditUsage {
   at: number;
 }
 
+export interface RpcCallOptions {
+  /** Only the keyed endpoint may serve the call (a request shaped for it, such as 100 accounts a call): when it cannot, nothing is sent to a keyless one. */
+  keyedOnly?: boolean;
+}
+
 export interface RpcClient {
   /** Throws RpcBusyError when nothing could be sent. */
-  call<T>(method: string, params: unknown[]): Promise<T>;
+  call<T>(method: string, params: unknown[], opts?: RpcCallOptions): Promise<T>;
   health(): { name: string; ok: number; failed: number; lastError: string | null; cooldownUntil: number }[];
   /** Roughly how many requests can be sent within this many milliseconds (healthy endpoints, pace, credits). */
   capacity?(withinMs: number): number;
@@ -306,10 +311,11 @@ export function createRpcClient(_http: HttpClient | null, endpoints: RpcEndpoint
   const usable = (s: EndpointState, method: string, t: number) =>
     s.e.http !== null && s.cooldownUntil <= t && (s.unsupportedUntil.get(method) ?? 0) <= t && !(s.halfOpen && s.inFlight > 0) && !outOfCredits(s, t);
   /** The keyed endpoint first; when it cannot take the request, the keyless endpoint that is free soonest. */
-  const pick = (method: string, exclude: Set<EndpointState>): EndpointState | null => {
+  const pick = (method: string, exclude: Set<EndpointState>, keyedOnly = false): EndpointState | null => {
     const t = now();
     const ready = (s: EndpointState) => !exclude.has(s) && usable(s, method, t) && s.nextAt - t <= maxWaitMs;
     if (keyed && ready(keyed)) return keyed;
+    if (keyedOnly) return null;
     let best: EndpointState | null = null;
     for (const s of keyless) {
       if (!ready(s)) continue;
@@ -369,12 +375,12 @@ export function createRpcClient(_http: HttpClient | null, endpoints: RpcEndpoint
   }
 
   return {
-    async call<T>(method: string, params: unknown[]): Promise<T> {
+    async call<T>(method: string, params: unknown[], callOpts: RpcCallOptions = {}): Promise<T> {
       byMethod[method] = (byMethod[method] ?? 0) + 1;
       const tried = new Set<EndpointState>();
       let lastErr: RpcError | null = null;
       for (;;) {
-        const s = tried.size < RPC_LIMITS.maxAttempts ? pick(method, tried) : null;
+        const s = tried.size < RPC_LIMITS.maxAttempts ? pick(method, tried, callOpts.keyedOnly === true) : null;
         if (!s) {
           if (lastErr) throw new Error(`${method}: ${lastErr.message}`);
           busy++;
