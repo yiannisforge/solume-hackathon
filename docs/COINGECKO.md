@@ -95,7 +95,7 @@ and volume exactly as under `TOKEN_MARKET_PROVIDER=jupiter`, marked "via Jupiter
 | `stale_price` | The trade the price comes from is more than 60 minutes old, or CoinGecko does not say when it happened |
 | `multiplier_unknown` | The mint's UI multiplier has not been read from the chain (or the reading is over 3 hours old) |
 | `thin_liquidity` | The token's pools hold under $5,000 in total: the price would be one small pool's last trade |
-| `price_disagrees` | CoinGecko's on-chain price differs by more than 5 % from CoinGecko's own aggregated price, or from Jupiter's price of the same batch (each only when updated within 15 minutes) |
+| `price_disagrees` | CoinGecko's on-chain price differs by more than 1 % from CoinGecko's own aggregated price, or from Jupiter's price of the same batch (each only when updated within 15 minutes) |
 | `coingecko_unavailable` / `budget` | CoinGecko did not answer, or Solume's own call budget is spent |
 
 A token that left CoinGecko over data quality (an old trade, thin liquidity, disagreement) stays on Jupiter for 10 minutes, so a
@@ -112,12 +112,13 @@ CoinGecko's on-chain token price is the price of the **last trade** in the pool 
 on liquidity and activity"). Two things follow, both measured on 5 December 2026:
 
 - **It can be old.** Wrapped SOL itself was priced at $56.91 from a trade 13 hours old while SOL traded at $54.9 — 3.7 %
-  off, inside the 5 % checks. So Solume reads the trade's time with the price and does not use a price whose trade is
-  more than 60 minutes old. That time is also served as the price's own timestamp (`headlineSourceAt`), beside the
+  off. A check against a second price catches that only while the second price is itself recent, so Solume also
+  reads the trade's time with the price and does not use a price whose trade is more than 60 minutes old. That time is also served as the price's own timestamp (`headlineSourceAt`), beside the
   time Solume fetched it.
 - **It is an executed price, not a mid price.** A trade's price includes the pool's fee and its price impact, so it sits
   a little above or below where the pool stands afterwards. Against Jupiter's price the difference was a median 0.3 %
-  to 0.45 % (90th percentile about 1 %) over two runs, and did not shrink for recent trades. Jupiter's price matched
+  to 0.45 % (90th percentile about 1 %) over two runs before the price check was set to 1 %, and did not shrink for
+  recent trades. Jupiter's price matched
   the current price of the asset's deepest Meteora pool more closely in about nine cases in ten (98 of 105, then 75 of
   84). See *Known limitations* for what that means for the token / underlying premium.
 
@@ -160,15 +161,16 @@ A mint that could not be read is *unknown*, never assumed to be 1: the token is 
 ### Measured (5 December 2026)
 
 The local build against the live APIs and against production (which runs on Jupiter), Saturday 5 December 2026. The US
-market was closed, so trading was thin: a weekday has fewer old trades and fewer assets handed to Jupiter.
+market was closed, so trading was thin: a weekday has fewer old trades and fewer assets handed to Jupiter. The price
+rows are from the evening run, with the 1 % price check in force.
 
 | What was checked | Result |
 |---|---|
-| Listed assets | 127, all priced. Every asset priced in production was priced here |
-| Price source | 81 CoinGecko; 46 Jupiter, each labelled: 37 last trade over 60 minutes old, 5 thin liquidity, 4 price disagrees |
-| CoinGecko-priced assets against CoinGecko price ÷ on-chain multiplier, read independently | median 0.00 %, 90th percentile 0.55 %, largest 1.58 % (trades between the two reads); the scaled-multiplier mints included |
-| The same assets against Jupiter's price | median 0.45 %, 90th percentile 1.05 %, largest 1.55 % |
-| Age of the trade behind a CoinGecko price when fetched | median 7 minutes, 90th percentile 40, largest 52 |
+| Listed assets | 126, all priced. Every asset priced in production was priced here; on a preview Worker loaded with production's catalogue, all 139 assets production listed were listed, priced and live |
+| Price source | 70 CoinGecko; 56 Jupiter, each labelled: 43 last trade over 60 minutes old, 10 price disagrees (more than 1 % from a second price), 3 thin liquidity |
+| CoinGecko-priced assets against CoinGecko price ÷ on-chain multiplier, read independently | median 0.00 %, 90th percentile 0.00 %, largest 0.11 % (a trade between the two reads); 24 scaled-multiplier mints included |
+| The same assets against Jupiter's price | median 0.21 %, 90th percentile 0.49 %, largest 0.83 % |
+| Age of the trade behind a CoinGecko price when fetched | median 7 minutes, 90th percentile 45, largest 58 |
 | Jupiter-priced assets against Jupiter | median 0.00 % |
 | Token volume (5M / 1H / 6H / 24H) | 127 of 127 labelled Jupiter with both times; fetched a median 34 s before (90th percentile 39 s); the 24H figure equals Jupiter's own (median difference 0.00 %) |
 | Covered-pool volume (15M / 30M) | shown for the 81 CoinGecko-priced assets and no others; tracked pools hold 99.4 % of CoinGecko's token-level 24h volume at the 10th percentile (lowest 96.8 %); oldest pool figure a median 6.7 minutes old |
@@ -245,8 +247,15 @@ and what share of CoinGecko's own token-level volume they hold, and shows the ag
 The Analyst plan allows 500,000 calls a month at up to 500 a minute. Solume keeps its own, lower limits
 ([`budget.ts`](../src/worker/providers/coingecko/budget.ts)):
 
-- a **daily cap** (`COINGECKO_DAILY_CALLS`, default 15,000 ≈ 465,000 a month), counted per UTC day and persisted, so a
-  restart neither resets nor refills it;
+- a **daily cap** (`COINGECKO_DAILY_CALLS`, default 18,000), counted per UTC day and persisted, so a restart neither
+  resets nor refills it;
+- a **plan cap** that keeps the month whole: 18,000 a day is more than 500,000 a month, so Solume reads the plan's own
+  counters (`/key`: credits left this month) first after every start and then every six hours, and allows a day no
+  more than (credits left + today's spend so far − a reserve of 5,000) ÷ the days left in the UTC month. The lower of
+  the two caps is in force (`effectiveCap` in the owner diagnostics). Something else spending from the same key, or a
+  busy first half of the month, lowers the days that remain instead of exhausting the subscription; with nothing
+  spendable left the cap is zero and every asset is priced by Jupiter, labelled. Reading the counters stays possible
+  at any spend: it is what lifts the cap again;
 - **lanes** that stop in order of value as the day's spend nears the cap: discovery and quiet pools at 85 %, opened
   panels and cross-checks at 90 %, busy pools at 95 %, prices only at 100 %. Reader-driven refreshes can never take
   more than 15 % of the day;
@@ -267,12 +276,12 @@ with no visitor, Saturday 5 December 2026; about 190 assets with pools, 1,770 tr
 | Scheduled discovery (every 6 h, about 330 calls a pass; also once after every deploy) | ≈ 1,300 |
 | **Total** | **≈ 15,000** |
 
-That is the whole default cap before a single reader opens a panel (each open panel is refreshed every 30 seconds, up
-to 15 % of the day), and on a quiet day: a weekday has more pools above the busy threshold. Until the hackathon key
-ends on 31 December the plan has room for a higher cap — 492,000 calls were left on 5 December, about 18,900 a day —
-so `COINGECKO_DAILY_CALLS=18000` is the recommended setting for that period. When the cap is reached the lanes stop
-in that order, late in the UTC day; prices are the last to go, and then every asset is priced by Jupiter,
-labelled, until midnight UTC.
+That leaves about 3,000 calls a day under the default cap for readers opening panels (each open panel is refreshed
+every 30 seconds, up to 15 % of the day) and for a weekday, which has more pools above the busy threshold than the
+quiet Saturday measured here. On 5 December 492,000 credits were left for the 27 days to the end of the hackathon
+key: the plan cap was 18,034 a day, so the configured 18,000 was in force. When a cap is reached the lanes stop in
+that order, late in the UTC day; prices are the last to go, and then every asset is priced by Jupiter, labelled,
+until midnight UTC.
 
 The first measurement of this run found about 22,900 calls a day: pool calls were going out less than half full and
 the cross-check made one small call per token batch. Both now fill their calls (busy and quiet pools together fell
@@ -301,7 +310,7 @@ counters from `/key`).
 | `COINGECKO_API_KEY` | secret | none | The Pro API key. Sent only as a request header to CoinGecko; never logged, never in a URL, never sent to the browser |
 | `TOKEN_MARKET_PROVIDER` | var | `jupiter` | `coingecko` = CoinGecko for price, Jupiter for token-wide volume and as the price fallback (needs the key; without it Solume runs on Jupiter alone) |
 | `MARKET_ACTIVITY` | var | `off` | `on` = the Market Activity panel and its API route (needs the key) |
-| `COINGECKO_DAILY_CALLS` | var | `15000` | Solume's own cap on calls per UTC day (500–100,000) |
+| `COINGECKO_DAILY_CALLS` | var | `18000` | Solume's own cap on calls per UTC day (500–100,000); the plan cap above can only lower it |
 
 The two switches are independent: the provider can run without the panel and the panel without the provider.
 
@@ -317,25 +326,43 @@ The two switches are independent: the provider can run without the panel and the
   429 from Jupiter pauses the shared token schedule (as it always did), so prices also wait until it resumes.
 - A 5M / 1H / 6H / 24H total on the summary tiles and the 15M / 30M total are different measures (token-wide against
   covered pools); each is labelled, and the two are never added together.
-- **Premium / discount moves with the price source.** The token / underlying comparison uses the card's price. With
-  CoinGecko's last-trade price in place of Jupiter's, the premium or discount of the same asset at the same moment
-  differed by a median 0.30 percentage points (90th percentile 1.05, largest 4.4), which put 17 of 72 CoinGecko-priced
-  assets in a different convergence-risk band and changed the sign for 7 (measured against production on Saturday
-  5 December 2026, market closed, with the 60-minute trade-age rule in force). Assets priced by Jupiter matched
-  production within 0.18 points. The formula is unchanged and the LP Score is not affected. Tightening the 5 %
-  cross-check against Jupiter would narrow this at the cost of more assets priced by Jupiter: at 1 % the largest
-  difference was 0.9 points with 63 of the 72 still priced by CoinGecko; at 0.5 %, 0.5 points with 51.
-- **Quiet hours hand more assets to Jupiter.** A price needs a trade in the last 60 minutes. On a Saturday 37 of 127
-  assets had none and were priced by Jupiter, labelled; they return by themselves when they trade.
+- **Premium / discount moves with the price source, within the 1 % price check.** The token / underlying comparison
+  uses the card's price. With CoinGecko's last-trade price in place of Jupiter's, the premium or discount of the same
+  asset at the same moment differed from production's by a median 0.18 percentage points (90th percentile 0.48, largest
+  0.82): 428 pairs over four rounds, each pair fetched by the two apps within 90 seconds, both prices per UI token,
+  against the same reference (Saturday 5 December 2026, market closed, so every comparison was against the last
+  close). A CoinGecko price more than 1 % from Jupiter's is not used, which is what bounds the difference. Within that
+  bound, 9 of 58 CoinGecko-priced assets stood in a different convergence-risk band than in production and 1 had the
+  other sign — each a premium closer to a band edge than the two prices were to each other. The age of the trade
+  behind the price made little difference (trades up to 5 minutes old: largest 0.63 points; 5 to 60 minutes old: 0.82).
+  Assets priced by Jupiter reproduced production's figure. The formula is unchanged and the LP Score is not affected.
+  Not measured: a live session, when the reference moves while a token's last trade ages; the same 1 % check against
+  Jupiter's current price is the bound there.
+- **Quiet hours hand more assets to Jupiter.** A price needs a trade in the last 60 minutes. On a Saturday evening 43 of
+  126 assets had none and were priced by Jupiter, labelled; they return by themselves when they trade.
+- **Token multipliers need a Solana RPC endpoint that answers Cloudflare.** A CoinGecko price is divided by the mint's
+  Token-2022 UI multiplier, read from the chain (`getMultipleAccounts`, every 30 minutes; kept in memory, so read again
+  after every restart). Until a mint's multiplier has been read its asset is priced by Jupiter (`multiplier_unknown`),
+  labelled. The keyless public endpoints do not serve Cloudflare's shared addresses reliably: from a preview Worker on
+  5 December 2026 one answered 401 and the other 429 after a few calls — 40 of 287 multipliers in the first twenty
+  minutes — while the same endpoint answered every call from a home connection. With `TOKEN_MARKET_PROVIDER=coingecko`
+  on Cloudflare, set `SOLANA_RPC_URL` to an endpoint with a key (100 mints a call: a handful of calls every half hour).
 - **A pool that starts trading between discoveries is missed until the next one.** Pools are discovered every six
-  hours (sooner when the tracked pools fall under 90 % of CoinGecko's token-level volume). Until then a new pool's
-  volume is missing from Market Activity and from the 15M / 30M covered-pool volume — in one measured case about half
-  of a token’s 5M volume.
-- **The call budget is tight.** Measured idle use is about 15,000 calls a day, the default cap. Weekday trading and
-  readers opening panels add to it; when the cap is reached, discovery and quiet pools stop first, then cross-checks
-  and opened panels, then busy pools, then prices (Jupiter takes over, labelled) — and this happens late in the UTC
-  day, which is the US afternoon. A higher cap (18,000) fits the plan until 31 December; after that the plan's average
-  is 16,100 a day, so the busy threshold or the intervals would need widening.
+  hours (sooner when the tracked pools fall under 90 % of CoinGecko's token-level volume — a 24-hour measure, which a
+  pool that has just started barely moves). Until then a new pool's volume is missing from Market Activity and from
+  the 15M / 30M covered-pool volume. It matters for tokens that other tokens are launched against: on 5 December 2026
+  CoinGecko listed 199 pools for GLDx, 179 of them traded in 24 hours and 80 created in the previous 24 hours (new
+  pairs quoted in GLDx on launch venues), and in one measured 5-minute window about half of GLDx's volume was in pools
+  that had appeared since the last discovery. Fifteen minutes after a discovery the gap was small (eight assets
+  together: 1.6 % of 5M volume, 0.3 % of 1H; one asset 13 % of a thin 5M window). The panel says so beside the
+  coverage figure: when the pools were last searched, and that a pool trading since then is not counted yet. Only the
+  100 largest pools by 24h volume are read for a token; the coverage figure is their share of CoinGecko's own total.
+- **The call budget is tight.** Measured idle use is about 15,000 calls a day against a cap of 18,000. Weekday trading
+  and readers opening panels add to it; when the cap is reached, discovery and quiet pools stop first, then
+  cross-checks and opened panels, then busy pools, then prices (Jupiter takes over, labelled) — and this happens late
+  in the UTC day, which is the US afternoon. Over a whole month the plan averages 16,100 a day: a month run at the
+  cap from its first day is slowed by the plan cap in its last days, so on a paid plan the busy threshold or the
+  intervals would need widening.
 - When the daily cap is reached before an asset's pools were ever collected, its panel says the figures are not
   collected yet rather than naming the cap.
 - After switching provider, the sample-based price changes need their window's worth of history again (a 6H change

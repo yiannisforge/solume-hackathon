@@ -29,7 +29,8 @@ central role. Data by [CoinGecko API](https://www.coingecko.com/en/api/).
 Everything else described in this README existed before 1 December: the verified asset universe, Meteora pool listings
 and fees, the LP Score, underlying-market data, the About / Support pages, the badge API. (The repository's commits of
 1–2 December before the branch point — a Meteora DLMM Pro listing fix and badge-app documentation — are not part of
-the entry and do not use CoinGecko.) The hackathon work is the commits after `67a6404`.
+the entry and do not use CoinGecko.) The hackathon work is the commits after `67a6404` — in the public repository,
+the commits after the tag `hackathon-baseline` (the tag `pre-hackathon` marks the last commit before 1 December).
 
 Nothing from CoinGecko enters the **LP Score**, and the pool listings stay Meteora's: Meteora's own APIs remain the
 source for pool fees, Fee/TVL and the DLMM / DLMM Pro / DAMM v2 pools; Alpaca remains the source for underlying stock
@@ -59,11 +60,11 @@ CoinGecko Pro API, on-chain DEX endpoints for the `solana` network (details, rul
   Jupiter's.
 - **One source per metric:** each figure has one named source with its own timestamps, in the API and in the
   interface; nothing is a blend. When CoinGecko's price cannot stand (no price, a price from a trade over an hour old, unknown
-  multiplier, thin liquidity, a disagreement of more than 5 % with CoinGecko's aggregated price or with Jupiter's,
+  multiplier, thin liquidity, a disagreement of more than 1 % with CoinGecko's aggregated price or with Jupiter's,
   outage, budget), that asset is priced by Jupiter and marked "via Jupiter" with the reason.
 - **Within the plan:** about 15,000 calls a day measured for the current universe, under a self-imposed daily cap
-  (default 15,000, 18,000 recommended while the hackathon key lasts; the Analyst plan allows 500,000 a month), paced at
-  2 a second. Calls are filled — 50 pools or 100 tokens each — and when the cap is near, work stops in order of value.
+  (default 18,000) that lowers itself to what the plan's remaining credits allow until the month ends (the Analyst
+  plan allows 500,000 a month; Solume reads the plan's own counters), paced at 2 a second. Calls are filled — 50 pools or 100 tokens each — and when the cap is near, work stops in order of value.
 - **Switchable:** `TOKEN_MARKET_PROVIDER=jupiter` and `MARKET_ACTIVITY=off` (or removing the key) return Solume to
   exactly what it was, with no CoinGecko request and no code change.
 
@@ -397,7 +398,7 @@ Nothing a cron writes is shown as a current market value.
 | `LIVE` | Durable Object binding | **required** | Live market service (`LiveMarket`) |
 | `ADMIN_TOKEN` | secret | optional | Enables `POST /api/admin/jobs/:job` |
 | `JUPITER_API_KEY` | secret | optional (free) | `api.jup.ag` at 1 req/s per organisation; keyless `lite-api` otherwise |
-| `SOLANA_RPC_URL` | var / secret | optional | Your own free-tier RPC endpoint (fee inspection; tried first by the on-chain layer) |
+| `SOLANA_RPC_URL` | var / secret | optional; needed in practice with `TOKEN_MARKET_PROVIDER=coingecko` on Cloudflare | Your own free-tier RPC endpoint (fee inspection and the Token-2022 UI multipliers CoinGecko prices are divided by; tried first by the on-chain layer). The keyless public endpoints answer 401 / 429 to Cloudflare's shared addresses |
 | `SOLANA_WS_URL` | var / secret | optional | WebSocket endpoint paired with `SOLANA_RPC_URL` (default: derived from it) |
 | `ONCHAIN_WINDOWS` | var | optional | `off` \| `shadow` \| `on` — the Raydium/Orca 5m/1h/6h layer |
 | `HELIUS_API_KEY_1` | secret | optional | The Helius key for the on-chain RPC pool: one HTTP endpoint, `helius`, with one budget |
@@ -409,7 +410,7 @@ Nothing a cron writes is shown as a current market value.
 | `COINGECKO_API_KEY` | secret | optional | CoinGecko Pro API key: needed by `TOKEN_MARKET_PROVIDER=coingecko` and `MARKET_ACTIVITY=on`; without it neither makes a request |
 | `TOKEN_MARKET_PROVIDER` | var | `jupiter` (default) \| `coingecko` \| `gmgn` | Token price, change and volume. `coingecko` = CoinGecko for price and 24H change (and 15M / 30M covered-pool volume), Jupiter for token-wide volume and as the labelled per-token price fallback (without the key: Jupiter alone). `jupiter` is the complete rollback |
 | `MARKET_ACTIVITY` | var | `off` (default) \| `on` | The Market Activity panel and `/api/assets/:mint/activity` |
-| `COINGECKO_DAILY_CALLS` | var | optional | Solume's own cap on CoinGecko calls per UTC day (default 15000; 500–100000) |
+| `COINGECKO_DAILY_CALLS` | var | optional | Solume's own cap on CoinGecko calls per UTC day (default 18000; 500–100000). The plan's remaining monthly credits lower it further when they would not last the month |
 | `NEW_BADGE_HOURS` | var | optional | NEW ASSET window (NEW POOL is fixed at 24 h) |
 | `SUPPORT_STRIPE_URL` | var (**public**) | set: `https://buy.stripe.com/14A28k5uA4amc0U2NGgbm01` | Stripe hosted Payment Link (`https://buy.stripe.com/…` or `donate.stripe.com`) for card / Apple Pay / Google Pay support; served by `GET /api/support` |
 | `SUPPORT_SOLANA_ADDRESS` | var (**public**) | set: `F6n783LDjKHsCQehb5XRJ7ARGfE9b3oGeDqGBmdjUJor` | Public Solana wallet address that receives SOL / USDC support (Solana Pay); served by `GET /api/support` |

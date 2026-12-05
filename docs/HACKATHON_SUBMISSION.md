@@ -51,7 +51,8 @@ fallback.
   (six windows), on-chain token prices with 24h volume and reserves, the aggregated token price as a cross-check, and
   the key-usage endpoint for monitoring.
 - About 15,000 calls a day (measured) for roughly 190 assets and 1,800 tracked pools, under a self-imposed daily cap
-  with priority lanes (the Analyst plan allows 500,000 a month). Calls are filled: 50 pools or 100 tokens each.
+  with priority lanes, lowered by itself to what the plan's remaining credits allow (the Analyst plan allows 500,000 a
+  month). Calls are filled: 50 pools or 100 tokens each.
 - Coverage is stated, not assumed: every figure is labelled as covering CoinGecko-covered pools, with the number of
   pools and the share of CoinGecko's own token-level volume they hold, and its age.
 - "Data by CoinGecko API" is shown wherever CoinGecko data appears.
@@ -69,8 +70,8 @@ fallback.
 
 - Calculations are pure functions with tests on real captured pool data (three fixtures) and on edge cases: zero,
   missing, stale and inconsistent windows, shared pools counted once, base / quote orientation.
-- Measured against Jupiter on live data: median price difference 0.3 % to 0.45 %. A token whose CoinGecko price comes from a
-  trade over an hour old, differs by more than 5 % from CoinGecko's aggregated price or from Jupiter's, whose pools
+- Measured against Jupiter on live data: median price difference 0.2 %, largest 0.83 %. A token whose CoinGecko price comes from a
+  trade over an hour old, differs by more than 1 % from CoinGecko's aggregated price or from Jupiter's, whose pools
   hold under $5,000, or whose multiplier is unknown is not priced from CoinGecko.
 - Covered-pool volume was measured too (a median 0.94 × Jupiter's token-wide 24h figure, refreshed every 2.5–24
   minutes), which is why it is shown only where it is labelled as such and the existing token-wide windows were kept.
