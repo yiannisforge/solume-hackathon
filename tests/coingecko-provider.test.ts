@@ -262,6 +262,22 @@ describe('CoinGecko provider: a token CoinGecko can price', () => {
     expect(r.provider.diagnostics()).toMatchObject({ known: 1, priced: 1, bySource: { coingecko: 1, jupiter: 0 }, fallbackReasons: {}, volume: { tokenWide: 1, carried: 0, unavailable: 0, poolWindows: 1, poolIssues: {} }, priceCalls: 1, crossCheckCalls: 1, jupiterCalls: 1 });
   });
 
+  it('fills the cross-check call with the other priced tokens whose check is due, so the next batch needs none', async () => {
+    const r = rig();
+    r.healthy(X);
+    r.healthy(Y);
+    await r.provider.getTokenStats([X, Y]);
+    expect(r.calls.coin).toEqual([[X, Y]]);
+    // Five minutes on, both checks are due. The batch holds X only: the call carries Y as well…
+    r.clock.t = T0 + PRIMARY_RULES.coinRefreshMs + 1_000;
+    await r.provider.getTokenStats([X]);
+    expect(r.calls.coin).toEqual([[X, Y], [X, Y]]);
+    // …so Y's own batch, a moment later, makes no cross-check call of its own.
+    r.clock.t += 30_000;
+    await r.provider.getTokenStats([Y]);
+    expect(r.calls.coin.length).toBe(2);
+  });
+
   it('is still priced when a reference has nothing recent to say, fails, or CoinGecko reports no token-level volume', async () => {
     const stale = rig();
     stale.healthy(X);

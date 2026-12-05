@@ -377,6 +377,9 @@ describe('CoinGecko call budget', () => {
 
 const HOT = ACTIVITY_TIMING.hotMs;
 const WARM = ACTIVITY_TIMING.warmMs;
+/** How long a due pool waits for its call to fill (see ACTIVITY_TIMING.fillWait). */
+const HOT_FILL = HOT * ACTIVITY_TIMING.fillWait;
+const WARM_FILL = WARM * ACTIVITY_TIMING.fillWait;
 
 // ---- Scripted CoinGecko ----------------------------------------------------------------
 
@@ -723,10 +726,13 @@ describe('market activity collector', () => {
 
     clock.t = T0 + HOT - 1_000;
     expect(await settle()).toBe(0);
+    // Due, but alone: it waits a fifth of its interval for other pools to fall due, so that calls go out full.
     clock.t = T0 + HOT + 1_000;
+    expect(await settle()).toBe(0);
+    clock.t = T0 + HOT + HOT_FILL + 1_000;
     expect(await settle()).toBe(1);
     expect(multiIds().at(-1)).toEqual([hot.address]);
-    expect(service.snapshot(A).pools.map((p) => p.at).sort()).toEqual([T0, T0 + HOT + 1_000]);
+    expect(service.snapshot(A).pools.map((p) => p.at).sort()).toEqual([T0, T0 + HOT + HOT_FILL + 1_000]);
 
     // One quiet interval on, the quiet pool is due too: it rides in the same call as the busy one.
     clock.t = T0 + WARM + 1_000;
@@ -753,6 +759,53 @@ describe('market activity collector', () => {
     await settle();
     expect(cg.of('token_pools').length).toBe(2);
     expect(service.snapshot(A)).toMatchObject({ status: 'ready', discoveredAt: T0 + ACTIVITY_TIMING.discoveryMs + 1_000 });
+  });
+
+  it('lets pools that fall due in small groups merge into one call instead of one part-empty call per group', async () => {
+    const { cg, clock, service, settle } = rig();
+    cg.setPools(A, [[spec('g-a', 'meteora', 50_000, { mint: A, h1: 5_000 })]]);
+    cg.setPools(B, [[spec('g-b', 'orca', 40_000, { mint: B, h1: 4_000 })]]);
+    const reads = () => cg.of('pools_multi').map((r) => r.ids.length);
+    service.setUniverse([A, B]);
+    service.setAssets([A]);
+    await settle();
+    // B's pool is first read 20 seconds after A's: two groups, each due at its own moment.
+    clock.t = T0 + 20_000;
+    service.setAssets([A, B]);
+    await settle();
+    expect(reads()).toEqual([1, 1]);
+
+    // A's pool falls due, then B's: neither is fetched alone…
+    clock.t = T0 + HOT + 1_000;
+    await settle();
+    clock.t = T0 + HOT + 21_000;
+    await settle();
+    expect(reads()).toEqual([1, 1]);
+    // …and once A's has waited its share, one call carries both. From then on they fall due together.
+    clock.t = T0 + HOT + HOT_FILL + 1_000;
+    await settle();
+    expect(reads()).toEqual([1, 1, 2]);
+    clock.t += HOT + HOT_FILL + 1_000;
+    await settle();
+    expect(reads()).toEqual([1, 1, 2, 2]);
+  });
+
+  it('sends a full call at once: only the remainder waits', async () => {
+    const { cg, clock, service, settle } = rig();
+    cg.setPools(A, [0, 1, 2].map((page) => Array.from({ length: 20 }, (_, i) => spec(`full-${page}-${i}`, 'meteora', 1_000, { mint: A, h1: 500 }))));
+    service.setUniverse([A]);
+    service.setAssets([A]);
+    await settle();
+    expect(service.diagnostics().pools.tracked).toBe(60);
+    const reads = () => cg.of('pools_multi').map((r) => r.ids.length);
+    const first = reads().length;
+
+    clock.t = T0 + HOT + 1_000;
+    await settle();
+    expect(reads().slice(first)).toEqual([POOLS_PER_CALL]);
+    clock.t = T0 + HOT + HOT_FILL + 1_000;
+    await settle();
+    expect(reads().slice(first)).toEqual([POOLS_PER_CALL, 60 - POOLS_PER_CALL]);
   });
 
   it('keeps one snapshot of a pool shared by two assets, read from each asset’s side', async () => {
@@ -793,13 +846,13 @@ describe('market activity collector', () => {
 
     cg.multiStatus = 500;
     cg.rows.set(hot.address, { ...hot, h1: 9_000 });
-    clock.t = T0 + HOT + 1_000;
+    clock.t = T0 + HOT + HOT_FILL + 1_000;
     // One attempt, then the pool waits twice its interval: a failing provider is not hammered.
     expect(await settle()).toBe(1);
     expect(await settle()).toBe(0);
     expect(JSON.stringify(service.snapshot(A))).toBe(held);
     expect(budget.stats()).toMatchObject({ used, failedAttempts: 1 });
-    expect(service.diagnostics()).toMatchObject({ refreshFailures: 1, lastFailure: { what: 'pools_hot', at: T0 + HOT + 1_000 } });
+    expect(service.diagnostics()).toMatchObject({ refreshFailures: 1, lastFailure: { what: 'pools_hot', at: T0 + HOT + HOT_FILL + 1_000 } });
 
     // The API says how old the figures are instead of presenting them as current.
     const view = (now: number) => marketActivityResponse({ mint: A, symbol: 'A' }, '1h', { enabled: true, known: true, now, snapshot: service.snapshot(A) });
@@ -809,11 +862,11 @@ describe('market activity collector', () => {
     cg.multiStatus = 200;
     clock.t = T0 + 2 * HOT - 1_000;
     expect(await settle()).toBe(0);
-    clock.t = T0 + 2 * HOT + 1_000;
+    clock.t = T0 + 2 * HOT + HOT_FILL + 1_000;
     const reads = cg.of('pools_multi').length;
     await settle(); // (the coverage reference may be due at the same moment: count the pool reads)
     expect(cg.of('pools_multi').length).toBe(reads + 1);
-    expect(service.snapshot(A).pools.find((p) => p.address === hot.address)).toMatchObject({ at: T0 + 2 * HOT + 1_000, volume: { '1h': 9_000 } });
+    expect(service.snapshot(A).pools.find((p) => p.address === hot.address)).toMatchObject({ at: T0 + 2 * HOT + HOT_FILL + 1_000, volume: { '1h': 9_000 } });
   });
 
   it('stops after three failed attempts in an outage, and at once on a 429, without blanking anything', async () => {
@@ -969,6 +1022,9 @@ describe('market activity collector', () => {
     await settle();
     expect(reads()).toBe(before + 1);
     clock.t = T0 + HOT + WARM + 2_000;
+    await settle();
+    expect(reads()).toBe(before + 1); // due, waiting for its call to fill
+    clock.t = T0 + HOT + WARM + WARM_FILL + 2_000;
     await settle();
     expect(reads()).toBe(before + 2);
   });

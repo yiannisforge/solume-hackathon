@@ -44,6 +44,13 @@ export const ACTIVITY_TIMING = {
   watchedMs: 30_000,
   hotMs: 150_000,
   warmMs: 20 * 60_000,
+  /**
+   * A due pool waits up to this share of its own interval (hot: 30 s, quiet: 4 min) for its call to fill. Pools
+   * fall due in small groups (each asset's pools were first read together); without the wait every group gets a call
+   * of its own, less than half full — measured, that more than doubled the calls a day. Waiting lets groups merge
+   * into full calls. Pools never read, and pools of an opened asset, do not wait.
+   */
+  fillWait: 0.2,
   /** A pool is "hot" from this much volume in the last hour. */
   hotMinUsd: 100,
   /** A quiet asset whose token-level 24h volume rises by more than this (and 0.1 %) is trading again: its pools are re-read at once. */
@@ -273,23 +280,29 @@ export class MarketActivityService {
     }
 
     // Pools by how overdue they are (relative to their own interval); never-refreshed pools are due at once.
-    const due: { address: string; p: PoolState; every: number; over: number }[] = [];
+    const due: { address: string; p: PoolState; every: number; over: number; urgent: boolean }[] = [];
     for (const [address, p] of this.pools) {
       const every = this.interval(p, now);
       const at = p.refreshedAt === 0 ? 0 : p.refreshedAt + every * Math.min(8, 2 ** Math.min(p.failures, 3));
-      if (at <= now) due.push({ address, p, every, over: p.refreshedAt === 0 ? Number.MAX_SAFE_INTEGER : (now - at) / every });
+      if (at > now) continue;
+      // Never read, or its asset's token-level volume just rose (trades the held figures do not show): no waiting.
+      let urgent = p.refreshedAt === 0;
+      for (const mint of p.owners) if ((this.assets.get(mint)?.pokedAt ?? 0) > p.refreshedAt) urgent = true;
+      due.push({ address, p, every, over: p.refreshedAt === 0 ? Number.MAX_SAFE_INTEGER : (now - at) / every, urgent });
     }
-    const batch = (pick: (d: (typeof due)[number]) => boolean): string[] => {
+    const batch = (pick: (d: (typeof due)[number]) => boolean, wait = true): string[] => {
       const first = due.filter(pick).sort((a, b) => b.over - a.over);
       if (first.length === 0) return [];
+      // A call is made when it is full, or once its most overdue pool has waited its share (see `fillWait`).
+      if (wait && due.length < POOLS_PER_CALL && first[0]!.over < ACTIVITY_TIMING.fillWait && !first.some((d) => d.urgent)) return [];
       // Spare slots take the other pools already due (most overdue first): fewer, fuller calls.
       const rest = due.filter((d) => !pick(d)).sort((a, b) => b.over - a.over);
       return [...first, ...rest].slice(0, POOLS_PER_CALL).map((d) => d.address);
     };
 
-    // 2. Pools of opened assets.
+    // 2. Pools of opened assets: at once, a reader is waiting.
     if (allowed('watch')) {
-      const addresses = batch((d) => d.every === ACTIVITY_TIMING.watchedMs);
+      const addresses = batch((d) => d.every === ACTIVITY_TIMING.watchedMs, false);
       if (addresses.length > 0) return { lane: 'watch', run: () => this.refresh(addresses, 'watch') };
     }
     // 3. Pools trading in the last hour, and pools never refreshed.

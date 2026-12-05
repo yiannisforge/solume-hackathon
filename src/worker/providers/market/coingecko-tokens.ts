@@ -219,11 +219,22 @@ export function createCoinGeckoMarketProvider(deps: CoinGeckoMarketDeps): CoinGe
     }
   }
 
-  /** The aggregated price of the batch's priced tokens, when theirs is due: a cross-check only, so a failure is not fatal. */
+  /**
+   * The aggregated price of the batch's priced tokens, when theirs is due: a cross-check only, so a failure is not
+   * fatal. The call is filled with the other priced tokens whose check is due (longest first), so the batches that
+   * follow find theirs done: one call serves a hundred tokens instead of one small call per batch.
+   */
   async function readCrossCheck(mints: readonly string[]): Promise<void> {
     const now = deps.now();
-    const due = mints.filter((m) => hasPrice(m) && now - (coin.get(m)?.at ?? 0) >= PRIMARY_RULES.coinRefreshMs).slice(0, TOKENS_PER_CALL);
-    if (due.length === 0) return;
+    const isDue = (m: string): boolean => hasPrice(m) && now - (coin.get(m)?.at ?? 0) >= PRIMARY_RULES.coinRefreshMs;
+    const need = mints.filter(isDue).slice(0, TOKENS_PER_CALL);
+    if (need.length === 0) return;
+    const inBatch = new Set(need);
+    const fill = [...onchain.keys()]
+      .filter((m) => !inBatch.has(m) && isDue(m))
+      .sort((a, b) => (coin.get(a)?.at ?? 0) - (coin.get(b)?.at ?? 0))
+      .slice(0, TOKENS_PER_CALL - need.length);
+    const due = [...need, ...fill];
     try {
       counters.crossCheckCalls++;
       const prices = await deps.client.coinPrices(due, 'crosscheck');
