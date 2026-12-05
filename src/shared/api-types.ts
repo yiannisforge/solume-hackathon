@@ -203,7 +203,7 @@ export interface AppConfigResponse {
 }
 
 /** Why an asset's price (and whole headline) comes from the fallback source under the CoinGecko provider (see TokenFallbackReason). */
-export type TokenFallbackReasonView = 'coingecko_unavailable' | 'budget' | 'no_price' | 'stale_price' | 'multiplier_unknown' | 'thin_liquidity' | 'price_disagrees';
+export type TokenFallbackReasonView = 'coingecko_unavailable' | 'budget' | 'no_price' | 'stale_price' | 'multiplier_unknown' | 'thin_liquidity' | 'price_disagrees' | 'price_unconfirmed';
 /** Why a CoinGecko-priced asset's covered-pool volume (15M / 30M) is withheld (see PoolVolumeIssue). */
 export type PoolVolumeIssueView = 'no_pools' | 'pools_pending' | 'pools_stale' | 'low_coverage';
 

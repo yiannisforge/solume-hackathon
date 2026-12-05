@@ -170,6 +170,8 @@ export const FALLBACK_REASON_TEXT: Record<TokenFallbackReasonView, string> = {
   multiplier_unknown: 'CoinGecko quotes this token per raw unit, and Solume has not yet read the on-chain multiplier needed to convert that into the token’s displayed units.',
   thin_liquidity: 'the pools CoinGecko prices this token from hold too little liquidity for their last trade to stand as the price.',
   price_disagrees: 'CoinGecko’s on-chain price for this token disagrees with a second reference (CoinGecko’s own aggregated price, or Jupiter’s current price).',
+  price_unconfirmed:
+    'this token’s on-chain multiplier is not 1, so CoinGecko’s price has to be converted into the token’s displayed units, and no second recent price (CoinGecko’s own aggregated price, or Jupiter’s) was there to confirm the result.',
 };
 
 /** Why a CoinGecko-priced asset's covered-pool volume is withheld, one sentence each (they complete "…withheld: "). */

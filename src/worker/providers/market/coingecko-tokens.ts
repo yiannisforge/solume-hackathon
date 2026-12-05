@@ -262,11 +262,20 @@ export function createCoinGeckoMarketProvider(deps: CoinGeckoMarketDeps): CoinGe
     if (multiplier === null) return 'multiplier_unknown';
     const priceUsd = raw / multiplier;
     if ((o.price.reserveUsd ?? 0) < PRIMARY_RULES.minReserveUsd) return 'thin_liquidity';
+    // The second references, each only when recent: CoinGecko's own aggregated price, and Jupiter's price of the same
+    // moment (when Jupiter itself updated the token recently) — a multiplier that has just changed on-chain, or one
+    // pool's outlier trade, shows there before the aggregated price does.
     const c = coin.get(mint)?.price ?? null;
-    if (c && c.priceUsd !== null && c.priceUsd > 0 && c.updatedAt !== null && now - c.updatedAt <= PRIMARY_RULES.coinMaxAgeMs && disagrees(priceUsd, c.priceUsd)) return 'price_disagrees';
-    // Jupiter's price of the same moment, when Jupiter itself updated the token recently: a multiplier that has just
-    // changed on-chain, or one pool's outlier trade, shows here before the aggregated price does.
-    if (jupiter && jupiter.priceUsd !== null && jupiter.priceUsd > 0 && jupiter.providerUpdatedAt !== null && now - jupiter.providerUpdatedAt <= PRIMARY_RULES.coinMaxAgeMs && disagrees(priceUsd, jupiter.priceUsd)) return 'price_disagrees';
+    const coinRef = c && c.priceUsd !== null && c.priceUsd > 0 && c.updatedAt !== null && now - c.updatedAt <= PRIMARY_RULES.coinMaxAgeMs ? c.priceUsd : null;
+    if (coinRef !== null && disagrees(priceUsd, coinRef)) return 'price_disagrees';
+    const jupiterRef = jupiter && jupiter.priceUsd !== null && jupiter.priceUsd > 0 && jupiter.providerUpdatedAt !== null && now - jupiter.providerUpdatedAt <= PRIMARY_RULES.coinMaxAgeMs ? jupiter.priceUsd : null;
+    if (jupiterRef !== null && disagrees(priceUsd, jupiterRef)) return 'price_disagrees';
+    // A multiplier other than 1 makes the unit of CoinGecko's price matter, and that unit is not the same in every pool:
+    // measured 5 Dec 2026, a token with multiplier 8 had its largest pool priced per displayed token and its other pools
+    // per raw unit, so the token-level price ÷ multiplier was right or eight times too low depending on which pool
+    // traded last. Such a price stands only when a second price has just confirmed it; with neither reference it is
+    // not used (a multiplier within the tolerance of 1 cannot move the price by more than the check allows).
+    if (Math.abs(multiplier - 1) > PRIMARY_RULES.maxDisagreement && coinRef === null && jupiterRef === null) return 'price_unconfirmed';
     return { priceUsd, token: o.price };
   }
 
@@ -371,6 +380,8 @@ export function createCoinGeckoMarketProvider(deps: CoinGeckoMarketDeps): CoinGe
 
       const out: TokenMarketStats[] = [];
       const unanswered: string[] = [];
+      /** Tokens whose converted price nothing confirms and Jupiter has no price for: they keep their last snapshot. */
+      const unconfirmed: string[] = [];
       for (const mint of valid) {
         const prev = served.get(mint);
         const dwell = prev?.dwell && prev.dwell.until > now ? prev.dwell : null;
@@ -388,6 +399,8 @@ export function createCoinGeckoMarketProvider(deps: CoinGeckoMarketDeps): CoinGe
         const next = typeof priced === 'string' && QUALITY_REASONS.has(priced) && prev?.source !== 'jupiter' ? { until: now + PRIMARY_RULES.dwellMs, reason: priced } : dwell;
         served.set(mint, { source: 'jupiter', reason, dwell: next, volume: null, poolsIssue: undefined });
         if (jupiterError !== null) unanswered.push(mint);
+        // An unconfirmed price gives way to Jupiter's price, not to a Jupiter row without one.
+        else if (reason === 'price_unconfirmed' && !(row && row.priceUsd !== null && row.priceUsd > 0)) unconfirmed.push(mint);
         else if (row) out.push({ ...row, source: JUPITER_MARKET_ID, fallback: reason, sampledChanges: [...JUPITER_SAMPLED_CHANGES] });
       }
       if (jupiterError !== null) {
@@ -397,6 +410,9 @@ export function createCoinGeckoMarketProvider(deps: CoinGeckoMarketDeps): CoinGe
         if (unanswered.length > 0 || jupiterError instanceof RateLimitedError) throw new PartialTokenStatsError(out, unanswered, jupiterError);
         deps.log.warn('coingecko.jupiter_volume_failed', { tokens: valid.length, error: errorMessage(jupiterError).slice(0, 160) });
       }
+      // Neither a confirmed CoinGecko price nor a Jupiter price: the last snapshot stays (shown with its age) and the
+      // token is asked again, exactly as when a source fails.
+      if (unconfirmed.length > 0) throw new PartialTokenStatsError(out, unconfirmed, new Error('no second price confirms the converted CoinGecko price, and Jupiter has no price'));
       return out;
     },
 

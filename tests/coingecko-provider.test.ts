@@ -267,12 +267,18 @@ function rig() {
     snapshots.set(mint, snapshotOf('ready', [ap(`${mint}-a`, mint, { '5m': 10, '15m': 30, '30m': 60, '1h': 100, '6h': 600, '24h': 6_000 }, { reserve: 30_000, at: T0 - M }), ap(`${mint}-b`, mint, { '1h': 20, '6h': 400, '24h': 3_900 }, { reserve: 12_000, at: T0 - 2 * M })]));
     jupiterRow(mint);
   };
+  /** The same for a token whose multiplier is 1, as most are (raw price 100 = $100): nothing was converted, so nothing needs confirming. */
+  const plain = (mint: string, volume24h = 10_000) => {
+    healthy(mint, volume24h);
+    onchain.set(mint, { priceUsd: 100, volume24hUsd: volume24h, change24hPct: 2.5, reserveUsd: 50_000, lastTradeAt: TRADED });
+    multipliers.set(mint, 1);
+  };
   const one = async (mint: string) => {
     const rows = await provider.getTokenStats([mint]);
     expect(rows.length).toBe(1);
     return rows[0]!;
   };
-  return { clock, onchain, coin, calls, fail, snapshots, noted, multipliers, multiplierReads, jupiter, provider, healthy, jupiterRow, one };
+  return { clock, onchain, coin, calls, fail, snapshots, noted, multipliers, multiplierReads, jupiter, provider, healthy, plain, jupiterRow, one };
 }
 
 describe('CoinGecko provider: a token CoinGecko can price', () => {
@@ -325,7 +331,7 @@ describe('CoinGecko provider: a token CoinGecko can price', () => {
     expect(await stale.one(X)).toMatchObject({ source: COINGECKO_MARKET_ID, priceUsd: 100 });
 
     const quiet = rig();
-    quiet.healthy(X);
+    quiet.plain(X);
     quiet.jupiterRow(X, 150, { providerUpdatedAt: T0 - PRIMARY_RULES.coinMaxAgeMs - 1 }); // Jupiter has not updated the token lately
     expect(await quiet.one(X)).toMatchObject({ source: COINGECKO_MARKET_ID, priceUsd: 100 });
 
@@ -342,7 +348,7 @@ describe('CoinGecko provider: a token CoinGecko can price', () => {
 
   it('withholds a 15M sum resting on pool figures older than 15 minutes; Jupiter’s windows are not judged by the pools’ age', async () => {
     const r = rig();
-    r.healthy(X);
+    r.plain(X);
     r.clock.t = T0 + 16 * M; // the pool figures are now 17–18 minutes old
     const s = await r.one(X);
     expect(s).toMatchObject({ source: COINGECKO_MARKET_ID, volume: { '5m': 7, '15m': null, '30m': 60, '1h': 77 }, volumeStale: ['15m'], volumeOrigin: { poolsIssue: null } });
@@ -357,7 +363,7 @@ describe('CoinGecko provider: a token CoinGecko can price', () => {
 
   it('has no token-wide volume when Jupiter does not know the token — never the pools’ sum in its place', async () => {
     const r = rig();
-    r.healthy(X);
+    r.plain(X);
     r.jupiter.stats.delete(X);
     const s = await r.one(X);
     expect(s).toMatchObject({ source: COINGECKO_MARKET_ID, priceUsd: 100, volume: { '5m': null, '15m': 30, '30m': 60, '1h': null, '6h': null, '24h': null }, volumeOrigin: { token: null, poolsIssue: null } });
@@ -401,6 +407,7 @@ describe('CoinGecko provider: every reason its price cannot stand sends the whol
     ['thin_liquidity', 'its pools hold under $5,000', (r) => r.onchain.set(X, { priceUsd: 200, volume24hUsd: 10_000, change24hPct: 2.5, reserveUsd: PRIMARY_RULES.minReserveUsd - 1, lastTradeAt: TRADED })],
     ['price_disagrees', 'CoinGecko’s two prices are more than 1 % apart', (r) => r.coin.set(X, { priceUsd: 101.1, updatedAt: T0 - M })],
     ['price_disagrees', 'CoinGecko’s price and Jupiter’s current price are more than 1 % apart', (r) => r.jupiterRow(X, 98.9)],
+    ['price_unconfirmed', 'its multiplier is not 1 and no recent second price confirms the converted price', (r) => r.jupiterRow(X, 99.5, { providerUpdatedAt: T0 - PRIMARY_RULES.coinMaxAgeMs - 1 })],
     ['coingecko_unavailable', 'CoinGecko does not answer', (r) => void (r.fail.price = new Error('boom'))],
     ['budget', 'Solume’s own call budget is spent', (r) => void (r.fail.price = new CallBudgetError('price', 'daily_cap'))],
   ];
@@ -419,7 +426,7 @@ describe('CoinGecko provider: every reason its price cannot stand sends the whol
   });
 
   it('covers every declared reason', () => {
-    const declared: Record<TokenFallbackReason, true> = { coingecko_unavailable: true, budget: true, no_price: true, stale_price: true, multiplier_unknown: true, thin_liquidity: true, price_disagrees: true };
+    const declared: Record<TokenFallbackReason, true> = { coingecko_unavailable: true, budget: true, no_price: true, stale_price: true, multiplier_unknown: true, thin_liquidity: true, price_disagrees: true, price_unconfirmed: true };
     expect(new Set(cases.map((c) => c[0]))).toEqual(new Set(Object.keys(declared)));
   });
 
@@ -469,13 +476,129 @@ describe('CoinGecko provider: every reason its price cannot stand sends the whol
 
   it('a token waiting out a quality fallback is priced by CoinGecko again when Jupiter cannot serve it', async () => {
     const r = rig();
-    r.healthy(X);
-    r.onchain.set(X, { priceUsd: 200, volume24hUsd: 10_000, change24hPct: 2.5, reserveUsd: 4_000, lastTradeAt: TRADED });
+    r.plain(X);
+    r.onchain.set(X, { priceUsd: 100, volume24hUsd: 10_000, change24hPct: 2.5, reserveUsd: 4_000, lastTradeAt: TRADED });
     expect(await r.one(X)).toMatchObject({ source: JUPITER_MARKET_ID, fallback: 'thin_liquidity' });
-    r.onchain.set(X, { priceUsd: 200, volume24hUsd: 10_000, change24hPct: 2.5, reserveUsd: 50_000, lastTradeAt: TRADED });
+    r.onchain.set(X, { priceUsd: 100, volume24hUsd: 10_000, change24hPct: 2.5, reserveUsd: 50_000, lastTradeAt: TRADED });
     r.clock.t = T0 + M;
     r.jupiter.failWith = new Error('jupiter down');
     expect(await r.one(X)).toMatchObject({ source: COINGECKO_MARKET_ID, priceUsd: 100 });
+  });
+});
+
+describe('CoinGecko provider: a price converted by a multiplier other than 1 stands only when a second price confirms it', () => {
+  /** CoinGecko prices some pools per displayed token and others per raw unit: the token-level price follows the last trade. */
+  const OLD = { providerUpdatedAt: T0 - PRIMARY_RULES.coinMaxAgeMs - 1 };
+
+  it('a recent Jupiter price, or CoinGecko’s own recent aggregated price, within 1 % confirms it', async () => {
+    const byJupiter = rig();
+    byJupiter.healthy(X); // multiplier 2, Jupiter at $99.50 updated 30 seconds ago
+    expect(await byJupiter.one(X)).toMatchObject({ source: COINGECKO_MARKET_ID, priceUsd: 100 });
+
+    const byCoin = rig();
+    byCoin.healthy(X);
+    byCoin.jupiterRow(X, 150, OLD); // Jupiter has not updated the token lately: it neither confirms nor contradicts
+    byCoin.coin.set(X, { priceUsd: 100.4, updatedAt: T0 - M });
+    expect(await byCoin.one(X)).toMatchObject({ source: COINGECKO_MARKET_ID, priceUsd: 100 });
+  });
+
+  it('with no recent second price it gives way to Jupiter’s price, labelled — at once back when one confirms it', async () => {
+    const r = rig();
+    r.healthy(X);
+    r.jupiterRow(X, 99.5, OLD);
+    r.coin.set(X, { priceUsd: 100.4, updatedAt: T0 - PRIMARY_RULES.coinMaxAgeMs - 1 }); // too old to confirm anything
+    expect(await r.one(X)).toMatchObject({ source: JUPITER_MARKET_ID, fallback: 'price_unconfirmed', priceUsd: 99.5 });
+    expect(r.provider.diagnostics()).toMatchObject({ bySource: { coingecko: 0, jupiter: 1 }, fallbackReasons: { price_unconfirmed: 1 } });
+    // No waiting period: the price was not found wrong, only unconfirmed.
+    r.clock.t = T0 + 55_000;
+    r.jupiterRow(X, 99.5, { providerUpdatedAt: T0 + 30_000 });
+    expect(await r.one(X)).toMatchObject({ source: COINGECKO_MARKET_ID, priceUsd: 100 });
+  });
+
+  it('the measured case: a pool priced per displayed token at multiplier 8 is never served as an eighth of the price', async () => {
+    // CoinGecko's token-level price is the displayed price already ($100): ÷ 8 would be $12.50.
+    const wrongUnit = (r: ReturnType<typeof rig>) => {
+      r.healthy(X);
+      r.multipliers.set(X, 8);
+      r.onchain.set(X, { priceUsd: 100, volume24hUsd: 10_000, change24hPct: 2.5, reserveUsd: 50_000, lastTradeAt: TRADED });
+    };
+    // Jupiter current: the disagreement is seen, as before.
+    const seen = rig();
+    wrongUnit(seen);
+    expect(await seen.one(X)).toMatchObject({ source: JUPITER_MARKET_ID, fallback: 'price_disagrees', priceUsd: 99.5 });
+    // Jupiter idle on the token and no aggregated price: nothing could show the error, so the price is not used.
+    const idle = rig();
+    wrongUnit(idle);
+    idle.jupiterRow(X, 99.5, OLD);
+    expect(await idle.one(X)).toMatchObject({ source: JUPITER_MARKET_ID, fallback: 'price_unconfirmed', priceUsd: 99.5 });
+    // Jupiter failing: the token keeps its last snapshot and is asked again; no CoinGecko price is stored for it.
+    const down = rig();
+    wrongUnit(down);
+    down.plain(Y);
+    down.jupiter.failWith = new Error('jupiter down');
+    const err = await down.provider.getTokenStats([X, Y]).then(
+      () => null,
+      (e: unknown) => e,
+    );
+    expect(err).toBeInstanceOf(PartialTokenStatsError);
+    expect((err as PartialTokenStatsError).rows.map((s) => [s.mint, s.source, s.priceUsd])).toEqual([[Y, COINGECKO_MARKET_ID, 100]]);
+    expect((err as PartialTokenStatsError).failed).toEqual([X]);
+  });
+
+  it('Jupiter failing: a converted price still stands when the aggregated price confirms it, also for a token waiting out a fallback', async () => {
+    const r = rig();
+    r.healthy(X);
+    r.coin.set(X, { priceUsd: 100.4, updatedAt: T0 - M });
+    r.jupiter.failWith = new RateLimitedError('jupiter', 60_000);
+    const err = await r.provider.getTokenStats([X]).then(
+      () => null,
+      (e: unknown) => e,
+    );
+    expect((err as PartialTokenStatsError).rows.map((s) => [s.mint, s.source, s.priceUsd])).toEqual([[X, COINGECKO_MARKET_ID, 100]]);
+    expect((err as PartialTokenStatsError).failed).toEqual([]);
+
+    // Without that confirmation a token waiting out a fallback does not return to CoinGecko while Jupiter is down.
+    const waiting = rig();
+    waiting.healthy(X);
+    waiting.onchain.set(X, { priceUsd: 200, volume24hUsd: 10_000, change24hPct: 2.5, reserveUsd: 4_000, lastTradeAt: TRADED });
+    expect(await waiting.one(X)).toMatchObject({ source: JUPITER_MARKET_ID, fallback: 'thin_liquidity' });
+    waiting.onchain.set(X, { priceUsd: 200, volume24hUsd: 10_000, change24hPct: 2.5, reserveUsd: 50_000, lastTradeAt: TRADED });
+    waiting.clock.t = T0 + M;
+    const down = new Error('jupiter down');
+    waiting.jupiter.failWith = down;
+    await expect(waiting.provider.getTokenStats([X])).rejects.toBe(down); // nothing answered: the last snapshot stays
+  });
+
+  it('no confirmation and no Jupiter price: nothing is stored for the token — its last snapshot stays and it is asked again', async () => {
+    for (const arrange of [(r: ReturnType<typeof rig>) => void r.jupiter.stats.delete(X), (r: ReturnType<typeof rig>) => r.jupiterRow(X, 99.5, { priceUsd: null })]) {
+      const r = rig();
+      r.healthy(X);
+      r.plain(Y);
+      arrange(r);
+      const err = await r.provider.getTokenStats([X, Y]).then(
+        () => null,
+        (e: unknown) => e,
+      );
+      expect(err).toBeInstanceOf(PartialTokenStatsError);
+      const partial = err as PartialTokenStatsError;
+      expect(partial.rows.map((s) => [s.mint, s.source])).toEqual([[Y, COINGECKO_MARKET_ID]]);
+      expect(partial.failed).toEqual([X]);
+      expect(String((partial.cause as Error).message)).toMatch(/no second price confirms/);
+      expect(r.provider.diagnostics()).toMatchObject({ fallbackReasons: { price_unconfirmed: 1 }, jupiterFailures: 0 });
+    }
+  });
+
+  it('a multiplier within the tolerance of 1 needs no confirmation: its conversion cannot move the price past the check', async () => {
+    const r = rig();
+    r.healthy(X);
+    r.multipliers.set(X, 1.0057); // a dividend adjuster, as measured
+    r.jupiter.stats.delete(X);
+    expect(await r.one(X)).toMatchObject({ source: COINGECKO_MARKET_ID, priceUsd: 200 / 1.0057 });
+    const above = rig();
+    above.healthy(X);
+    above.multipliers.set(X, 1.02);
+    above.jupiterRow(X, 196, OLD);
+    expect(await above.one(X)).toMatchObject({ source: JUPITER_MARKET_ID, fallback: 'price_unconfirmed' });
   });
 });
 
@@ -531,7 +654,7 @@ describe('CoinGecko provider: calls and failures', () => {
 
   it('Jupiter failing does not cost the tokens CoinGecko priced; with nothing else to give, its own error is thrown', async () => {
     const r = rig();
-    r.healthy(X);
+    r.plain(X);
     r.healthy(Y);
     r.onchain.delete(Y);
     const down = new Error('jupiter down');
@@ -553,12 +676,12 @@ describe('CoinGecko provider: calls and failures', () => {
 
   it('when Jupiter misses a batch its last volume is shown a little longer — each window by Jupiter’s own rule, ten minutes at most — and the price stays current', async () => {
     const r = rig();
-    r.healthy(X);
+    r.plain(X);
     await r.one(X);
     r.jupiter.failWith = new Error('jupiter down');
 
     r.clock.t = T0 + 55_000;
-    r.onchain.set(X, { priceUsd: 200.6, volume24hUsd: 10_000, change24hPct: 2.6, reserveUsd: 50_000, lastTradeAt: TRADED });
+    r.onchain.set(X, { priceUsd: 100.3, volume24hUsd: 10_000, change24hPct: 2.6, reserveUsd: 50_000, lastTradeAt: TRADED });
     expect(await r.one(X)).toMatchObject({ source: COINGECKO_MARKET_ID, capturedAt: T0 + 55_000, priceUsd: 100.3, volume: { '5m': 7, '1h': 77, '24h': 7_777 }, volumeOrigin: { token: { source: JUPITER_MARKET_ID, fetchedAt: T0, updatedAt: T0 - 30_000, carried: true } } });
     expect(r.provider.diagnostics().volume).toMatchObject({ tokenWide: 0, carried: 1 });
 
@@ -577,7 +700,7 @@ describe('CoinGecko provider: calls and failures', () => {
 
   it('a 429 from Jupiter is passed on even when CoinGecko priced every token, so the schedule honours the pause', async () => {
     const r = rig();
-    r.healthy(X);
+    r.plain(X);
     const limited = new RateLimitedError('jupiter', 60_000);
     r.jupiter.failWith = limited;
     const err = await r.provider.getTokenStats([X]).then(

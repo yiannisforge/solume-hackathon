@@ -423,11 +423,14 @@ describe('a Jupiter-priced asset under CoinGecko (the fallback)', () => {
       expect(html).toContain(attr('Token price (Jupiter: CoinGecko’s price could not be used for this asset)'));
     }
     // Every reason has its own sentence, ending as a sentence; the pools' state is no longer a reason to change the price source.
-    expect(REASONS).toEqual(['coingecko_unavailable', 'budget', 'no_price', 'stale_price', 'multiplier_unknown', 'thin_liquidity', 'price_disagrees']);
+    expect(REASONS).toEqual(['coingecko_unavailable', 'budget', 'no_price', 'stale_price', 'multiplier_unknown', 'thin_liquidity', 'price_disagrees', 'price_unconfirmed']);
     expect(FALLBACK_REASON_TEXT.stale_price).toBe('CoinGecko’s on-chain price for this token comes from a trade made too long ago to stand as its price now.');
     expect(new Set(Object.values(FALLBACK_REASON_TEXT)).size).toBe(REASONS.length);
     for (const t of [...Object.values(FALLBACK_REASON_TEXT), ...Object.values(POOL_ISSUE_TEXT)]) expect(t).toMatch(/\.$/);
     expect(FALLBACK_REASON_TEXT.no_price).toBe('CoinGecko reports no on-chain price for this token.');
+    expect(FALLBACK_REASON_TEXT.price_unconfirmed).toBe(
+      'this token’s on-chain multiplier is not 1, so CoinGecko’s price has to be converted into the token’s displayed units, and no second recent price (CoinGecko’s own aggregated price, or Jupiter’s) was there to confirm the result.',
+    );
     expect(FALLBACK_REASON_TEXT.price_disagrees).toBe('CoinGecko’s on-chain price for this token disagrees with a second reference (CoinGecko’s own aggregated price, or Jupiter’s current price).');
   });
 

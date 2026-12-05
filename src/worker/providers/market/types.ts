@@ -134,7 +134,7 @@ export interface TokenMarketStats {
 }
 
 /** Why a token's PRICE (and with it the whole snapshot) is served by Jupiter under the CoinGecko provider. */
-export type TokenFallbackReason = 'coingecko_unavailable' | 'budget' | 'no_price' | 'multiplier_unknown' | 'stale_price' | 'thin_liquidity' | 'price_disagrees';
+export type TokenFallbackReason = 'coingecko_unavailable' | 'budget' | 'no_price' | 'multiplier_unknown' | 'stale_price' | 'thin_liquidity' | 'price_disagrees' | 'price_unconfirmed';
 
 /** Why a CoinGecko-priced token's covered-pool volume (15M / 30M) is withheld. */
 export type PoolVolumeIssue = 'no_pools' | 'pools_pending' | 'pools_stale' | 'low_coverage';
