@@ -24,7 +24,7 @@ import { ACTIVITY_STALE_MS, COINGECKO_ATTRIBUTION, marketActivityResponse } from
 import { createHttpClient, RateLimitedError, type FetchFn } from '../src/worker/lib/http';
 import { silentLogger, type LogFields, type Logger } from '../src/worker/lib/log';
 import { ACTIVITY_TIMING, MarketActivityService, type ActivitySnapshot, type HeldActivity } from '../src/worker/live/market-activity';
-import { CallBudget, CallBudgetError, DAILY_CALLS_RANGE, DEFAULT_DAILY_CALLS, LANE_CEILING, dailyCallCap, type CallLane } from '../src/worker/providers/coingecko/budget';
+import { CallBudget, CallBudgetError, DAILY_CALLS_RANGE, DEFAULT_DAILY_CALLS, LANE_CEILING, PLAN_RESERVE_CALLS, dailyCallCap, daysLeftInMonth, type CallLane } from '../src/worker/providers/coingecko/budget';
 import { COINGECKO_BASE, CoinGeckoClient, CoinGeckoUnconfiguredError, POOLS_PER_CALL, normalizePool, poolBatches } from '../src/worker/providers/coingecko/client';
 import { syncRwaSources } from '../src/worker/services/source-sync';
 import nvdaxFixture from './fixtures/market-activity-nvdax.json';
@@ -297,8 +297,55 @@ describe('CoinGecko call budget', () => {
   it('reads COINGECKO_DAILY_CALLS within hard bounds', () => {
     expect([dailyCallCap(undefined), dailyCallCap(''), dailyCallCap('abc'), dailyCallCap('0'), dailyCallCap('-5')]).toEqual(Array(5).fill(DEFAULT_DAILY_CALLS));
     expect([dailyCallCap('100'), dailyCallCap('2000.4'), dailyCallCap(' 12000 '), dailyCallCap('9999999')]).toEqual([DAILY_CALLS_RANGE.min, 2_000, 12_000, DAILY_CALLS_RANGE.max]);
-    // The default leaves headroom under the plan's 500,000 monthly credits even in a 31-day month.
-    expect(DEFAULT_DAILY_CALLS * 31).toBeLessThan(500_000);
+    // The default alone would overspend a full month of the plan's 500,000 credits: the plan cap (below) is what
+    // keeps the month whole.
+    expect(DEFAULT_DAILY_CALLS).toBe(18_000);
+  });
+
+  it('lowers the day’s cap to what the plan’s remaining credits allow until the month ends, and lifts it again', () => {
+    const noon5Dec = Date.UTC(2026, 11, 5, 12);
+    expect([daysLeftInMonth(noon5Dec), daysLeftInMonth(Date.UTC(2026, 11, 31, 23, 59)), daysLeftInMonth(Date.UTC(2027, 1, 1))]).toEqual([27, 1, 28]);
+    const { budget, spend, open } = make(18_000, noon5Dec);
+    expect(budget.stats()).toMatchObject({ dailyCap: 18_000, effectiveCap: 18_000, plan: null });
+
+    // Plenty left: 487,000 spendable over 27 days is more than the configured cap, which stays in force.
+    budget.notePlanRemaining(492_000);
+    expect(budget.stats()).toMatchObject({ effectiveCap: 18_000, plan: { remaining: 492_000, daysLeft: 27, dailyCap: Math.floor((492_000 - PLAN_RESERVE_CALLS) / 27) } });
+
+    // Something else spent from the key: 140,000 left, 135,000 spendable, 5,000 a day until the month ends.
+    budget.notePlanRemaining(140_000);
+    expect(budget.stats()).toMatchObject({ dailyCap: 18_000, effectiveCap: 5_000, remainingToday: 5_000, plan: { dailyCap: 5_000 } });
+    spend(4_249);
+    expect(open()).toEqual([...LANES].sort());
+    spend(1); // 85 % of the cap in force
+    expect(budget.blocked('discovery')).toBe('daily_cap');
+    expect(budget.allows('pools_hot')).toBe(true);
+    spend(750);
+    // Prices stop at the plan's cap. Reading the plan's counters stays possible: it is what can lift the cap.
+    expect(open()).toEqual(['usage']);
+    expect(budget.stats()).toMatchObject({ used: 5_000, remainingToday: 0 });
+
+    // A later reading counts what this day already spent as part of the day's share, not on top of it.
+    budget.notePlanRemaining(135_000);
+    expect(budget.stats().plan).toMatchObject({ dailyCap: Math.floor((135_000 + 5_000 - PLAN_RESERVE_CALLS) / 27) });
+    expect(budget.allows('price')).toBe(false);
+
+    // The credits were topped up, or the counters are unknown: the configured cap is back.
+    budget.notePlanRemaining(480_000);
+    expect(budget.stats().effectiveCap).toBe(Math.floor((480_000 + 5_000 - PLAN_RESERVE_CALLS) / 27));
+    expect(budget.allows('price')).toBe(true);
+    budget.notePlanRemaining(null);
+    expect(budget.stats()).toMatchObject({ effectiveCap: 18_000, plan: null });
+  });
+
+  it('never plans to spend the reserve: with nothing spendable left the cap is zero', () => {
+    const { budget } = make(18_000, Date.UTC(2026, 11, 31, 9));
+    budget.notePlanRemaining(PLAN_RESERVE_CALLS + 1_200);
+    expect(budget.stats()).toMatchObject({ effectiveCap: 1_200, plan: { daysLeft: 1 } });
+    budget.notePlanRemaining(PLAN_RESERVE_CALLS - 1);
+    expect(budget.stats().effectiveCap).toBe(0);
+    expect(budget.allows('price')).toBe(false);
+    expect(budget.allows('usage')).toBe(true);
   });
 
   it('sheds the least valuable work first as the day’s spend nears the cap', () => {
@@ -902,12 +949,14 @@ describe('market activity collector', () => {
   });
 
   it('never spends past the daily cap: work stops lane by lane, what is held stays, and the next UTC day resumes', async () => {
-    const { cg, clock, service, settle, budget } = rig({ dailyCap: 10 });
+    // (11: the plan's counters are read first, then the ten calls this test is about.)
+    const { cg, clock, service, settle, budget } = rig({ dailyCap: 11 });
     script(cg);
     service.setAssets([A, B, C, D, E]);
     await settle();
-    expect(cg.requests.length).toBeLessThanOrEqual(10);
-    expect(budget.stats()).toMatchObject({ used: cg.requests.length, dailyCap: 10 });
+    expect(cg.of('key').length).toBe(1);
+    expect(cg.requests.length).toBeLessThanOrEqual(11);
+    expect(budget.stats()).toMatchObject({ used: cg.requests.length, dailyCap: 11 });
     // Discovery was cut off part-way through the fourth asset: it is not shown half-discovered.
     expect([A, B, C].map((m) => service.snapshot(m).status)).toEqual(['ready', 'ready', 'ready']);
     expect(service.snapshot(A).pools.length).toBe(25);
@@ -917,7 +966,7 @@ describe('market activity collector', () => {
     // Hours later, still the same day: everything is due, nothing is sent beyond the cap.
     clock.t = T0 + 6 * 3_600_000;
     await settle();
-    expect(cg.requests.length).toBeLessThanOrEqual(10);
+    expect(cg.requests.length).toBeLessThanOrEqual(11);
     expect(service.snapshot(A).pools.length).toBe(25);
 
     const spent = cg.requests.length;
@@ -925,7 +974,7 @@ describe('market activity collector', () => {
     await settle();
     expect(cg.requests.length).toBeGreaterThan(spent);
     expect(budget.stats()).toMatchObject({ day: '2026-12-06' });
-    expect(budget.stats().used).toBeLessThanOrEqual(10);
+    expect(budget.stats().used).toBeLessThanOrEqual(11);
   });
 
   it('opens only verified assets on request, never calls for a request itself, and forgets an unlisted asset nobody looks at', async () => {

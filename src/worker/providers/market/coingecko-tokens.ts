@@ -46,7 +46,7 @@ export const PRIMARY_RULES = {
   /** Both sides of the token's pools, USD: below this the on-chain price is one small pool's last trade. */
   minReserveUsd: 5_000,
   /** CoinGecko's on-chain price against a second reference (its own aggregated price, Jupiter's price), when that one is recent. */
-  maxDisagreement: 0.05,
+  maxDisagreement: 0.01,
   coinMaxAgeMs: 15 * 60_000,
   /** The aggregated price is re-read this often per token (a cross-check, not a served value). */
   coinRefreshMs: 5 * 60_000,

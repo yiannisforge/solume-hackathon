@@ -215,8 +215,8 @@ function rig() {
     log: silentLogger,
     now: () => clock.t,
   });
-  /** Jupiter's view of a token ($99 unless said otherwise), fetched at T0 from an update 30 seconds earlier. */
-  const jupiterRow = (mint: string, price = 99, over: Partial<TokenMarketStats> = {}) => {
+  /** Jupiter's view of a token ($99.50 unless said otherwise: within the 1 % the price check allows), fetched at T0 from an update 30 seconds earlier. */
+  const jupiterRow = (mint: string, price = 99.5, over: Partial<TokenMarketStats> = {}) => {
     jupiter.set(mint, { '5m': 7, '1h': 77, '6h': 777, '24h': 7_777 }, price, { '5m': 0.4, '1h': 1.1, '24h': 3 });
     Object.assign(jupiter.stats.get(mint)!, { capturedAt: T0, providerUpdatedAt: T0 - 30_000, source: JUPITER_MARKET_ID, ...over });
   };
@@ -311,7 +311,7 @@ describe('CoinGecko provider: a token CoinGecko can price', () => {
   it('passes on the windows Jupiter itself withheld, marked as Jupiter marks them', async () => {
     const r = rig();
     r.healthy(X);
-    r.jupiterRow(X, 99, { volume: { '5m': null, '15m': null, '30m': null, '1h': null, '6h': null, '24h': 7_777 }, volumeStale: ['5m'], volumeInconsistent: ['1h', '6h'] });
+    r.jupiterRow(X, 99.5, { volume: { '5m': null, '15m': null, '30m': null, '1h': null, '6h': null, '24h': 7_777 }, volumeStale: ['5m'], volumeInconsistent: ['1h', '6h'] });
     expect(await r.one(X)).toMatchObject({ source: COINGECKO_MARKET_ID, volume: { '5m': null, '15m': 30, '1h': null, '6h': null, '24h': 7_777 }, volumeStale: ['5m'], volumeInconsistent: ['1h', '6h'] });
   });
 
@@ -359,8 +359,8 @@ describe('CoinGecko provider: every reason its price cannot stand sends the whol
     ['stale_price', 'CoinGecko does not say when the price’s trade happened', (r) => r.onchain.set(X, { priceUsd: 200, volume24hUsd: 10_000, change24hPct: 2.5, reserveUsd: 50_000, lastTradeAt: null })],
     ['multiplier_unknown', 'the mint’s UI multiplier has not been read', (r) => r.multipliers.delete(X)],
     ['thin_liquidity', 'its pools hold under $5,000', (r) => r.onchain.set(X, { priceUsd: 200, volume24hUsd: 10_000, change24hPct: 2.5, reserveUsd: PRIMARY_RULES.minReserveUsd - 1, lastTradeAt: TRADED })],
-    ['price_disagrees', 'CoinGecko’s two prices are more than 5 % apart', (r) => r.coin.set(X, { priceUsd: 106.1, updatedAt: T0 - M })],
-    ['price_disagrees', 'CoinGecko’s price and Jupiter’s current price are more than 5 % apart', (r) => r.jupiterRow(X, 94)],
+    ['price_disagrees', 'CoinGecko’s two prices are more than 1 % apart', (r) => r.coin.set(X, { priceUsd: 101.1, updatedAt: T0 - M })],
+    ['price_disagrees', 'CoinGecko’s price and Jupiter’s current price are more than 1 % apart', (r) => r.jupiterRow(X, 98.9)],
     ['coingecko_unavailable', 'CoinGecko does not answer', (r) => void (r.fail.price = new Error('boom'))],
     ['budget', 'Solume’s own call budget is spent', (r) => void (r.fail.price = new CallBudgetError('price', 'daily_cap'))],
   ];
@@ -518,8 +518,8 @@ describe('CoinGecko provider: calls and failures', () => {
     r.jupiter.failWith = new Error('jupiter down');
 
     r.clock.t = T0 + 55_000;
-    r.onchain.set(X, { priceUsd: 202, volume24hUsd: 10_000, change24hPct: 2.6, reserveUsd: 50_000, lastTradeAt: TRADED });
-    expect(await r.one(X)).toMatchObject({ source: COINGECKO_MARKET_ID, capturedAt: T0 + 55_000, priceUsd: 101, volume: { '5m': 7, '1h': 77, '24h': 7_777 }, volumeOrigin: { token: { source: JUPITER_MARKET_ID, fetchedAt: T0, updatedAt: T0 - 30_000, carried: true } } });
+    r.onchain.set(X, { priceUsd: 200.6, volume24hUsd: 10_000, change24hPct: 2.6, reserveUsd: 50_000, lastTradeAt: TRADED });
+    expect(await r.one(X)).toMatchObject({ source: COINGECKO_MARKET_ID, capturedAt: T0 + 55_000, priceUsd: 100.3, volume: { '5m': 7, '1h': 77, '24h': 7_777 }, volumeOrigin: { token: { source: JUPITER_MARKET_ID, fetchedAt: T0, updatedAt: T0 - 30_000, carried: true } } });
     expect(r.provider.diagnostics().volume).toMatchObject({ tokenWide: 0, carried: 1 });
 
     // Jupiter's update is now older than five minutes: its 5M figure no longer describes the last five minutes.
@@ -527,7 +527,7 @@ describe('CoinGecko provider: calls and failures', () => {
     expect(await r.one(X)).toMatchObject({ volume: { '5m': null, '1h': 77, '24h': 7_777 }, volumeStale: ['5m'], volumeOrigin: { token: { carried: true } } });
 
     r.clock.t = T0 + PRIMARY_RULES.volumeCarryMs + 1_000;
-    expect(await r.one(X)).toMatchObject({ priceUsd: 101, volume: { '5m': null, '1h': null, '6h': null, '24h': null }, volumeOrigin: { token: null } });
+    expect(await r.one(X)).toMatchObject({ priceUsd: 100.3, volume: { '5m': null, '1h': null, '6h': null, '24h': null }, volumeOrigin: { token: null } });
 
     // Jupiter answers again: its figures, as fetched.
     r.jupiter.failWith = null;
@@ -556,7 +556,7 @@ describe('CoinGecko provider: calls and failures', () => {
     r.healthy(Y);
     r.fail.price = new Error('boom');
     const rows = await r.provider.getTokenStats([X, Y]);
-    expect(rows.map((s) => [s.source, s.fallback, s.priceUsd])).toEqual([[JUPITER_MARKET_ID, 'coingecko_unavailable', 99], [JUPITER_MARKET_ID, 'coingecko_unavailable', 99]]);
+    expect(rows.map((s) => [s.source, s.fallback, s.priceUsd])).toEqual([[JUPITER_MARKET_ID, 'coingecko_unavailable', 99.5], [JUPITER_MARKET_ID, 'coingecko_unavailable', 99.5]]);
     expect(r.calls.coin).toEqual([]); // no second CoinGecko call into an outage
     expect(r.provider.diagnostics()).toMatchObject({ coingeckoFailures: 1, lastCoinGeckoFailure: { at: T0, error: 'boom' }, bySource: { coingecko: 0, jupiter: 2 } });
   });

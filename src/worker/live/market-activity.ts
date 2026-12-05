@@ -11,8 +11,8 @@
  *   refresh   — tracked pools re-read 50 a call: pools of an asset someone has open every 30 s, pools trading in the
  *               last hour every 2.5 minutes, the rest every 20 minutes (at once when a quiet asset's token-level
  *               volume shows it trading again). One snapshot per pool, shared by both assets of an asset-to-asset pair.
- * The cadence is what the plan's 500,000 monthly calls allow with the token prices read every minute: about 11,000
- * calls a day for ~1,800 pools of ~140 assets (measured 5 Dec 2026), under the 15,000 daily cap.
+ * The cadence is what the plan's 500,000 monthly calls allow with the token prices read every minute: about 15,000
+ * calls a day in all for ~1,800 pools of ~190 assets (measured 5 Dec 2026), under the 18,000 daily cap.
  * A failed or refused call leaves the last snapshot in place with its fetch time; nothing is blanked or zeroed.
  * Coverage is measured, not assumed: tracked 24h volume against CoinGecko's own token-level 24h volume.
  */
@@ -273,6 +273,9 @@ export class MarketActivityService {
     const allowed = (lane: CallLane) => !blocked.has(lane) && this.deps.client.budget.allows(lane);
     const watched = [...this.assets.values()].filter((a) => a.watchUntil > now);
 
+    // 0. The plan's own counters, first after a start and then a few times a day: they bound what a day may spend.
+    if (allowed('usage') && now - this.lastUsageAt >= ACTIVITY_TIMING.usageMs) return { lane: 'usage', run: () => this.refreshUsage() };
+
     // 1. An opened asset that was never discovered.
     if (allowed('watch')) {
       const a = watched.filter((x) => x.discoveredAt === 0 && x.nextDiscoveryAt <= now).sort((x, y) => y.lastRequestAt - x.lastRequestAt)[0];
@@ -329,8 +332,6 @@ export class MarketActivityService {
       const addresses = batch(() => true);
       if (addresses.length > 0) return { lane: 'pools_warm', run: () => this.refresh(addresses, 'pools_warm') };
     }
-    // 7. The account's monthly counters, a few times a day.
-    if (allowed('usage') && now - this.lastUsageAt >= ACTIVITY_TIMING.usageMs) return { lane: 'usage', run: () => this.refreshUsage() };
     return null;
   }
 
@@ -510,6 +511,8 @@ export class MarketActivityService {
     this.lastUsageAt = this.deps.now();
     const u = await this.deps.client.keyUsage();
     this.keyUsage = { ...u, at: this.deps.now() };
+    // The month's remaining credits bound what a day may spend (see CallBudget.notePlanRemaining).
+    this.deps.client.budget.notePlanRemaining(u.remainingThisMonth);
   }
 
   diagnostics(now = this.deps.now()) {

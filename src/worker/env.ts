@@ -101,7 +101,7 @@ export interface Env {
    * not offered — everything else works exactly as before. A plain variable: no code deploy to switch.
    */
   MARKET_ACTIVITY?: string;
-  /** Solume's own cap on CoinGecko calls per UTC day (default 15000 ≈ 465,000 a month of the Analyst plan's 500,000). */
+  /** Solume's own cap on CoinGecko calls per UTC day (default 18000; the plan's remaining credits can lower it: budget.ts). */
   COINGECKO_DAILY_CALLS?: string;
   /** CoinGecko Pro API key: a secret only, sent only in a request header to CoinGecko, never logged or exposed. */
   COINGECKO_API_KEY?: string;
