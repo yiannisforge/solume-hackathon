@@ -7,7 +7,7 @@ import { describe, expect, it } from 'vitest';
 import { computeVolumeSplit } from '../src/shared/markets';
 import { base58Encode, base64ToBytes, pubkeyBytes } from '../src/worker/lib/base58';
 import { silentLogger } from '../src/worker/lib/log';
-import { COLLECTOR_LIMITS, COVERAGE_TRUSTED_FROM, OnchainCollector, type CollectorStorage, type SocketLike } from '../src/worker/onchain/collector';
+import { COLLECTOR_LIMITS, COVERAGE_TRUSTED_FROM, OnchainCollector, endpointOrigin, type CollectorStorage, type SocketLike } from '../src/worker/onchain/collector';
 import { DISCRIMINATORS, parseLogs, type SwapEventData } from '../src/worker/onchain/events';
 import { QuotePrices } from '../src/worker/onchain/prices';
 import { RESOLVE_BATCH, SELECTION, resolvePools, restoreRegistry, savedRegistry, selectPools, trackedFromAccount, type PoolCandidate } from '../src/worker/onchain/registry';
@@ -1441,6 +1441,33 @@ describe('on-chain collector', () => {
     }
     expect(h.c.stats.subscribeTimeouts).toBe(1);
     expect(h.c.diagnostics().subscribed).toBe(45);
+  });
+
+  it('diagnostics and the connect-failure log name the stream endpoint by scheme and host only: a key in its URL is never echoed', async () => {
+    const key = 'k3y-THAT-must-NOT-leak-0123456789';
+    const warned: unknown[] = [];
+    const c = new OnchainCollector({
+      now: () => 1_800_000_000_000,
+      log: { ...silentLogger, warn: (event, fields) => void warned.push({ event, ...fields }) },
+      rpc: new FakeRpc(),
+      storage: new MemStorage(),
+      // A key in every place a provider may put one: userinfo, path and query string.
+      wsUrls: [`wss://user:${key}@stream.example.invalid:8443/${key}/ws?api-key=${key}`],
+      connect: async () => {
+        throw new Error('refused');
+      },
+    });
+    c.setPools([usdcPool]);
+    await c.tick();
+    const d = c.diagnostics();
+    expect(d.connections.map((x) => x.url)).toEqual(['wss://stream.example.invalid:8443']);
+    expect(JSON.stringify(d)).not.toContain(key);
+    expect(warned).toContainEqual({ event: 'onchain.connect_failed', url: 'wss://stream.example.invalid:8443', error: 'refused' });
+    expect(JSON.stringify(warned)).not.toContain(key);
+    // Keyless endpoints keep their host; anything unparsable is reported as empty, never verbatim.
+    expect(endpointOrigin('wss://rpc.solanatracker.io/public')).toBe('wss://rpc.solanatracker.io');
+    expect(endpointOrigin(`not a url ${key}`)).toBe('');
+    expect(endpointOrigin('')).toBe('');
   });
 
   it('ignores the placeholder all-zero signature the provider sometimes sends', async () => {

@@ -1,11 +1,30 @@
 // Capped live validation of the on-chain layer (≤ 30 min): restart recovery, expanded-asset recovery,
 // page-1 split availability, RPC usage (keyless endpoints vs the Helius key), audit-found missing swaps.
 // usage: ADMIN_TOKEN=... node scripts/onchain-validate.mjs --url=https://<host> [--minutes=20] [--restart] [--expand=<mint>]
+// --url is required (there is no default host). ADMIN_TOKEN is sent only with --restart, and only over https
+// (plain http is accepted for localhost alone).
 // Never prints a key: it only reads the aggregate /api/live/onchain diagnostics.
+const USAGE = 'usage: ADMIN_TOKEN=... node scripts/onchain-validate.mjs --url=https://<host> [--minutes=20] [--restart] [--expand=<mint>]';
+const fail = (msg) => {
+  console.error(`error: ${msg}\n${USAGE}`);
+  process.exit(1);
+};
 const arg = (name, d) => process.argv.find((a) => a.startsWith(`--${name}=`))?.split('=')[1] ?? (process.argv.includes(`--${name}`) ? true : d);
-const HOST = arg('url', 'https://solume.yjc-1994.workers.dev');
-const MINUTES = Math.min(30, Number(arg('minutes', 20)));
 const RESTART = arg('restart', false) === true;
+const urlArg = arg('url', null);
+if (typeof urlArg !== 'string' || urlArg === '') fail('--url=<base URL of the Solume to validate> is required');
+let base = null;
+try {
+  base = new URL(urlArg);
+} catch {
+  fail('--url is not a valid URL');
+}
+if (base.protocol !== 'https:' && base.protocol !== 'http:') fail('--url must be an http(s) URL');
+const LOCAL = ['localhost', '127.0.0.1', '[::1]'].includes(base.hostname);
+if (RESTART && !process.env.ADMIN_TOKEN) fail('ADMIN_TOKEN env var required for --restart');
+if (RESTART && base.protocol !== 'https:' && !LOCAL) fail('refusing to send ADMIN_TOKEN over plain http to a host other than localhost: use https');
+const HOST = base.origin;
+const MINUTES = Math.min(30, Number(arg('minutes', 20)));
 const EXPAND = arg('expand', 'MRNAzXzhNcaEXJPibHEn8cd4vyekCDiivTyEwswLUCT');
 const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
 const get = async (p) => {

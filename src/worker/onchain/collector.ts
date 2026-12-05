@@ -305,6 +305,19 @@ interface RepairEvent {
 const isRateLimited = (err: unknown) => /rate limit|cooling down|429|quota|keyless refusal/i.test(errorMessage(err));
 
 /**
+ * Scheme and host of an endpoint URL, for diagnostics and logs: a provider's WebSocket URL can carry an API key in its
+ * path, query string or userinfo, so none of those is ever reported. Empty when the URL cannot be parsed.
+ */
+export function endpointOrigin(url: string): string {
+  try {
+    const u = new URL(url);
+    return `${u.protocol}//${u.host}`;
+  } catch {
+    return '';
+  }
+}
+
+/**
  * Windows end on a bucket boundary at least settleMs behind now: every bucket
  * in a window is whole (no pro rata) and swaps still in flight are not missed.
  */
@@ -611,7 +624,7 @@ export class OnchainCollector {
       conn.retryAt = this.deps.now() + conn.backoffMs;
       conn.backoffMs = Math.min(conn.backoffMs * 2, 30_000);
       this.deps.log.warn('onchain.connect_failed', {
-        url,
+        url: endpointOrigin(url),
         error: errorMessage(err),
       });
     }
@@ -1743,7 +1756,8 @@ export class OnchainCollector {
       subscribed: [...this.pools.values()].filter((e) => e.subId !== null).length,
       connections: this.connections.map((c) => ({
         id: c.id,
-        url: c.url,
+        // Scheme and host only: the URL itself may carry the provider's API key.
+        url: endpointOrigin(c.url),
         state: c.state,
         pools: c.pools.size,
         subs: c.subToPool.size,
