@@ -99,7 +99,7 @@ fallback.
 
 ## Screenshots
 
-In [`docs/screenshots/`](screenshots/), taken from the local build against live data on 5 December 2026:
+In [`docs/screenshots/`](screenshots/), taken from a preview deployment against live data on 6 December 2026:
 
 | File | Shows |
 |---|---|
@@ -110,6 +110,5 @@ In [`docs/screenshots/`](screenshots/), taken from the local build against live 
 | [`markets-15m-phone.png`](screenshots/markets-15m-phone.png) | The Markets page on a phone |
 | [`market-activity-phone.png`](screenshots/market-activity-phone.png) | The panel on a phone |
 
-The local build has no stock-market data key, so the underlying reference, the token / underlying premium and the
-session tiles read "unavailable" in these images; in production they are filled. It was a Saturday: the US market was
-closed.
+It was a Sunday: the US market was closed, so each underlying reference is Friday's close and the token / underlying
+figure is measured against that last close.
