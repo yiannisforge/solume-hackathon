@@ -11,17 +11,24 @@ export function CoinGeckoCredit({ className = '' }: { className?: string }) {
 }
 
 /**
- * The Markets page's quiet source line under the CoinGecko token-market provider: which source each token figure comes
+ * The About page's summary of the token figures' sources under the CoinGecko token-market provider (at the head of its
+ * Data sources section; it used to sit under the Markets page's market strip): which source each token figure comes
  * from (CoinGecko's price; Jupiter's token volume; CoinGecko-covered pools at 15M / 30M; Jupiter for the assets
  * CoinGecko cannot price — the cards mark those) and CoinGecko's attribution. Renders nothing under the other
  * providers, where every figure has the one source the tooltips already name.
  */
-export function TokenSourceLine() {
+export function TokenSourceLine({ credit = true }: { credit?: boolean }) {
   const tm = useTokenMarket();
   if (tm.provider !== 'coingecko' || !tm.fallback) return null;
   return (
     <p className="source-line">
-      {sourceLineText(tm)} <CoinGeckoCredit />
+      {sourceLineText(tm)}
+      {credit ? (
+        <>
+          {" "}
+          <CoinGeckoCredit />
+        </>
+      ) : null}
     </p>
   );
 }

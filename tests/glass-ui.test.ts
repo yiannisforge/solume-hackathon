@@ -265,10 +265,10 @@ describe('intermediate widths (unfolded foldables, portrait tablets): one layout
 });
 
 describe('card figures, the market ticker, the strip spacing and the scrolled ring', () => {
-  it('up to 1240 px the six figures form one three-column grid (two below 480 px); the desktop groups are untouched', () => {
+  it('up to 1360 px the six figures form one three-column grid (two below 480 px); the desktop groups are untouched', () => {
     expect(rule('.card-market')).toContain('grid-template-columns: 1fr 1fr 1.4fr');
-    expect(rule('.card-under')).toContain('grid-template-columns: 0.8fr 1.3fr 1fr');
-    const at = styles.indexOf('@media (max-width: 1240px) {');
+    expect(rule('.card-under')).toContain('grid-template-columns: 1.33fr 1.5fr 1fr');
+    const at = styles.indexOf('@media (max-width: 1360px) {');
     const mid = styles.slice(at, styles.indexOf('\n}\n', at));
     expect(mid).toContain('\n  .card-figs {\n    grid-template-columns: repeat(3, minmax(0, 1fr));');
     expect(mid).toContain('\n  .card-market,\n  .card-under {\n    display: contents;');

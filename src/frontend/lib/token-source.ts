@@ -289,7 +289,7 @@ export function referenceLabel(source: string | null | undefined): string {
   return id ? TOKEN_MARKET_INFO[id].label : 'Jupiter';
 }
 
-/** The Markets page's quiet source line under a provider with a second source (the attribution link follows it). */
+/** The About page's one-paragraph summary of the token figures' sources under a provider with a second source (the attribution link follows it). */
 export function sourceLineText(tm: TokenMarketView): string {
   const fb = tm.fallback;
   if (!fb) return '';

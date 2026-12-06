@@ -39,7 +39,7 @@ function Card({ icon, label, value, sub, title, tone, valueClass }: { icon: Icon
   return (
     <div className={`summary-card${tone ? ` tone-${tone}` : ''}`} title={title}>
       <span className="summary-icon" aria-hidden="true">
-        <Icon name={icon} size={20} />
+        <Icon name={icon} size={18} />
       </span>
       <span className="summary-text">
         <span className="summary-label">{label}</span>

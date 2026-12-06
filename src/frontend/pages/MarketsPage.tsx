@@ -4,13 +4,13 @@ import { DEFAULT_TIMEFRAME, TIMEFRAMES, isValidSort, poolSortKey, poolSortOf, ty
 import { dexFamilyName } from '../../shared/eligibility';
 import { TRACKED_FAMILIES, dexParam, familiesText, parseDexParam, parseQuoteParam, quoteParam, selectionLabel, type QuoteKind, type TrackedFamily } from '../../shared/venues';
 import { AssetBatch } from '../components/AssetBatch';
-import { TokenSourceLine } from '../components/DataCredit';
 import { EmptyState, ErrorBanner } from '../components/common';
 import { MultiSeg, type SegOption } from '../components/FilterSeg';
 import { FiltersPanel, activeFilterCount, parseMinFees, type FilterValues } from '../components/FiltersPanel';
 import { Icon } from '../components/Icon';
 import { LoadMore } from '../components/LoadMore';
 import { MarketStripView } from '../components/MarketStrip';
+import { PoweredBy } from '../components/PoweredBy';
 import { SummaryCards } from '../components/SummaryCards';
 import { Popover } from '../components/Popover';
 import { SortMenu, resolveSort, sortOptions, substituteSort } from '../components/SortMenu';
@@ -192,8 +192,12 @@ export function MarketsPage() {
   return (
     <div className="page markets">
       <div className="hero">
-        <h1>On-chain markets. Real-world assets.</h1>
-        <p className="hero-lede">Explore tokenised stocks, live liquidity and market data on {familiesText(families)}, powered by Solana.</p>
+        <div className="hero-text">
+          <h1>On-chain markets. Real-world assets.</h1>
+          <p className="hero-lede">Explore tokenised stocks, live liquidity and market data on {familiesText(families)}, powered by Solana.</p>
+        </div>
+        {/* The data providers in use (official marks, linked); which figure comes from which is on the About page. */}
+        <PoweredBy />
       </div>
       <SummaryCards stats={stats} timeframe={shownTf} narrowed={narrowed} includeAll={includeAll} minFees={minFees} markets={markets.data ?? null} now={clock} />
       <div className="toolbar scanner-bar">
@@ -272,8 +276,6 @@ export function MarketsPage() {
       </div>
 
       {markets.data ? <MarketStripView markets={markets.data.markets} now={clock} /> : null}
-      {/* CoinGecko provider only: which source the token figures come from, with CoinGecko's attribution. */}
-      <TokenSourceLine />
 
       {first?.status === 'error' ? <ErrorBanner message={first.error ?? 'Request failed'} onRetry={first.reload} /> : null}
 

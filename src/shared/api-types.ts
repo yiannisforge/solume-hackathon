@@ -200,6 +200,11 @@ export interface AppConfigResponse {
   };
   /** Market Activity (CoinGecko on-chain pools) is switched on and configured: the card offers its panel. Absent / false = it does not exist. */
   marketActivity?: boolean;
+  /**
+   * Optional integrations that are enabled AND configured, so the page credits only the providers actually in use:
+   * `underlying` = the Alpaca underlying-market layer; `helius` = on-chain reads through the Helius key. Absent = none.
+   */
+  integrations?: { underlying?: boolean; helius?: boolean };
 }
 
 /** Why an asset's price (and whole headline) comes from the fallback source under the CoinGecko provider (see TokenFallbackReason). */

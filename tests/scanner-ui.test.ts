@@ -369,7 +369,7 @@ describe('card layout contract: three sections on one column plan (measured in a
     const css = env.TEST_STYLES;
     expect(rules(css, '.card-figs,\n.card-ranges')).toContain('grid-template-columns: minmax(0, 3fr) minmax(0, 4fr)');
     expect(rules(css, '.card-market')).toContain('grid-template-columns: 1fr 1fr 1.4fr');
-    expect(rules(css, '.card-under')).toContain('grid-template-columns: 0.8fr 1.3fr 1fr');
+    expect(rules(css, '.card-under')).toContain('grid-template-columns: 1.33fr 1.5fr 1fr');
     // The underlying group and the market pair carry the same hairline: one vertical rule through both sections.
     expect(rules(css, '.card-under,\n.hl-market')).toContain('border-left: 1px solid var(--line)');
     // The risk badge's line is reserved on every card, so section A has one height.
@@ -395,12 +395,12 @@ describe('card layout contract: three sections on one column plan (measured in a
     for (const d of ['width: 100%', 'height: 100%', 'contain: size']) expect(svg).toContain(d);
   });
 
-  it('narrower widths: ≤ 1240 px figures under the identity beside the panel, ≤ 960 px figures full width, phones one column; the caption on wide screens only', () => {
+  it('narrower widths: ≤ 1360 px figures under the identity beside the panel, ≤ 960 px figures full width, phones one column; the caption on wide screens only', () => {
     const css = env.TEST_STYLES;
-    expect(ruleIn(css, '(max-width: 1240px)', '.card-top')).toContain("'id lp'\n      'figs lp'");
-    expect(ruleIn(css, '(max-width: 1240px)', '.card-mid')).toContain("'ranges spark'\n      'meta spark'");
-    expect(ruleIn(css, '(max-width: 1240px)', '.card-cap')).toContain('display: none');
-    expect(ruleIn(css, '(max-width: 1240px)', '.card-figs,\n  .card-ranges')).toContain('grid-template-columns: minmax(0, 1fr)');
+    expect(ruleIn(css, '(max-width: 1360px)', '.card-top')).toContain("'id lp'\n      'figs lp'");
+    expect(ruleIn(css, '(max-width: 1360px)', '.card-mid')).toContain("'ranges spark'\n      'meta spark'");
+    expect(ruleIn(css, '(max-width: 1360px)', '.card-cap')).toContain('display: none');
+    expect(ruleIn(css, '(max-width: 1360px)', '.card-figs,\n  .card-ranges')).toContain('grid-template-columns: minmax(0, 1fr)');
     expect(ruleIn(css, '(max-width: 960px)', '.card-top')).toContain("'id lp'\n      'figs figs'");
     expect(ruleIn(css, '(max-width: 960px)', '.card-mid')).toContain("'ranges ranges'\n      'meta spark'");
     expect(ruleIn(css, '(max-width: 760px)', '.card-top')).toContain("'id'\n      'lp'\n      'figs'");

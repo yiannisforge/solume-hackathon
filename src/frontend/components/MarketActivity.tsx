@@ -55,7 +55,7 @@ function Attribution({ url }: { url: string }) {
 }
 
 /**
- * Market Activity as received: where the asset trades across the pools CoinGecko indexes for it. The DLMM share
+ * Market Intelligence (the card's panel; internally "market activity") as received: where the asset trades across the pools CoinGecko indexes for it. The DLMM share
  * movement first (last hour against the 23 hours before it, whatever timeframe is selected), then the selected
  * timeframe by DEX, Meteora by pool type and buying against selling, then how complete and how fresh the figures are.
  * Every amount goes through the display currency; nothing here is flipped or recomputed except the "Other" fold.
@@ -97,7 +97,7 @@ export function MarketActivityView({ data, busy = false, failing = false }: { da
 
   return (
     <div className="mact">
-      <section className={`mact-panel${busy ? ' is-busy' : ''}`} aria-label={`${symbol} market activity`} aria-busy={busy || undefined}>
+      <section className={`mact-panel${busy ? ' is-busy' : ''}`} aria-label={`${symbol} market intelligence`} aria-busy={busy || undefined}>
         <header className="mact-head">
           <span className="flag mact-scope">{SCOPE_LABEL} only</span>
           <span className="mact-head-note">Pools CoinGecko does not index are not counted.</span>
@@ -323,7 +323,7 @@ export function MarketActivityView({ data, busy = false, failing = false }: { da
   );
 }
 
-/** The panel behind the card's "Market activity" toggle: fetched when opened, refreshed every 15 s while open. */
+/** The panel behind the card's "Market Intelligence" button: fetched when opened, refreshed every 15 s while open. */
 export function MarketActivityPanel({ mint, timeframe }: { mint: string; timeframe: Timeframe }) {
   const res = useApi<MarketActivityResponse>(`/api/assets/${mint}/activity`, { timeframe }, POLL_MS);
   const data = res.data && res.data.mint === mint ? res.data : null;

@@ -1,4 +1,4 @@
-import { Fragment, useMemo, useState, type ReactNode } from 'react';
+import { Fragment, useEffect, useMemo, useState, type ReactNode } from 'react';
 import { TIMEFRAMES, TIMEFRAME_LABEL_SHORT } from '../../shared/domain';
 import { dexFamilyName } from '../../shared/eligibility';
 import { familiesText } from '../../shared/venues';
@@ -6,7 +6,7 @@ import { navigate } from '../hooks/useRouter';
 import { LegalLinks } from '../components/LegalLinks';
 import { SocialLinks } from '../components/SocialLinks';
 import { usePageMeta } from '../hooks/usePageMeta';
-import { CoinGeckoCredit } from '../components/DataCredit';
+import { CoinGeckoCredit, TokenSourceLine } from '../components/DataCredit';
 import { useDexes, useMarketActivity, useTokenMarket } from '../lib/dexes';
 
 /*
@@ -161,7 +161,7 @@ interface FaqGroup {
 /**
  * `two`: under the CoinGecko token-market provider the token figures have two named sources — CoinGecko for the price
  * (Jupiter where its price cannot stand), Jupiter for token volume, CoinGecko's covered pools for 15M / 30M volume —
- * so the answers about token figures describe both. `activity`: the Market activity panel is on. With
+ * so the answers about token figures describe both. `activity`: the Market Intelligence panel is on. With
  * neither, every answer — and the number of answers — is exactly what it was with one source.
  */
 function faqGroups(dexes: readonly string[], tmLabel: string, two: TwoSources | null = null, activity = false): FaqGroup[] {
@@ -247,7 +247,7 @@ function faqGroups(dexes: readonly string[], tmLabel: string, two: TwoSources | 
               {two ? `Token prices and price changes from ${two.primary} — or from ${two.fallback}, for an asset ${two.primary} cannot price — and token volume from ${two.fallback}` : 'Token prices, volume and price changes from Jupiter'}; pool
               volume, fees and liquidity from {dex}’s data API; where underlying market data
               is enabled, stock prices, sessions and bars from Alpaca Markets; Token-2022 transfer fees from public Solana RPC; and the list of genuine
-              mints from issuer catalogues and independent registries.{activity ? ' The Market activity panel uses CoinGecko’s on-chain pool data.' : ''} Everything
+              mints from issuer catalogues and independent registries.{activity ? ' The Market Intelligence panel uses CoinGecko’s on-chain pool data.' : ''} Everything
               is listed in <Jump to="sources">Data sources</Jump>.
             </>
           ),
@@ -833,7 +833,7 @@ export function AboutPage() {
   const tm = useTokenMarket();
   const activityOn = useMarketActivity();
   // CoinGecko as the token-market provider: the price is CoinGecko's (Jupiter's where it cannot stand) and token volume
-  // is Jupiter's, so the page then describes both. With one source (and the Market activity panel off) it reads exactly as it always did.
+  // is Jupiter's, so the page then describes both. With one source (and the Market Intelligence panel off) it reads exactly as it always did.
   const two = useMemo<TwoSources | null>(() => (tm.provider === 'coingecko' && tm.fallback ? { primary: tm.label, fallback: tm.fallback.label } : null), [tm]);
   const coingeckoUsed = two !== null || activityOn;
   const multi = dexes.length > 1;
@@ -843,6 +843,13 @@ export function AboutPage() {
     'What Solume shows for tokenised stocks on Solana: token prices and volume, Meteora pool fees, liquidity and LP Score, underlying stock references, highs and lows, data sources, timeframes, freshness and risks.',
   );
   const groups = useMemo(() => faqGroups(dexes, tm.label, two, activityOn), [dexes, tm.label, two, activityOn]);
+  // Arriving on a section's link (the Markets page's "Data sources" goes to #about-sources): this page is rendered by
+  // the app, after the browser has looked for the anchor, so it is brought into view here.
+  useEffect(() => {
+    const id = window.location.hash.slice(1);
+    const target = id.startsWith('about-') ? document.getElementById(id) : null;
+    (target?.closest('.about-section') ?? target)?.scrollIntoView();
+  }, []);
   const tokenWindows = tm.timeframes.map((t) => TIMEFRAME_LABEL_SHORT[t]).join(', ');
   const yes = <span className="about-yes">Yes</span>;
   const no = <span className="about-no">—</span>;
@@ -1285,12 +1292,14 @@ export function AboutPage() {
 
           {/* ---------------------------------------------------------------------------------------- C */}
           <Section id="sources" title="Data sources" lede="Every external provider used in production, what Solume takes from it and what depends on it. All of them are read-only.">
+            {/* Which source the token figures come from (shown where there are two); CoinGecko's linked attribution is in its row below. */}
+            <TokenSourceLine credit={false} />
             <Table
               kind="sources"
               caption="Production data sources"
               head={['Source', 'What Solume takes', 'Kind', 'Feeds', 'Limits']}
               rows={[
-                // CoinGecko: listed only where it is used — as the token-market source, for the Market activity panel, or both.
+                // CoinGecko: listed only where it is used — as the token-market source, for the Market Intelligence panel, or both.
                 ...(coingeckoUsed
                   ? [
                       [
@@ -1305,7 +1314,7 @@ export function AboutPage() {
                           <>
                             Per token: its on-chain price, its 24H price change and 24H volume, and an aggregated price used only as a cross-check.
                             Per pool of the token: volume for the 5M, 15M, 30M, 1H, 6H and 24H windows and liquidity
-                            {activityOn ? ', with the pool’s DEX and its buy and sell volume for the Market activity panel' : ''}.
+                            {activityOn ? ', with the pool’s DEX and its buy and sell volume for the Market Intelligence panel' : ''}.
                           </>
                         ) : (
                           <>For each asset, the pools CoinGecko indexes for the token: each pool’s DEX, volume per window, buy and sell volume and liquidity.</>
@@ -1314,10 +1323,10 @@ export function AboutPage() {
                         two ? (
                           <>
                             For every asset CoinGecko can price: Price, Change (24H), Price trend and On-chain H/L (from Solume’s samples of the
-                            price) and the token side of the premium; and Covered-pool volume at 15M and 30M{activityOn ? '. Also the Market activity panel' : ''}.
+                            price) and the token side of the premium; and Covered-pool volume at 15M and 30M{activityOn ? '. Also the Market Intelligence panel' : ''}.
                           </>
                         ) : (
-                          <>The Market activity panel only; no other figure on the card.</>
+                          <>The Market Intelligence panel only; no other figure on the card.</>
                         ),
                         two ? (
                           <>

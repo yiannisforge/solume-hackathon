@@ -379,7 +379,7 @@ describe('Market Activity panel: states', () => {
     expect(text).toContain('Oldest figure fetched 9s ago · stale');
     expect(html).toContain('>40.84%<'); // the last figures stay on screen
     expect(visible(view(nvdax, { failing: true }))).toContain('The last refresh failed: these are the last figures received.');
-    expect(view(nvdax, { busy: true })).toContain('class="mact-panel is-busy" aria-label="NVDAx market activity" aria-busy="true"');
+    expect(view(nvdax, { busy: true })).toContain('class="mact-panel is-busy" aria-label="NVDAx market intelligence" aria-busy="true"');
     expect(view(nvdax)).not.toContain('aria-busy');
   });
 
@@ -448,16 +448,18 @@ const asset = {
   ranges: null,
 } as unknown as AssetListItem;
 
-describe('the card: the Market activity toggle', () => {
+describe('the card: the Market Intelligence button', () => {
   const card = (on: boolean | null) => {
     const el = createElement(AssetCard, { a: asset, timeframe: '1h', lpReady: true, othersOpen: false, onToggleOthers: () => undefined, dexes: ['meteora'] });
     return renderToStaticMarkup(createElement(DexesProvider, { value: ['meteora'] }, on === null ? el : createElement(MarketActivityProvider, { value: on }, el)));
   };
-  const TOGGLE = /<button type="button" class="row-toggle activity-toggle" aria-expanded="false">Market activity <svg[^>]*><path[^>]*><\/path><\/svg><\/button>/;
+  // A labelled button with CoinGecko's symbol (its own file, at the 32 px its brand guide gives as the minimum), collapsed.
+  const TOGGLE =
+    /<button type="button" class="activity-toggle" aria-expanded="false" title="Show where NVDAx trades: [^"]*Data by CoinGecko API\."><img class="activity-mark" src="\/icons\/coingecko\.svg" alt="" width="32" height="32" decoding="async"\/><span class="activity-text"><span class="activity-label">Market Intelligence<\/span><span class="activity-by">DEX volume · DLMM market share<\/span><\/span><svg[^>]*><path[^>]*><\/path><\/svg><\/button>/;
 
-  it('switched off (or no provider): the card has no Market activity text at all', () => {
+  it('switched off (or no provider): the card has no Market Intelligence button or text at all', () => {
     for (const html of [card(false), card(null)]) {
-      expect(html).not.toMatch(/market activity/i);
+      expect(html).not.toMatch(/market (activity|intelligence)/i);
       expect(html).not.toMatch(/gecko|mact|activity-toggle/i);
       expect(html).toContain('Verification details');
     }
@@ -467,12 +469,15 @@ describe('the card: the Market activity toggle', () => {
   it('switched on: one collapsed toggle after "Verification details"; closed, the card names no other DEX and loads nothing', () => {
     const html = card(true);
     expect(html).toMatch(TOGGLE);
-    expect(html.match(/Market activity/g)).toHaveLength(1);
-    expect(html).toMatch(/Verification details <svg[^>]*><path[^>]*><\/path><\/svg><\/button><button type="button" class="row-toggle activity-toggle"/);
+    expect(html.match(/Market Intelligence/g)).toHaveLength(1);
+    expect(html).not.toMatch(/Market activity/);
+    expect(html).toMatch(/Verification details <svg[^>]*><path[^>]*><\/path><\/svg><\/button><button type="button" class="activity-toggle"/);
     // Closed: nothing of the panel is rendered (it is fetched only when opened), and no other DEX is named.
     expect(html).not.toMatch(/raydium|orca/i);
-    expect(html).not.toMatch(/gecko|mact|skeleton/i);
+    // (The symbol on the button is also preloaded, as every image in the card is.)
+    const without = html.replace(TOGGLE, '').replace('<link rel="preload" as="image" href="/icons/coingecko.svg"/>', '');
+    expect(without).not.toMatch(/gecko|mact|skeleton/i);
     // Apart from the toggle itself, the card's markup is exactly the markup without the feature.
-    expect(html.replace(TOGGLE, '')).toBe(card(false));
+    expect(without).toBe(card(false));
   });
 });

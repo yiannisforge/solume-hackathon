@@ -212,8 +212,8 @@ export const AssetCard = memo(function AssetCard({ a, timeframe, lpReady, others
   // The display currency (USD, or SOL equivalents at the shared reference): every amount on the card goes through it.
   const money = useMoney();
   const [verOpen, setVerOpen] = useState(false);
-  // Market Activity (CoinGecko-covered pools): its toggle exists only where the server has it switched on; the panel is
-  // fetched when opened. Closed, or switched off, the card is exactly what it was.
+  // Market Intelligence (CoinGecko-covered pools; server switch MARKET_ACTIVITY): its button exists only where the server
+  // has it switched on; the panel is fetched when opened and starts closed. Switched off, the card is exactly what it was.
   const activityOn = useMarketActivity();
   const [activityOpen, setActivityOpen] = useState(false);
   // Other pools as loaded (null until open); the list's count may trail a pool discovered on opening.
@@ -432,8 +432,19 @@ export const AssetCard = memo(function AssetCard({ a, timeframe, lpReady, others
             Verification details <Icon name={verOpen ? 'chevron-down' : 'chevron-right'} size={12} className="chevron" />
           </button>
           {activityOn ? (
-            <button type="button" className="row-toggle activity-toggle" aria-expanded={activityOpen} onClick={() => setActivityOpen((v) => !v)}>
-              Market activity <Icon name={activityOpen ? 'chevron-down' : 'chevron-right'} size={12} className="chevron" />
+            <button
+              type="button"
+              className="activity-toggle"
+              aria-expanded={activityOpen}
+              title={`${activityOpen ? 'Hide' : 'Show'} where ${a.symbol} trades: volume by DEX, Meteora DLMM market share and its movement, and buying against selling, across the pools CoinGecko indexes. Data by CoinGecko API.`}
+              onClick={() => setActivityOpen((v) => !v)}
+            >
+              <img className="activity-mark" src="/icons/coingecko.svg" alt="" width={32} height={32} decoding="async" />
+              <span className="activity-text">
+                <span className="activity-label">Market Intelligence</span>
+                <span className="activity-by">DEX volume · DLMM market share</span>
+              </span>
+              <Icon name={activityOpen ? 'chevron-down' : 'chevron-right'} size={12} className="chevron" />
             </button>
           ) : null}
         </div>

@@ -601,7 +601,7 @@ describe('attribution: “Data by CoinGecko API” wherever CoinGecko’s data i
   const text = (html: string) => html.replace(/<[^>]+>/g, ' ').replace(/\s+/g, ' ');
   const count = (html: string, re: RegExp) => (html.match(re) ?? []).length;
 
-  it('the Markets page line: under CoinGecko only, naming each figure’s source and linking the attribution', () => {
+  it('the source summary (About page, Data sources): under CoinGecko only, naming each figure’s source and linking the attribution', () => {
     expect(ATTRIBUTION_TEXT).toBe('Data by CoinGecko API');
     expect(COINGECKO_API_URL).toBe('https://www.coingecko.com/en/api/');
     expect(inProvider(CG, createElement(TokenSourceLine))).toBe(
@@ -610,9 +610,9 @@ describe('attribution: “Data by CoinGecko API” wherever CoinGecko’s data i
     for (const tm of [JUP, GMGN]) expect(inProvider(tm, createElement(TokenSourceLine), true)).toBe('');
   });
 
-  it('About, Jupiter with Market activity off: unchanged — no CoinGecko row, no attribution, the same tables and FAQ', () => {
+  it('About, Jupiter with Market Intelligence off: unchanged — no CoinGecko row, no attribution, the same tables and FAQ', () => {
     const base = about(JUP, false);
-    // Outside the token-market and Market activity providers (their defaults) the page is the same page.
+    // Outside the token-market and Market Intelligence providers (their defaults) the page is the same page.
     expect(base).toBe(renderToStaticMarkup(createElement(DexesProvider, { value: ['meteora'] }, createElement(AboutPage))));
     expect(base).not.toMatch(/gecko/i);
     expect(base).toContain('Powered by <a href="https://jup.ag/"');
@@ -628,6 +628,10 @@ describe('attribution: “Data by CoinGecko API” wherever CoinGecko’s data i
     const t = text(html);
     expect(html.match(new RegExp(LINK.replace(/[.*+?^${}()|[\]\\/]/g, '\\$&'), 'g'))).toHaveLength(1);
     expect(html).toContain('>CoinGecko API</a> (on-chain data)');
+    // The summary of the two sources (moved here from under the Markets page's clocks) heads the Data sources section;
+    // the linked attribution stays once, in CoinGecko's row.
+    expect(html).toContain('<p class="source-line">Token prices: CoinGecko. Token volume: Jupiter; at 15M and 30M, CoinGecko-covered pools (“covered vol”). Assets CoinGecko cannot price use Jupiter, marked “via Jupiter”.</p>');
+    expect(base).not.toContain('source-line');
     expect(html).toContain('>Jupiter Tokens API</a> (token volume; price fallback)');
     expect(html).toContain('Powered by <a href="https://jup.ag/"');
     // Same sections and tables; one more source row, two more availability rows, two more questions.
@@ -658,13 +662,13 @@ describe('attribution: “Data by CoinGecko API” wherever CoinGecko’s data i
     expect(t).not.toMatch(/bullish|bearish|should (buy|sell)/i);
   });
 
-  it('About, Jupiter with Market activity on: CoinGecko is listed for the panel only, with the attribution; the rest is unchanged', () => {
+  it('About, Jupiter with Market Intelligence on: CoinGecko is listed for the panel only, with the attribution; the rest is unchanged', () => {
     const base = about(JUP, false);
     const html = about(JUP, true);
     const t = text(html);
     expect(html).toContain(LINK);
     expect(html).toContain('>CoinGecko API</a> (on-chain data)');
-    expect(t).toContain('The Market activity panel only; no other figure on the card.');
+    expect(t).toContain('The Market Intelligence panel only; no other figure on the card.');
     expect(t).toContain('Covers only the pools CoinGecko indexes, not all of Solana.');
     expect(html).not.toContain('price fallback');
     expect(t).toContain('switched off and is never blended in or used as a fallback');
@@ -675,7 +679,7 @@ describe('attribution: “Data by CoinGecko API” wherever CoinGecko’s data i
     // Both on: one row, serving both purposes.
     const both = about(CG, true);
     expect(count(both, /<tr>/g)).toBe(count(base, /<tr>/g) + 3);
-    expect(text(both)).toContain('with the pool’s DEX and its buy and sell volume for the Market activity panel');
-    expect(text(both)).toContain('Also the Market activity panel');
+    expect(text(both)).toContain('with the pool’s DEX and its buy and sell volume for the Market Intelligence panel');
+    expect(text(both)).toContain('Also the Market Intelligence panel');
   });
 });

@@ -21,7 +21,8 @@ import { LIVE_MAX_AGE_MS, TOKEN_MARKET_FALLBACK, TOKEN_MARKET_INFO } from '../..
 import { USDC_MINT } from '../../shared/eligibility';
 import { SUPPORT_LABEL, SUPPORT_MESSAGE } from '../../shared/support';
 import { parseDexParam } from '../../shared/venues';
-import { loadConfig } from '../config';
+import { loadConfig, type AppConfig } from '../config';
+import { heliusConfig, heliusEndpoints } from '../onchain/helius';
 import type { Env } from '../env';
 import { createJobContext, JOB_NAMES, runJob, type JobName } from '../jobs/runner';
 import { runResearchJob } from '../jobs/research';
@@ -166,6 +167,19 @@ export interface AppOptions {
 const durableLive = (env: Env): LiveService => env.LIVE.get(env.LIVE.idFromName(LIVE_OBJECT_NAME));
 const durableMarketStatus = (env: Env): Promise<MarketStatusResponse> => env.LIVE.get(env.LIVE.idFromName(LIVE_OBJECT_NAME)).marketStatus();
 const durableActivity = (env: Env): ActivitySource => env.LIVE.get(env.LIVE.idFromName(LIVE_OBJECT_NAME));
+
+/**
+ * The optional integrations in use, for the page's provider attribution: the Alpaca underlying layer (switched on and
+ * holding its credentials), and Helius (its key configured with the lane on, and something reading through it — the
+ * Token-2022 multipliers under the CoinGecko provider, or the on-chain windows). Nothing when neither is, so the
+ * response of an installation without them is unchanged.
+ */
+export function integrationsField(config: AppConfig, env: Record<string, unknown>): Pick<AppConfigResponse, 'integrations'> {
+  const underlying = config.alpaca !== null;
+  const helius = (config.tokenMarketProvider === 'coingecko' || config.onchainWindows !== 'off') && heliusEndpoints(heliusConfig(env)).length > 0;
+  if (!underlying && !helius) return {};
+  return { integrations: { ...(underlying ? { underlying: true } : {}), ...(helius ? { helius: true } : {}) } };
+}
 
 export function createApp(opts: AppOptions = {}) {
   const app = new Hono<AppEnv>();
@@ -378,7 +392,8 @@ export function createApp(opts: AppOptions = {}) {
 
   app.get('/api/filters', (c) => cached(c, EDGE_TTL.filters, CACHE_PARAMS.none, async () => c.json(await getFilters(c.env.DB, c.get('config')))));
 
-  // Product configuration the browser needs before rendering: the DEXes switched on and the token-market provider (public, no secrets).
+  // Product configuration the browser needs before rendering: the DEXes switched on, the token-market provider and
+  // which optional integrations are in use (public, no secrets: booleans only).
   app.get('/api/config', (c) =>
     cached(c, EDGE_TTL.config, CACHE_PARAMS.none, async () => {
       const config = c.get('config');
@@ -394,6 +409,7 @@ export function createApp(opts: AppOptions = {}) {
           ...(fallback ? { fallback: { provider: fallback, label: TOKEN_MARKET_INFO[fallback].label, timeframes: [...TOKEN_MARKET_INFO[fallback].timeframes] } } : {}),
         },
         ...(config.marketActivity ? { marketActivity: true } : {}),
+        ...integrationsField(config, c.env as unknown as Record<string, unknown>),
       };
       return c.json(body, 200, { 'cache-control': 'no-store' });
     }),

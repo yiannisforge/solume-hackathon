@@ -19,7 +19,7 @@ winning or losing that flow right now — using CoinGecko's on-chain pool data.
 ## Short description (about 100 words)
 
 Solume is a live screener for genuine tokenized real-world assets on Solana: tokenized stocks, ETFs, pre-IPO equity,
-treasuries and commodities, each verified by its exact mint. For the hackathon it gained **Market Activity**, built on
+treasuries and commodities, each verified by its exact mint. For the hackathon it gained **Market Intelligence**, built on
 the CoinGecko API: for every asset, volume and liquidity by DEX across all CoinGecko-covered pools, buys against sells,
 the Meteora DLMM / DLMM Pro / DAMM v2 breakdown, and how the DLMM share of volume moved in the last hour against the
 preceding 23 — in percentage points and in dollars, so a rising share is never mistaken for rising volume. CoinGecko
@@ -28,7 +28,7 @@ fallback.
 
 ## What is new (built from 1 December 2026)
 
-1. **Market Activity panel** in every asset card (5M · 15M · 30M · 1H · 6H · 24H): volume by DEX and each DEX's share of
+1. **Market Intelligence panel** in every asset card (5M · 15M · 30M · 1H · 6H · 24H): volume by DEX and each DEX's share of
    covered volume, liquidity distribution, buy and sell transactions and dollar volume (oriented to the asset whether it
    is a pool's base or quote token), the Meteora DLMM / DLMM Pro / DAMM v2 breakdown and the combined DLMM share.
 2. **DLMM share movement**: last hour against the preceding 23 hours over the same pools — share in percentage points
@@ -55,14 +55,16 @@ fallback.
   month). Calls are filled: 50 pools or 100 tokens each.
 - Coverage is stated, not assumed: every figure is labelled as covering CoinGecko-covered pools, with the number of
   pools and the share of CoinGecko's own token-level volume they hold, and its age.
-- "Data by CoinGecko API" is shown wherever CoinGecko data appears.
+- CoinGecko's attribution is shown wherever its data appears: its linked "CoinGecko API" logo leads the "Powered by"
+  strip beside the Markets heading (providers are listed only while their integration is switched on), and "Data by
+  CoinGecko API" is linked in the Market Intelligence panel and on the About page.
 
 ## How Solana is used
 
 - The whole universe is Solana mints (SPL Token and Token-2022), verified by exact mint address against issuers'
   first-party catalogues.
 - Mint accounts are read from Solana RPC for Token-2022 transfer fees and scaled-UI-amount multipliers.
-- Meteora DLMM, DLMM Pro and DAMM v2 pools are listed and scored for liquidity providers; Market Activity adds every
+- Meteora DLMM, DLMM Pro and DAMM v2 pools are listed and scored for liquidity providers; Market Intelligence adds every
   other covered Solana DEX.
 - SOL is a display currency and a quote token; links open Meteora, GMGN, DEX Screener and Solscan.
 
@@ -81,7 +83,7 @@ fallback.
   last figures with their age; pool listings, fees and the LP Score never depended on it.
 - Known and stated: an on-chain price is a last-trade price, so the token / underlying premium differs slightly from
   the one computed on Jupiter's price (median 0.3 percentage points; see COINGECKO.md, *Known limitations*).
-- Not financial advice; Market Activity does not enter the LP Score.
+- Not financial advice; Market Intelligence does not enter the LP Score.
 
 ## Demo video outline (≤ 3 minutes)
 
@@ -89,7 +91,7 @@ fallback.
 |---|---|---|
 | 0:00–0:20 | Markets page, cards updating | What Solume is: verified tokenized stocks and other real-world assets on Solana, live, with Meteora LP scores |
 | 0:20–0:40 | A card's headline; hover the price, then switch to 15M and hover the volume | New: the price now comes from CoinGecko's on-chain data; at 15M and 30M the card shows covered-pool volume — the tooltip says how many CoinGecko-covered pools, and how much of the token's volume they hold. Each figure names its source and time |
-| 0:40–1:25 | Open **Market activity** on a busy asset (e.g. NVDAx); switch 1H → 24H | Volume and liquidity by DEX, shares, buys against sells, the Meteora DLMM / DLMM Pro / DAMM v2 breakdown |
+| 0:40–1:25 | Open **Market Intelligence** on a busy asset (e.g. NVDAx); switch 1H → 24H | Volume and liquidity by DEX, shares, buys against sells, the Meteora DLMM / DLMM Pro / DAMM v2 breakdown |
 | 1:25–2:00 | The share-movement block on two assets with different outcomes | DLMM share last hour against the preceding 23 hours in percentage points, beside dollar volume against its hourly average — and why a rising share with falling dollars is worded differently |
 | 2:00–2:25 | An asset marked "via Jupiter", its reason; a stock whose multiplier is not 1, priced correctly | One source per figure; price fallback with the reason; the on-chain multiplier that makes CoinGecko's raw price right |
 | 2:25–2:45 | Owner diagnostics (calls by lane, daily cap) or the README table | Central collection, batching, call budget; no visitor request reaches CoinGecko |
@@ -101,8 +103,8 @@ In [`docs/screenshots/`](screenshots/), taken from the local build against live 
 
 | File | Shows |
 |---|---|
-| [`markets-15m-desktop.png`](screenshots/markets-15m-desktop.png) | The Markets page at 15M: the source line, CoinGecko prices, covered-pool volume |
-| [`market-activity-desktop.png`](screenshots/market-activity-desktop.png) | The Market Activity panel: DLMM share movement, volume by DEX, Meteora breakdown, buying against selling, coverage and age |
+| [`markets-15m-desktop.png`](screenshots/markets-15m-desktop.png) | The Markets page at 15M: CoinGecko prices, covered-pool volume |
+| [`market-activity-desktop.png`](screenshots/market-activity-desktop.png) | The Market Intelligence panel: DLMM share movement, volume by DEX, Meteora breakdown, buying against selling, coverage and age |
 | [`dlmm-share-movement.png`](screenshots/dlmm-share-movement.png) | The DLMM share movement block alone |
 | [`card-via-jupiter.png`](screenshots/card-via-jupiter.png) | An asset priced by Jupiter instead, marked "via Jupiter" |
 | [`markets-15m-phone.png`](screenshots/markets-15m-phone.png) | The Markets page on a phone |

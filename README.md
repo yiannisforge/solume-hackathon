@@ -19,7 +19,7 @@ central role. Data by [CoinGecko API](https://www.coingecko.com/en/api/).
 
 | New | What it does |
 |---|---|
-| **Market Activity** panel in every asset card | Where the asset actually trades: volume and liquidity by DEX across every CoinGecko-covered pool, each DEX's share, buys and sells (correct for the asset whether it is a pool's base or quote token), the Meteora DLMM / DLMM Pro / DAMM v2 breakdown, for 5M · 15M · 30M · 1H · 6H · 24H |
+| **Market Intelligence** panel in every asset card | Where the asset actually trades: volume and liquidity by DEX across every CoinGecko-covered pool, each DEX's share, buys and sells (correct for the asset whether it is a pool's base or quote token), the Meteora DLMM / DLMM Pro / DAMM v2 breakdown, for 5M · 15M · 30M · 1H · 6H · 24H |
 | **DLMM share movement** | The combined Meteora DLMM share of volume in the last hour against the preceding 23 hours, in percentage points, next to the dollar volume through DLMM pools against its 23-hour hourly average — worded so that a rising share is never called rising volume unless the dollars rose too |
 | **CoinGecko as the primary token-market provider** | Headline price and 24H change of each asset from CoinGecko, plus volume for two timeframes Solume could not show before (15M and 30M, from CoinGecko-covered pools, labelled). Every figure names its one source and its times. Token-wide volume stays Jupiter's, where it is fresher and wider; Jupiter (the previous provider) is also kept unchanged as the per-token price fallback, with the reason shown, and as a one-variable rollback |
 | **Token-2022 UI multipliers read from Solana** | CoinGecko quotes on-chain prices per raw token unit; tokenized stocks that use the `scaledUiAmountConfig` extension (splits, dividends) need the mint's multiplier from the chain to turn that into the price of one displayed token |
@@ -44,13 +44,13 @@ CoinGecko Pro API, on-chain DEX endpoints for the `solana` network (details, rul
 | Endpoint | Role |
 |---|---|
 | `/onchain/networks/solana/tokens/{mint}/pools` (paged) | Discover every covered pool of an asset, on every DEX |
-| `/onchain/networks/solana/pools/multi/{≤50}?include_volume_breakdown=true` | Pool volume, buy / sell volume, transactions and reserves for six windows — the Market Activity panel and the headline volume |
+| `/onchain/networks/solana/pools/multi/{≤50}?include_volume_breakdown=true` | Pool volume, buy / sell volume, transactions and reserves for six windows — the Market Intelligence panel and the headline volume |
 | `/onchain/simple/networks/solana/token_price/{≤100}` | Headline token price, 24H change, token-level 24h volume (the coverage reference), total reserve |
 | `/simple/token_price/solana` | CoinGecko's aggregated price, as a cross-check of the on-chain price |
 | `/key` | The plan's own usage counters, for monitoring |
 
 - **Meaningful, not decorative:** with `TOKEN_MARKET_PROVIDER=coingecko` every asset's price — and so its premium or
-  discount, its sparkline and its price changes — comes from CoinGecko, and the Market Activity panel exists only
+  discount, its sparkline and its price changes — comes from CoinGecko, and the Market Intelligence panel exists only
   because of CoinGecko's cross-DEX pool data: Solume had no source for other DEXes' short windows, for buy / sell
   volume, or for any 15M / 30M volume before.
 - **Honest about coverage:** volume from CoinGecko is the sum over CoinGecko-covered pools and is labelled that way,
@@ -78,7 +78,7 @@ CoinGecko Pro API, on-chain DEX endpoints for the `solana` network (details, rul
   extension (shown as a warning on the card and beside every LP score) and, for the hackathon, the
   `scaledUiAmountConfig` multiplier that converts CoinGecko's raw-unit price into the displayed token's price.
 - **Liquidity pools are Solana programs' accounts.** Meteora DLMM, DLMM Pro and DAMM v2 pools are listed by pool
-  address with their bin step / tick spacing and fee configuration and scored for liquidity providers; Market Activity
+  address with their bin step / tick spacing and fee configuration and scored for liquidity providers; Market Intelligence
   adds the asset's pools on every other Solana DEX CoinGecko covers (Raydium, Orca, and others).
 - **SOL is a display currency** (USD / SOL switch) and a quote token: SOL- and USDC-quoted pools are ranked separately.
 - **Links go to Solana tools**: Meteora (the exact pool), GMGN, DEX Screener, Solscan; support uses Solana Pay.
@@ -96,7 +96,7 @@ npm run dev:all                  # http://localhost:5173 (the cron emulator fill
 npm run check                    # typecheck, lint, tests, build, bundle scan — no test makes a real CoinGecko request
 ```
 
-Without a key everything still runs: token data comes from Jupiter (keyless) and the Market Activity panel is absent.
+Without a key everything still runs: token data comes from Jupiter (keyless) and the Market Intelligence panel is absent.
 `.dev.vars` is git-ignored; in production the key is a Cloudflare secret (`wrangler secret put COINGECKO_API_KEY`).
 
 ---
@@ -115,10 +115,10 @@ Solume operates within a recurring budget of **no more than $10/month**, targeti
 | Orca public API | free |
 | Solana Tracker public RPC / PublicNode (Token-2022 fee checks; Raydium/Orca swap stream) | free |
 | Helius Free (optional keyed HTTP endpoint: one key, with a guarded credit budget) | free |
-| CoinGecko Pro API (optional: Market Activity, and token data with `TOKEN_MARKET_PROVIDER=coingecko`) | Analyst plan; a complimentary hackathon key until 31 Dec 2026 |
+| CoinGecko Pro API (optional: Market Intelligence, and token data with `TOKEN_MARKET_PROVIDER=coingecko`) | Analyst plan; a complimentary hackathon key until 31 Dec 2026 |
 | Other paid market-data APIs, keyless GeckoTerminal, DEX Screener API | **none** |
 
-No dependency requires a paid plan: without a CoinGecko key Solume runs on Jupiter and the Market Activity panel is absent. Anything a source cannot provide is shown as —.
+No dependency requires a paid plan: without a CoinGecko key Solume runs on Jupiter and the Market Intelligence panel is absent. Anything a source cannot provide is shown as —.
 
 ---
 
@@ -171,7 +171,7 @@ No dependency requires a paid plan: without a CoinGecko key Solume runs on Jupit
 - **Brand:** the header shows the supplied Solume symbol and wordmark (brand-src/, served from public/brand/); the favicon and the installed-app icons are resized from the same originals by `scripts/app-icons.mjs` (`scripts/icon-check.mjs` verifies them). The interface is a "liquid glass" dark theme on midnight navy: tokens and glass surfaces at the top of `src/frontend/styles.css`.
 - **NEW POOL** = the first eligible SOL/USDC pool ever observed for the asset on Meteora (DLMM, DLMM Pro and DAMM v2 count as Meteora), for 24 h.
 - **Transfer fee:** Token-2022 transfer fee read from the mint account: `0%`, `⚠ 1.00%`, or `0% · mutable`; shown in the card's market row, its token details and beside every LP score of the asset.
-- **Cross-DEX analytics appear only in the Market Activity panel** (CoinGecko-covered pools, `MARKET_ACTIVITY=on`; see [docs/COINGECKO.md](docs/COINGECKO.md)): volume and liquidity by DEX, buys and sells, the Meteora breakdown and the DLMM share movement. The pool listings, the LP Score and the rest of the card stay Meteora-only (no DEX filter, no other DEXes' pools). Raydium and Orca pool listings are kept in the code, switched off by configuration (`DEX_RAYDIUM=off`, `DEX_ORCA=off`).
+- **Cross-DEX analytics appear only in the Market Intelligence panel** (CoinGecko-covered pools, `MARKET_ACTIVITY=on`; see [docs/COINGECKO.md](docs/COINGECKO.md)): volume and liquidity by DEX, buys and sells, the Meteora breakdown and the DLMM share movement. The pool listings, the LP Score and the rest of the card stay Meteora-only (no DEX filter, no other DEXes' pools). Raydium and Orca pool listings are kept in the code, switched off by configuration (`DEX_RAYDIUM=off`, `DEX_ORCA=off`).
 - **Status names:** *Verified* = exact mint confirmed by the issuer or another first-party source. *Verified (independent)* = confirmed by sufficient trusted independent evidence (backend status `corroborated`).
 
 ## Architecture
@@ -252,8 +252,8 @@ Heuristic evidence can never produce VERIFIED or CORROBORATED ([`verification.ts
 |---|---|---|---|
 | **Headline** price, change, volume (default provider). Under `TOKEN_MARKET_PROVIDER=coingecko`: token-wide volume for every asset, and the per-token price fallback | Jupiter Tokens API v2 `/tokens/v2/search?query=<≤100 mints>` | 5m · 1h · 6h · 24h | — |
 | **Headline** price, 24h change (`TOKEN_MARKET_PROVIDER=coingecko`) | CoinGecko Pro API `/onchain/simple/networks/solana/token_price/<≤100 mints>` (price ÷ the mint's UI multiplier) | shorter changes sampled by Solume | — |
-| **Covered-pool volume** (`TOKEN_MARKET_PROVIDER=coingecko`) | Sum over the asset's CoinGecko-covered pools (the Market Activity collection below), labelled with pools and coverage | 15m · 30m | — |
-| **Market Activity** (every covered DEX; `MARKET_ACTIVITY=on`) | CoinGecko Pro API `/onchain/networks/solana/tokens/<mint>/pools` (discovery, paged), `/onchain/networks/solana/pools/multi/<≤50>?include_volume_breakdown=true` | 5m · 15m · 30m · 1h · 6h · 24h | — (pool fees stay Meteora's) |
+| **Covered-pool volume** (`TOKEN_MARKET_PROVIDER=coingecko`) | Sum over the asset's CoinGecko-covered pools (the Market Intelligence collection below), labelled with pools and coverage | 15m · 30m | — |
+| **Market Intelligence** (every covered DEX; `MARKET_ACTIVITY=on`) | CoinGecko Pro API `/onchain/networks/solana/tokens/<mint>/pools` (discovery, paged), `/onchain/networks/solana/pools/multi/<≤50>?include_volume_breakdown=true` | 5m · 15m · 30m · 1h · 6h · 24h | — (pool fees stay Meteora's) |
 | **Meteora DLMM** pools | `dlmm.datapi.meteora.ag/pools?query=<mint>` (all pools of an asset in one call), `/pools/{id}` (one pool), `/pools/{id}/volume/history?timeframe=5m&start_time&end_time` (per-bucket volume, LP fees, protocol fees) | 1h · 24h native rolling; **5m** = the last complete 5-minute bucket; **6h** = the 72 complete 5-minute buckets before the in-progress one plus the in-progress bucket, i.e. [E − 6 h, fetch time] (same interval for volume and fees, explicit start / end) | reported 1h · 24h (LP fees, dynamic fee included); 5m / 6h = the LP fees **collected in those buckets** (never volume × rate) |
 | **Meteora DLMM Pro** pools | `dlmm-pro.datapi.meteora.ag` (list, detail and 5m history endpoints; listing calls get one 6 s attempt, so a slow Pro API holds the other Meteora pools for seconds, not for the 46 s of three 15 s attempts) | Same history-window calculation as DLMM | LP fees only, never estimated: 1h · 24h = the pool endpoint's `fees` − `limit_order_fees` (its `fees` include limit-order maker fees); 5m–6h = the history buckets' `fees` (LP fees alone); protocol share excluded. Tick spacing (1–256), not a bin step. |
 | **Meteora DAMM v2** pools | `damm-v2.datapi.meteora.ag` (same shape) | as DLMM | as DLMM; a fixed-fee pool with volume but no reported fee falls back to ≈ volume × rate × its observed LP share (the LP Score's own input) |
@@ -410,7 +410,7 @@ Nothing a cron writes is shown as a current market value.
 | `TOKENS_XYZ_API_KEY` | secret | optional | Enables the tokens.xyz registry source |
 | `COINGECKO_API_KEY` | secret | optional | CoinGecko Pro API key: needed by `TOKEN_MARKET_PROVIDER=coingecko` and `MARKET_ACTIVITY=on`; without it neither makes a request |
 | `TOKEN_MARKET_PROVIDER` | var | `jupiter` (default) \| `coingecko` \| `gmgn` | Token price, change and volume. `coingecko` = CoinGecko for price and 24H change (and 15M / 30M covered-pool volume), Jupiter for token-wide volume and as the labelled per-token price fallback (without the key: Jupiter alone). `jupiter` is the complete rollback |
-| `MARKET_ACTIVITY` | var | `off` (default) \| `on` | The Market Activity panel and `/api/assets/:mint/activity` |
+| `MARKET_ACTIVITY` | var | `off` (default) \| `on` | The Market Intelligence panel and `/api/assets/:mint/activity` |
 | `COINGECKO_DAILY_CALLS` | var | optional | Solume's own cap on CoinGecko calls per UTC day (default 18000; 500–100000). The plan's remaining monthly credits lower it further when they would not last the month |
 | `NEW_BADGE_HOURS` | var | optional | NEW ASSET window (NEW POOL is fixed at 24 h) |
 | `SUPPORT_STRIPE_URL` | var (**public**) | set: `https://buy.stripe.com/14A28k5uA4amc0U2NGgbm01` | Stripe hosted Payment Link (`https://buy.stripe.com/…` or `donate.stripe.com`) for card / Apple Pay / Google Pay support; served by `GET /api/support` |
@@ -439,7 +439,7 @@ Every variable and secret the Worker reads is listed with its default in `.env.e
 |---|---|
 | `GET /api/assets?timeframe=&sort=(volume\|price\|change\|liquidity\|pools\|symbol\|name\|first_seen\|lp_sol\|lp_usdc\|vol_tvl\|lp\|lp_1h\|lp_24h\|best_lp)&direction=&type=&issuer=&dex=&status=&fee=&quote=all\|sol\|usdc\|both&new=1&search=&markets=active\|all&limit≤100&offset` | Markets: one item per card — live headline, `bestLpSol` / `bestLpUsdc` (selected timeframe, per quote), `volTvl` (sort key), `meteora` (top USDC / SOL pool views + `otherCount`), token links. `markets=active` = at least one eligible Meteora pool; `quote` = eligible Meteora pool(s) of that quote |
 | `GET /api/assets/:mint` | Asset, transfer fee, identity evidence |
-| `GET /api/assets/:mint/activity?timeframe=` | Market Activity for one asset (CoinGecko-covered pools): volume, liquidity, buys / sells by DEX, the Meteora breakdown, DLMM share movement, coverage and the age of the figures. Answers `status: "off"` unless `MARKET_ACTIVITY=on` with a key; never causes an upstream call |
+| `GET /api/assets/:mint/activity?timeframe=` | Market Intelligence for one asset (CoinGecko-covered pools): volume, liquidity, buys / sells by DEX, the Meteora breakdown, DLMM share movement, coverage and the age of the figures. Answers `status: "off"` unless `MARKET_ACTIVITY=on` with a key; never causes an upstream call |
 | `GET /api/assets/:mint/pools?timeframe=` | Expanded asset: refreshes its pools now (Meteora first); pools (`lp`, `windows` = exact 5m / 6h interval), Meteora selection, split |
 | `GET /api/badge/v1/markets?tf=&s=(vol\|lps\|lpu\|pvs\|pvu\|vts\|vtu)&o=&n≤12` · `GET /api/badge/v1/assets/:mint?tf=&o=&n≤10&pool=` | The same Markets data for the [Solana Breakpoint badge app](badge/README.md): one page of the list, and an asset with its Meteora pools (DLMM, DLMM Pro, DAMM v2), as positional arrays under 3 KB with ages in seconds (`src/shared/badge.ts`). Projections of the routes above — same order, figures, freshness and LP Scores; no underlying-market fields |
 | `GET /api/filters` · `GET /api/support` · `GET /api/health` | Filters; public support configuration (Stripe link, wallet, USDC mint); liveness |
@@ -509,7 +509,7 @@ questions that were open at launch and remain open; they are tracked here, apart
 - **After switching to 5M or 6H** the LP Scores read "warming up" for one refresh pass (~20–30 s) while the history of every universe pool is fetched.
 - **Candidates** now come from registries only (the GeckoTerminal new-pool feed that fed heuristic candidates is gone), and are reviewed owner-side only (no public page).
 - **Headline vs pool volumes differ by definition** (Jupiter counts all venues). Under `TOKEN_MARKET_PROVIDER=coingecko` the 15M / 30M headline volume is the sum over CoinGecko-covered pools on every DEX, labelled as such — a different, narrower measure than the token-wide figure of the other timeframes.
-- **CoinGecko pool figures are refreshed every 2.5–3 minutes (busy pools) to 20–24 minutes (quiet pools)**, inside the call budget: that is the age of Market Activity and of the 15M / 30M covered-pool volume; a window resting on older figures than the window itself is withheld, not shown as current. See [docs/COINGECKO.md](docs/COINGECKO.md) for the other limits of the integration.
+- **CoinGecko pool figures are refreshed every 2.5–3 minutes (busy pools) to 20–24 minutes (quiet pools)**, inside the call budget: that is the age of Market Intelligence and of the 15M / 30M covered-pool volume; a window resting on older figures than the window itself is withheld, not shown as current. See [docs/COINGECKO.md](docs/COINGECKO.md) for the other limits of the integration.
 - **On-chain highs / lows are sampled**, not candle-based: Jupiter has no OHLC endpoint, and the Meteora Data API's per-pool `ohlcv` candles are not used yet (their shape and price units have not been verified from the edge). An extreme between two ~55 s samples is missed; the figure is labelled sampled and its coverage shown. The stored series is coarse (15-minute buckets) beyond 6 h, so a 24H window reads partial until the object has observed it itself.
 - **Market highs / lows** come from IEX bars for the latest 15 minutes (one exchange) and the consolidated tape before that where the Basic plan allows it; a thinly traded symbol can have no IEX bar in a short window (shown as —, no trades).
 - **Free RPC is a single point** for transfer-fee checks (Solana Tracker); set `SOLANA_RPC_URL` to add one.

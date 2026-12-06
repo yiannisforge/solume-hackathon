@@ -10,7 +10,7 @@ CoinGecko × Superteam "Long Tail" hackathon (work started 1 December 2026):
    and 30M, from CoinGecko-covered pools). Token-wide volume stays with Jupiter, which is fresher and wider for that
    one metric. Jupiter, the provider Solume ran on before, also stays in the code unchanged as a labelled per-token
    price fallback and as the complete rollback.
-2. **Market Activity** — a panel in each asset card (`MARKET_ACTIVITY=on`): volume and liquidity by DEX across every
+2. **Market Intelligence** — a panel in each asset card (`MARKET_ACTIVITY=on`): volume and liquidity by DEX across every
    CoinGecko-covered pool of the asset, buys and sells, the Meteora DLMM / DLMM Pro / DAMM v2 breakdown, and how the
    combined DLMM share of volume moved in the last hour against the preceding 23 hours.
 
@@ -24,7 +24,7 @@ Everything below is implemented in:
 | [`src/worker/providers/coingecko/client.ts`](../src/worker/providers/coingecko/client.ts) | The API client: endpoints, response validation, normalisation |
 | [`src/worker/providers/coingecko/budget.ts`](../src/worker/providers/coingecko/budget.ts) | Solume's own call budget (daily cap, lanes, pacing, 429 handling) |
 | [`src/worker/live/market-activity.ts`](../src/worker/live/market-activity.ts) | The central pool collector (discovery, paging, refresh cadence) |
-| [`src/shared/market-activity.ts`](../src/shared/market-activity.ts) | The Market Activity calculations (pure functions, shared with the tests) |
+| [`src/shared/market-activity.ts`](../src/shared/market-activity.ts) | The Market Intelligence calculations (pure functions, shared with the tests) |
 | [`src/worker/providers/market/coingecko-tokens.ts`](../src/worker/providers/market/coingecko-tokens.ts) | CoinGecko as token-market provider: the source of each metric, and the Jupiter fallback rules |
 | [`src/worker/providers/chain/ui-multiplier.ts`](../src/worker/providers/chain/ui-multiplier.ts) | Token-2022 UI multipliers read from Solana (needed to use CoinGecko's price) |
 | [`src/frontend/components/MarketActivity.tsx`](../src/frontend/components/MarketActivity.tsx) | The panel |
@@ -43,7 +43,7 @@ Base URL `https://pro-api.coingecko.com/api/v3`, key in the `x-cg-pro-api-key` r
 | `GET /key` | The account's own usage counters, for monitoring | every 6 hours |
 
 **No visitor ever causes a CoinGecko request.** All calls are made by one place — the `LiveMarket` Durable Object's
-background loop — and visitors read what it holds, through the edge cache. Opening a Market Activity panel only marks
+background loop — and visitors read what it holds, through the edge cache. Opening a Market Intelligence panel only marks
 that asset as "being watched", which shortens its refresh interval inside the same budget.
 
 ## 1. CoinGecko as the token-market provider
@@ -81,7 +81,7 @@ token-level figure has to be built by adding up pools, and that cannot meet eith
   median 0.94 × Jupiter's 24h figure, 0.72 × at the 10th percentile and 0.26 × at worst.
 
 So the windows Jupiter has stay Jupiter's, unchanged; CoinGecko's pool data adds the two windows Jupiter does not have
-(15M and 30M, which previously showed no volume at all) and powers Market Activity, where per-pool, per-DEX figures are
+(15M and 30M, which previously showed no volume at all) and powers Market Intelligence, where per-pool, per-DEX figures are
 exactly what is wanted.
 
 ### When CoinGecko's price cannot stand: Jupiter, whole and labelled
@@ -203,11 +203,11 @@ rows are from the evening run, with the 1 % price check in force.
 | Jupiter-priced assets against Jupiter | median 0.00 % |
 | Token volume (5M / 1H / 6H / 24H) | 127 of 127 labelled Jupiter with both times; fetched a median 34 s before (90th percentile 39 s); the 24H figure equals Jupiter's own (median difference 0.00 %) |
 | Covered-pool volume (15M / 30M) | shown for the 81 CoinGecko-priced assets and no others; tracked pools hold 99.4 % of CoinGecko's token-level 24h volume at the 10th percentile (lowest 96.8 %); oldest pool figure a median 6.7 minutes old |
-| Market Activity, recomputed from CoinGecko's raw pool rows | six assets, six windows each: five match to the dollar (volume, liquidity, buys / sells, DEX shares, DLMM share and movement). The sixth differed in short windows because three pools began trading after the last discovery — see *Known limitations* |
+| Market Intelligence, recomputed from CoinGecko's raw pool rows | six assets, six windows each: five match to the dollar (volume, liquidity, buys / sells, DEX shares, DLMM share and movement). The sixth differed in short windows because three pools began trading after the last discovery — see *Known limitations* |
 | LP Score against production | same best pool on 136 of 141 sides at 1H and 141 of 141 at 24H; every score within 2 points (median difference 0) |
 | Premium / discount against production | formula unchanged; the figure moves with the price source — see *Known limitations* |
 | Daily cap reached (`COINGECKO_DAILY_CALLS` set below the day's spend) | all 127 assets priced by Jupiter, labelled with the reason; no CoinGecko request made |
-| `TOKEN_MARKET_PROVIDER=jupiter`, panel on | all 127 priced by Jupiter with no source labels, as before the integration; CoinGecko is called for Market Activity only |
+| `TOKEN_MARKET_PROVIDER=jupiter`, panel on | all 127 priced by Jupiter with no source labels, as before the integration; CoinGecko is called for Market Intelligence only |
 | Both switches off | no CoinGecko request at all; the panel does not exist; all 127 priced |
 
 A price handed to Jupiter for an old trade returns to CoinGecko by itself once the token trades again and the
@@ -220,7 +220,7 @@ Jupiter adapter is used unchanged, no CoinGecko request is made for token data, 
 loaded. No code change is needed. As with any provider switch, each asset's price series starts again, so sparklines
 and the sample-based price changes rebuild over the following minutes and hours.
 
-## 2. Market Activity
+## 2. Market Intelligence
 
 `GET /api/assets/{mint}/activity?timeframe=5m|15m|30m|1h|6h|24h` and the panel that reads it.
 
@@ -269,7 +269,7 @@ period the comparison is reported as too thin to mean anything.
 
 The panel says its figures cover **CoinGecko-covered pools**, not the whole of Solana, shows how many pools are tracked
 and what share of CoinGecko's own token-level volume they hold, and shows the age of the figures. Figures older than
-40 minutes are marked stale. Market Activity is display only: it does not enter the LP Score.
+40 minutes are marked stale. Market Intelligence is display only: it does not enter the LP Score.
 
 ## Call budget and rate limits
 
@@ -328,7 +328,7 @@ counters from `/key`).
 - Token data: every token is priced by Jupiter, labelled "via Jupiter", on the same schedule, and token volume was
   Jupiter's already — the product keeps working as it did before the integration. The 15M / 30M covered-pool volume is
   not shown for an asset while Jupiter prices it.
-- Market Activity: the last good figures stay, with their age, and are marked stale after 40 minutes; nothing is
+- Market Intelligence: the last good figures stay, with their age, and are marked stale after 40 minutes; nothing is
   blanked or zeroed. Pool listings, fees and the LP Score do not depend on CoinGecko at all.
 - With no key, or with both switches off, no CoinGecko request is made and the panel does not exist.
 
@@ -338,7 +338,7 @@ counters from `/key`).
 |---|---|---|---|
 | `COINGECKO_API_KEY` | secret | none | The Pro API key. Sent only as a request header to CoinGecko; never logged, never in a URL, never sent to the browser |
 | `TOKEN_MARKET_PROVIDER` | var | `jupiter` | `coingecko` = CoinGecko for price, Jupiter for token-wide volume and as the price fallback (needs the key; without it Solume runs on Jupiter alone) |
-| `MARKET_ACTIVITY` | var | `off` | `on` = the Market Activity panel and its API route (needs the key) |
+| `MARKET_ACTIVITY` | var | `off` | `on` = the Market Intelligence panel and its API route (needs the key) |
 | `COINGECKO_DAILY_CALLS` | var | `18000` | Solume's own cap on calls per UTC day (500–100,000); the plan cap above can only lower it |
 
 The two switches are independent: the provider can run without the panel and the panel without the provider.
@@ -346,9 +346,9 @@ The two switches are independent: the provider can run without the panel and the
 ## Known limitations
 
 - CoinGecko's on-chain coverage is not every Solana venue: covered-pool volume is lower than token-wide volume for some
-  assets. It is used only where it is labelled as covered-pool volume — the 15M / 30M volume and Market Activity.
+  assets. It is used only where it is labelled as covered-pool volume — the 15M / 30M volume and Market Intelligence.
 - Pool figures are refreshed every 2.5–3 minutes (busy) to 20–24 minutes (quiet): a deliberate trade to stay inside the
-  call budget. That is the age of Market Activity and of the 15M / 30M volume; prices and Jupiter's token volume are
+  call budget. That is the age of Market Intelligence and of the 15M / 30M volume; prices and Jupiter's token volume are
   refreshed every 55 seconds.
 - With CoinGecko as provider Solume depends on two services for a full card. If Jupiter is down, CoinGecko-priced
   assets keep their price and lose token volume after 10 minutes; if CoinGecko is down, everything runs on Jupiter. A
@@ -387,7 +387,7 @@ The two switches are independent: the provider can run without the panel and the
   twenty minutes), while the same endpoint answered every call from a home connection.
 - **A pool that starts trading between discoveries is missed until the next one.** Pools are discovered every six
   hours (sooner when the tracked pools fall under 90 % of CoinGecko's token-level volume — a 24-hour measure, which a
-  pool that has just started barely moves). Until then a new pool's volume is missing from Market Activity and from
+  pool that has just started barely moves). Until then a new pool's volume is missing from Market Intelligence and from
   the 15M / 30M covered-pool volume. It matters for tokens that other tokens are launched against: on 5 December 2026
   CoinGecko listed 199 pools for GLDx, 179 of them traded in 24 hours and 80 created in the previous 24 hours (new
   pairs quoted in GLDx on launch venues), and in one measured 5-minute window about half of GLDx's volume was in pools

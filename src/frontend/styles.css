@@ -617,23 +617,106 @@ html[data-scrolled] .scanner-bar::after {
   padding: var(--sp-8) var(--sp-9);
 }
 
-/* Markets hero: one display line and a one-line promise; compact, the scanner is the point. */
+/* Markets hero: one display line and a one-line promise on the left, the data providers on the right; compact, the
+   scanner is the point. The two sides wrap (providers under the promise) when they no longer fit one line. */
 .hero {
-  padding: var(--sp-7) 0 var(--sp-6);
+  display: flex;
+  flex-wrap: wrap;
+  align-items: flex-end;
+  justify-content: space-between;
+  gap: var(--sp-4) var(--sp-8);
+  padding: var(--sp-5) 0 var(--sp-5);
+}
+.hero-text {
+  flex: 1 1 420px;
+  min-width: 0;
 }
 .hero h1 {
-  font-size: var(--fs-4xl);
+  font-size: 27px;
   font-weight: 700;
   letter-spacing: -0.025em;
   line-height: 1.1;
   color: var(--text);
 }
 .hero-lede {
-  margin: var(--sp-2) 0 0;
+  margin: 3px 0 0;
   color: var(--text-2);
-  font-size: var(--fs-xl);
+  font-size: 15px;
   font-weight: 400;
   letter-spacing: -0.005em;
+}
+
+/* "Powered by": the official marks of the data providers in use, each linked to its own site. CoinGecko first, as its
+   own "CoinGecko API" lockup (never under its 120 px minimum width); the others as 30 px marks, with their names
+   beside them where the line has room. Logos are shown as supplied: no recolouring, no filter, no background plate. */
+.powered {
+  flex: 0 1 auto;
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: flex-end;
+  gap: var(--sp-2) var(--sp-5);
+  min-width: 0;
+}
+.powered-label {
+  font-size: 10.5px;
+  font-weight: 600;
+  letter-spacing: 0.07em;
+  text-transform: uppercase;
+  color: var(--muted);
+  white-space: nowrap;
+}
+.powered-list {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: var(--sp-2) var(--sp-4);
+  margin: 0;
+  padding: 0;
+  list-style: none;
+}
+.powered-item {
+  display: inline-flex;
+  align-items: center;
+  gap: 7px;
+  min-height: 36px;
+  padding: 0 4px;
+  border-radius: var(--r-sm);
+  color: var(--text-2);
+  font-size: var(--fs-sm);
+  font-weight: 500;
+  text-decoration: none;
+  white-space: nowrap;
+  transition:
+    background var(--dur-fast) var(--ease),
+    color var(--dur-fast) var(--ease);
+}
+.powered-item:hover {
+  color: var(--text);
+  background: var(--hover);
+  text-decoration: none;
+}
+.powered-item:focus-visible {
+  box-shadow: var(--focus-ring);
+  outline: none;
+}
+.powered-logo {
+  flex: none;
+  display: block;
+}
+/* The names sit beside the marks only where the heading leaves the line room for them. */
+.powered-name {
+  display: none;
+}
+.powered-more {
+  font-size: var(--fs-xs);
+  font-weight: 500;
+  white-space: nowrap;
+}
+@media (min-width: 1700px) {
+  .powered-name {
+    display: inline;
+  }
 }
 
 /* Summary cards: four glass tiles with an icon well, a label and one figure; every figure comes from the list
@@ -641,15 +724,16 @@ html[data-scrolled] .scanner-bar::after {
 .summary {
   display: grid;
   grid-template-columns: repeat(4, minmax(0, 1fr));
-  gap: var(--sp-5);
-  margin-bottom: var(--sp-6);
+  gap: var(--sp-4);
+  margin-bottom: var(--sp-5);
 }
+/* About a quarter lower than the first design (90 px → 68 px): a smaller icon well and figure, tighter lines. */
 .summary-card {
   display: flex;
   align-items: center;
   gap: var(--sp-5);
-  min-height: 84px;
-  padding: var(--sp-5) var(--sp-6);
+  min-height: 66px;
+  padding: 7px var(--sp-6);
   border-radius: var(--r-lg);
   cursor: default;
 }
@@ -657,9 +741,9 @@ html[data-scrolled] .scanner-bar::after {
   flex: none;
   display: grid;
   place-items: center;
-  width: 46px;
-  height: 46px;
-  border-radius: var(--r-md);
+  width: 38px;
+  height: 38px;
+  border-radius: 12px;
   background: linear-gradient(180deg, rgba(255, 255, 255, 0.1), rgba(255, 255, 255, 0.04));
   border: 1px solid rgba(255, 255, 255, 0.12);
   box-shadow: inset 0 1px 0 rgba(255, 255, 255, 0.14);
@@ -674,14 +758,17 @@ html[data-scrolled] .scanner-bar::after {
 .summary-text {
   display: flex;
   flex-direction: column;
-  gap: 3px;
+  gap: 1px;
   min-width: 0;
 }
+.summary-label {
+  line-height: 1.25;
+}
 .summary-value {
-  font-size: var(--fs-3xl);
+  font-size: var(--fs-2xl);
   font-weight: 600;
   letter-spacing: -0.02em;
-  line-height: 1.1;
+  line-height: 1.15;
   color: var(--text);
   white-space: nowrap;
   overflow: hidden;
@@ -696,6 +783,7 @@ html[data-scrolled] .scanner-bar::after {
 .summary-sub {
   color: var(--muted);
   font-size: var(--fs-xs);
+  line-height: 1.3;
   white-space: nowrap;
   overflow: hidden;
   text-overflow: ellipsis;
@@ -721,7 +809,7 @@ html[data-scrolled] .scanner-bar::after {
   flex-wrap: wrap;
   align-items: center;
   gap: var(--sp-3) var(--sp-5);
-  padding: var(--sp-4) 0;
+  padding: 7px 0;
 }
 .toolbar-filters {
   padding-top: 0;
@@ -2876,9 +2964,11 @@ html[data-scrolled] .scanner-bar::after {
 
 /* ---------- Motion preferences ---------- */
 /* Underlying market intelligence: reference price, token / underlying divergence, session, source. */
+/* The reference column holds its source line ("Last close · Fri 16:00 ET") and the comparison column its label with
+   the info glyph, each on one line; the session column is the narrowest (a long session wraps onto two lines). */
 .card-under {
   display: grid;
-  grid-template-columns: 0.8fr 1.3fr 1fr;
+  grid-template-columns: 1.33fr 1.5fr 1fr;
   gap: 0 var(--sp-6);
   margin: 0;
   min-width: 0;
@@ -3025,6 +3115,10 @@ html[data-scrolled] .scanner-bar::after {
   letter-spacing: 0.02em;
   color: var(--text-2);
   line-height: 20px;
+  white-space: normal;
+}
+.card-under dt {
+  white-space: nowrap;
 }
 /* The source and age sit under the reference price, inside the badge line the row reserves anyway. */
 .card-under .under-src {
@@ -3406,9 +3500,17 @@ html[data-scrolled] .scanner-bar::after {
   font-weight: 600;
   letter-spacing: 0.01em;
 }
-/* The fixed trigger's extra width comes out of the search field, so the bar fits one row at the same widths as before. */
-.scanner-bar .search input {
-  width: 212px;
+/* The search field takes what the row has left (130–280 px): the fixed-width controls keep their places and the bar
+   stays on one row down to 1280 px. (Up to 960 px the field is an icon that opens a row of its own.) */
+@media (min-width: 961px) {
+  .scanner-bar .search {
+    flex: 1 1 130px;
+    min-width: 130px;
+    max-width: 280px;
+  }
+  .scanner-bar .search input {
+    width: 100%;
+  }
 }
 .sort-dir {
   color: var(--accent-text);
@@ -3980,7 +4082,7 @@ html[data-scrolled] .scanner-bar::after {
    while both fit), then the trend beside the matrix, filling its height. */
 /* Narrow desktops: identity, figures and details on the left; the matrix with the trend panel under it on the right.
    Only the third row is flexible, so a taller matrix never opens a gap between the figures and the details. */
-@media (max-width: 1240px) {
+@media (max-width: 1360px) {
   .card-top {
     grid-template-columns: minmax(0, 1fr) var(--card-lp-w);
     grid-template-areas:
@@ -4627,27 +4729,46 @@ html[data-scrolled] .scanner-bar::after {
     --h-ctl: 36px;
   }
   .hero {
-    padding: var(--sp-5) 0 var(--sp-5);
+    gap: var(--sp-3);
+    padding: var(--sp-4) 0 var(--sp-4);
   }
   .hero h1 {
-    font-size: 26px;
+    font-size: 23px;
   }
   .hero-lede {
-    font-size: var(--fs-lg);
+    font-size: var(--fs-md);
+  }
+  /* The providers on one line under the promise: the label, the lockup, then the marks. */
+  .powered {
+    flex: 1 1 100%;
+    justify-content: flex-start;
+    gap: var(--sp-2) var(--sp-4);
+  }
+  .powered-list {
+    gap: var(--sp-2) var(--sp-3);
+  }
+  .powered-item {
+    padding: 0 2px;
+  }
+  .powered-more {
+    display: none;
+  }
+  .summary {
+    gap: var(--sp-3);
   }
   .summary-card {
     min-height: 0;
     gap: var(--sp-4);
-    padding: var(--sp-4) var(--sp-5);
+    padding: 6px 10px;
     border-radius: var(--r-md);
   }
   .summary-icon {
-    width: 36px;
-    height: 36px;
-    border-radius: 10px;
+    width: 30px;
+    height: 30px;
+    border-radius: 9px;
   }
   .summary-value {
-    font-size: var(--fs-2xl);
+    font-size: 18px;
   }
   /* The score matrix spans the card. */
   .card-lp,
@@ -4999,8 +5120,69 @@ html[data-scrolled] .scanner-bar::after {
 /* The toggle sits beside "Verification details" at the end of the details strip; the panel is a full-width sheet in
    the card, like the verification evidence. Sections: the DLMM share movement, by DEX, Meteora by pool type, buying
    against selling, then coverage / freshness / scope / attribution. Bars are inline SVG (no inline styles). */
+/* The button that opens it: a glass pill in the interaction colour carrying CoinGecko's symbol (at its 32 px minimum)
+   and two lines — the name, then what is inside and whose data it is. Collapsed by default. */
 .activity-toggle {
+  display: inline-flex;
+  align-items: center;
+  gap: 8px;
+  height: 40px;
+  padding: 0 12px 0 4px;
+  border: 1px solid var(--accent-line);
+  border-radius: var(--r-full);
+  background: linear-gradient(180deg, rgba(123, 124, 255, 0.24), rgba(123, 124, 255, 0.09));
+  box-shadow: inset 0 1px 0 rgba(255, 255, 255, 0.16);
+  color: var(--text);
+  text-align: left;
   white-space: nowrap;
+  cursor: pointer;
+  transition:
+    border-color var(--dur-fast) var(--ease),
+    background var(--dur-fast) var(--ease),
+    box-shadow var(--dur-fast) var(--ease);
+}
+.activity-toggle:hover,
+.activity-toggle[aria-expanded='true'] {
+  border-color: var(--accent);
+  background: linear-gradient(180deg, rgba(123, 124, 255, 0.36), rgba(123, 124, 255, 0.15));
+  box-shadow:
+    inset 0 1px 0 rgba(255, 255, 255, 0.2),
+    var(--accent-glow);
+}
+.activity-mark {
+  flex: none;
+  display: block;
+  width: 32px;
+  height: 32px;
+}
+.activity-text {
+  display: grid;
+  gap: 1px;
+  line-height: 1.15;
+}
+.activity-label {
+  font-size: var(--fs-md);
+  font-weight: 600;
+  letter-spacing: -0.005em;
+}
+.activity-by {
+  font-size: 10.5px;
+  font-weight: 500;
+  color: var(--muted);
+}
+.activity-toggle .chevron {
+  flex: none;
+  margin-left: 2px;
+  color: var(--accent-text);
+}
+/* Desktop cards: the button ends the details strip (details, "Verification details", the button), and the details wrap
+   beside it instead of pushing it onto a row of its own. Narrower cards keep the wrapping strip. */
+@media (min-width: 961px) {
+  .card-meta:has(.activity-toggle) {
+    display: grid;
+    grid-template-columns: minmax(0, 1fr) auto auto;
+    gap: var(--sp-2) var(--sp-5);
+  }
 }
 .mact {
   padding: var(--sp-4) var(--sp-6) var(--sp-5);
@@ -5422,14 +5604,152 @@ html[data-scrolled] .scanner-bar::after {
 .src-tag.is-open .tip-btn {
   color: var(--text-2);
 }
-/* One quiet line under the market strip: which source the token figures come from, and CoinGecko's attribution. */
+/* The About page's summary of the token figures' sources (above its Data sources table), with CoinGecko's attribution. */
 .source-line {
-  margin: var(--sp-3) var(--sp-6) 0;
-  color: var(--muted);
-  font-size: var(--fs-xs);
-  line-height: 1.5;
+  margin: 0 0 var(--sp-5);
+  color: var(--text-2);
+  font-size: var(--fs-md);
+  line-height: 1.55;
 }
 .cg-credit {
   font-weight: 500;
   white-space: nowrap;
+}
+
+/* ---------- Scanner bar: one row on desktops, balanced rows where it must wrap ---------- */
+/* Wide (1520 px+): every control with its label on one row, as designed. Below that the row is kept by spending less
+   on chrome, never by dropping a control: the TIMEFRAME and CURRENCY captions go first (their buttons say what they
+   are), then — up to 1340 px — the SORT caption and the word SOL beside the Solana mark on the price chip. From
+   1279 px down the bar is two full rows: timeframe, quote and currency above; search, sort and filters below. */
+@media (min-width: 961px) {
+  .filter-tf .tf-select button {
+    min-width: 38px;
+    padding: 0 8px;
+  }
+}
+@media (min-width: 1280px) and (max-width: 1519px), (min-width: 961px) and (max-width: 1100px) {
+  .filter-tf .ctl-label,
+  .filter-ccy .ctl-label {
+    display: none;
+  }
+}
+@media (min-width: 1280px) and (max-width: 1340px) {
+  .sort-trigger {
+    width: 216px;
+  }
+  .sort-trigger .ctl-label,
+  .sol-ref-k {
+    display: none;
+  }
+}
+@media (min-width: 961px) and (max-width: 1279px) {
+  .filter-ccy {
+    order: 1;
+  }
+  /* A basis of the row less the sort and filter controls: the field cannot join the first row, and fills the second. */
+  .scanner-bar .search {
+    order: 2;
+    flex: 1 1 calc(100% - 380px);
+    max-width: none;
+  }
+  .sort-menu {
+    order: 3;
+  }
+  .filters-menu {
+    order: 4;
+  }
+}
+/* Compact chrome (up to 960 px): the currency switch and the SOL reference end the first row instead of taking a row
+   of their own; sort and filters fill the next one. */
+@media (max-width: 960px) {
+  .filter-ccy {
+    flex: 0 0 auto;
+    margin-left: auto;
+  }
+  .filter-ccy .tf-select button {
+    min-width: 0;
+    padding: 0 11px;
+  }
+  .sort-menu {
+    flex: 1 1 calc(100% - 120px);
+  }
+}
+/* Small tablets (601–800 px): the currency switch and the SOL price do not fit beside the search button, so they begin
+   the second row and sort and filters fill the rest of it. */
+@media (min-width: 601px) and (max-width: 800px) {
+  .filter-ccy {
+    margin-left: 0;
+  }
+  .sort-menu {
+    flex: 1 1 180px;
+  }
+}
+/* Phones: three full rows — timeframe with the search button; quote, then currency and the SOL price at the row's end;
+   sort and filters. (The timeframe group claims the first row less the search button, so the rows break the same way at
+   every phone width.) */
+@media (max-width: 600px) {
+  .filter-tf {
+    flex: 0 0 calc(100% - 40px);
+  }
+  .search {
+    order: 1;
+    margin-left: auto;
+  }
+  .selection-menu {
+    order: 2;
+  }
+  .filter-ccy {
+    order: 3;
+  }
+  .filter-ccy .tf-select button {
+    padding: 0 8px;
+  }
+  .sol-ref {
+    padding: 0 9px;
+  }
+  .sol-ref-k {
+    display: none;
+  }
+}
+/* The narrowest phones keep the three rows: slimmer timeframe buttons leave room for the search button, and the quote
+   chip shows its two marks without the word (its accessible name still says "Pool quote"). */
+@media (max-width: 389px) {
+  .filter-tf .tf-select button {
+    min-width: 0;
+    padding: 0 9px;
+  }
+  .selection-chip:has(.quote-marks) .selection-label {
+    display: none;
+  }
+}
+
+/* ---------- Asset card headings: every label on one line, nothing over its neighbour ---------- */
+/* Between the stacked layout (up to 1360 px) and the wide one (1520 px+) the three-column card gives the figures more
+   of its width: a narrower identity column and score matrix, a tighter gutter. */
+@media (min-width: 1361px) and (max-width: 1519px) {
+  .card {
+    --card-lp-w: 316px;
+    --card-id-w: 180px;
+  }
+  .card-top,
+  .card-mid {
+    column-gap: var(--sp-6);
+  }
+  .card-figs,
+  .card-ranges {
+    grid-template-columns: minmax(0, 302fr) minmax(0, 401fr);
+  }
+  .card-market {
+    grid-template-columns: 1fr 1fr 1.7fr;
+    gap: 0 10px;
+  }
+  .card-under {
+    grid-template-columns: 1.35fr 1.66fr 1fr;
+    gap: 0 10px;
+  }
+  /* The longest badge ("ELEVATED CONVERGENCE RISK") inside its column. */
+  .card-under .risk {
+    padding: 1px 4px;
+    letter-spacing: 0.02em;
+  }
 }

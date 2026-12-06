@@ -82,6 +82,28 @@ export function useMarketActivity(): boolean {
   return useContext(MarketActivityContext);
 }
 
+/**
+ * The optional integrations the server has enabled and configured (GET /api/config `integrations`): the Alpaca
+ * underlying-market layer and Helius RPC reads. Only the page's provider attribution reads this. Off unless the server
+ * says otherwise — outside a provider (component tests), on a server without the field, and when the config read fails.
+ */
+export interface IntegrationsView {
+  underlying: boolean;
+  helius: boolean;
+}
+export const NO_INTEGRATIONS: IntegrationsView = { underlying: false, helius: false };
+const IntegrationsContext = createContext<IntegrationsView>(NO_INTEGRATIONS);
+
+export const IntegrationsProvider = IntegrationsContext.Provider;
+
+export function useIntegrations(): IntegrationsView {
+  return useContext(IntegrationsContext);
+}
+
+export function readIntegrations(r: AppConfigResponse): IntegrationsView {
+  return { underlying: r.integrations?.underlying === true, helius: r.integrations?.helius === true };
+}
+
 /** Retry a failed config read this many times (1 s, 2 s, 4 s) before rendering with every tracked DEX. */
 const RETRIES = 3;
 
@@ -89,6 +111,7 @@ export interface AppConfigView {
   dexes: readonly TrackedFamily[];
   tokenMarket: TokenMarketView;
   marketActivity: boolean;
+  integrations: IntegrationsView;
 }
 
 /** The enabled DEXes, the token-market provider and the Market Activity switch from the server; null until known (the app renders its content only once it is). */
@@ -101,12 +124,12 @@ export function useAppConfig(): AppConfigView | null {
       apiGet<AppConfigResponse>('/api/config')
         .then((r) => {
           const on = TRACKED_FAMILIES.filter((f) => r.dexes?.includes(f));
-          if (!cancelled) setConfig({ dexes: on.length > 0 ? on : TRACKED_FAMILIES, tokenMarket: readTokenMarket(r), marketActivity: r.marketActivity === true });
+          if (!cancelled) setConfig({ dexes: on.length > 0 ? on : TRACKED_FAMILIES, tokenMarket: readTokenMarket(r), marketActivity: r.marketActivity === true, integrations: readIntegrations(r) });
         })
         .catch(() => {
           if (cancelled) return;
           // The server still serves only the DEXes switched on and its own provider's figures; this only decides labels.
-          if (attempt >= RETRIES) setConfig({ dexes: TRACKED_FAMILIES, tokenMarket: tokenMarketView(DEFAULT_TOKEN_MARKET_PROVIDER), marketActivity: false });
+          if (attempt >= RETRIES) setConfig({ dexes: TRACKED_FAMILIES, tokenMarket: tokenMarketView(DEFAULT_TOKEN_MARKET_PROVIDER), marketActivity: false, integrations: NO_INTEGRATIONS });
           else timer = setTimeout(() => load(attempt + 1), 1_000 * 2 ** attempt);
         });
     };
