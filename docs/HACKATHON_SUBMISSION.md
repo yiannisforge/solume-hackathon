@@ -7,8 +7,9 @@ the submission form; the technical detail is in [COINGECKO.md](COINGECKO.md) and
 
 | | |
 |---|---|
-| Live | <https://solume.fun> |
-| Repository | *(public repository URL)* |
+| Live (hackathon version) | <https://solume-preview.yjc-1994.workers.dev> |
+| Repository | This repository (public on GitHub as `solume-hackathon`) |
+| Production site (the release from before the hackathon work) | <https://solume.fun> |
 | Demo video (≤ 3 min) | *(video URL)* |
 
 ## One line
@@ -96,6 +97,46 @@ fallback.
 | 2:00–2:25 | An asset marked "via Jupiter", its reason; a stock whose multiplier is not 1, priced correctly | One source per figure; price fallback with the reason; the on-chain multiplier that makes CoinGecko's raw price right |
 | 2:25–2:45 | Owner diagnostics (calls by lane, daily cap) or the README table | Central collection, batching, call budget; no visitor request reaches CoinGecko |
 | 2:45–3:00 | About page attribution; repository README | Data by CoinGecko API; setup, tests, how to switch back |
+
+## Demo script (spoken, under 3 minutes)
+
+About 400 words: three minutes at an unhurried pace. Read the figures that are on screen at the time rather than
+the ones in brackets.
+
+**0:00 — Markets page, cards updating.**
+"Tokenized stocks now trade on Solana around the clock — Nvidia, Tesla, the S&P 500 — spread over dozens of pools on
+half a dozen DEXes. If you provide liquidity, the hard question isn't the price. It's where the flow actually is, and
+whether your venue is winning it. That's what Solume answers. It's a live screener for verified tokenized real-world
+assets on Solana, built around Meteora liquidity pools."
+
+**0:25 — One card; hover the price, switch to 15M, hover the volume.**
+"Each card is one asset, verified by its exact mint: price, volume, its best Meteora pools and an LP score. For the
+hackathon the price now comes from the CoinGecko API — every figure names its source and its time — and CoinGecko's
+on-chain pool data gives two timeframes Solume couldn't show before: fifteen and thirty minutes."
+
+**0:50 — Open Market Intelligence on a busy asset (NVDAx); switch 1H to 24H.**
+"The main new feature is Market Intelligence. One click, and CoinGecko's pool data shows where this asset really
+trades: volume and liquidity by DEX, each DEX's share, buys against sells, and the split between Meteora's DLMM,
+DLMM Pro and DAMM v2 pools. Right now [Raydium has about half of the last hour's volume and Meteora DLMM about a
+quarter]. And it says how much of the token's volume these pools cover, and how old the figures are."
+
+**1:35 — The share-movement block, on two assets with different outcomes.**
+"This is the part I look at first. It compares Meteora DLMM's share of volume in the last hour with the previous
+twenty-three — in percentage points, next to the dollars. A rising share while dollar volume falls is a very
+different story from share and volume rising together, and Solume tells you which one you're looking at."
+
+**2:05 — A card marked "via Jupiter"; then a stock whose multiplier is not 1.**
+"With real-world assets the numbers have to be right. If a CoinGecko price is stale, or disagrees with a second
+source, the card falls back to Jupiter and says why. And tokenized stocks that have had splits or dividends carry a
+multiplier on-chain: Solume reads it from Solana, so CoinGecko's raw price becomes the price of one share."
+
+**2:30 — The "Powered by" strip, then the About page.**
+"All of it is collected centrally: batched calls inside a daily budget, and no visitor ever triggers a CoinGecko
+request. If CoinGecko can't be reached, prices fall back and the panel keeps its last figures, with their age."
+
+**2:50 — Back to the Markets page.**
+"Solume: where tokenized stocks trade on Solana, and who's winning the flow. Data by CoinGecko API. Thanks for
+watching."
 
 ## Screenshots
 

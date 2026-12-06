@@ -12,7 +12,10 @@ Solume is an existing project (public since 22 November 2026). Its entry in the 
 work below, built from 1 December 2026 on the branch `feature/coingecko-hackathon`, in which CoinGecko API data plays the
 central role. Data by [CoinGecko API](https://www.coingecko.com/en/api/).
 
-- **Live:** <https://solume.fun>
+- **Live (hackathon version):** <https://solume-preview.yjc-1994.workers.dev> — a separate deployment of this repository's code, with CoinGecko
+  as the price provider and Market Intelligence switched on. The production site, <https://solume.fun>, runs the release
+  from before the hackathon work.
+- **Submission text and demo script:** [docs/HACKATHON_SUBMISSION.md](docs/HACKATHON_SUBMISSION.md)
 - **Full write-up of the integration:** [docs/COINGECKO.md](docs/COINGECKO.md)
 
 ### What was built for the hackathon (from 1 December 2026)
@@ -35,6 +38,28 @@ the commits after the tag `hackathon-baseline` (the tag `pre-hackathon` marks th
 Nothing from CoinGecko enters the **LP Score**, and the pool listings stay Meteora's: Meteora's own APIs remain the
 source for pool fees, Fee/TVL and the DLMM / DLMM Pro / DAMM v2 pools; Alpaca remains the source for underlying stock
 prices.
+
+### Screenshots
+
+Taken from the hackathon deployment against live data on 6 December 2026 (a Sunday: the US market was closed, so each
+underlying reference is Friday's close). More, including the phone layout, are in [docs/screenshots/](docs/screenshots/).
+
+**The Markets page at 15M** — prices from CoinGecko, covered-pool volume, the "Powered by" strip:
+
+![The Markets page at 15M: CoinGecko prices and covered-pool volume](docs/screenshots/markets-15m-desktop.png)
+
+**Market Intelligence in an asset card** — volume and liquidity by DEX, the Meteora breakdown, buying against selling,
+coverage and age:
+
+![The Market Intelligence panel in an asset card](docs/screenshots/market-activity-desktop.png)
+
+**DLMM share movement** — the last hour against the preceding 23, in percentage points and in dollars:
+
+![The DLMM share movement block](docs/screenshots/dlmm-share-movement.png)
+
+**An asset priced by Jupiter instead** — the fallback is labelled, with its reason:
+
+![An asset card marked "via Jupiter"](docs/screenshots/card-via-jupiter.png)
 
 ### How Coingecko API is used
 
