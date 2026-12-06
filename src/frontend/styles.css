@@ -655,11 +655,11 @@ html[data-scrolled] .scanner-bar::after {
   flex-wrap: wrap;
   align-items: center;
   justify-content: flex-end;
-  gap: var(--sp-2) var(--sp-5);
+  gap: var(--sp-2) var(--sp-4);
   min-width: 0;
 }
 .powered-label {
-  font-size: 10.5px;
+  font-size: 9.5px;
   font-weight: 600;
   letter-spacing: 0.07em;
   text-transform: uppercase;
@@ -670,7 +670,7 @@ html[data-scrolled] .scanner-bar::after {
   display: flex;
   flex-wrap: wrap;
   align-items: center;
-  gap: var(--sp-2) var(--sp-4);
+  gap: var(--sp-2) var(--sp-3);
   margin: 0;
   padding: 0;
   list-style: none;
@@ -678,9 +678,9 @@ html[data-scrolled] .scanner-bar::after {
 .powered-item {
   display: inline-flex;
   align-items: center;
-  gap: 7px;
-  min-height: 36px;
-  padding: 0 4px;
+  gap: 6px;
+  min-height: 30px;
+  padding: 0 3px;
   border-radius: var(--r-sm);
   color: var(--text-2);
   font-size: var(--fs-sm);
@@ -4742,10 +4742,10 @@ html[data-scrolled] .scanner-bar::after {
   .powered {
     flex: 1 1 100%;
     justify-content: flex-start;
-    gap: var(--sp-2) var(--sp-4);
+    gap: var(--sp-2) var(--sp-3);
   }
   .powered-list {
-    gap: var(--sp-2) var(--sp-3);
+    gap: var(--sp-2) var(--sp-2);
   }
   .powered-item {
     padding: 0 2px;

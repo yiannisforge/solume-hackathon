@@ -59,15 +59,18 @@ describe('which providers are credited: only the integrations that are switched 
     for (const p of [...all, ...gm]) {
       expect(p.logo).toMatch(/^\/icons\/[a-z-]+\.(svg|png)$/);
       expect(p.href).toMatch(/^https:\/\//);
-      expect(p.h).toBeGreaterThanOrEqual(24);
+      expect(p.h).toBeGreaterThanOrEqual(19);
+      expect(p.h).toBeLessThanOrEqual(22);
     }
     const cg = all[0]!;
-    // CoinGecko's combination mark: at least 120 px wide, linked to its API page, named as its guide words it.
+    // CoinGecko's combination mark: at the 120 px its guide gives as the minimum width, linked to its API page, named as its guide words it.
     expect(cg).toMatchObject({ id: 'coingecko', name: 'CoinGecko API', href: COINGECKO_API_URL, logo: '/icons/coingecko-api.svg', lockup: true, attribution: 'Data by CoinGecko API' });
-    expect(cg.w).toBeGreaterThanOrEqual(120);
+    expect(cg.w).toBe(120);
     expect(cg.w / cg.h).toBeCloseTo(1000 / 182, 1);
-    // Alpaca's mark: at least 30 px tall.
-    expect(all.find((p) => p.id === 'alpaca')).toMatchObject({ logo: '/icons/alpaca.svg', w: 30, h: 30 });
+    // The marks share the lockup's height, so the row reads as one line of equal weight.
+    for (const id of ['jupiter', 'alpaca', 'meteora', 'helius']) expect(all.find((p) => p.id === id)).toMatchObject({ w: 22, h: 22 });
+    expect(all.find((p) => p.id === 'solana')).toMatchObject({ w: 22, h: 19 });
+    expect(all.find((p) => p.id === 'alpaca')!.logo).toBe('/icons/alpaca.svg');
   });
 });
 
@@ -80,10 +83,10 @@ describe('the strip', () => {
 
   it('reads "Powered by" + the linked CoinGecko API logo first, then the other providers’ marks, then a link to the About page’s sources', () => {
     const html = strip(CG, true, ALL);
-    expect(html).toMatch(/<aside class="powered" aria-label="Data providers"><span class="powered-label">Powered by<\/span><ul class="powered-list"><li><a class="powered-item provider-coingecko is-lockup" href="https:\/\/www\.coingecko\.com\/en\/api\/" target="_blank" rel="noopener noreferrer" title="Data by CoinGecko API — [^"]+" aria-label="Data by CoinGecko API: [^"]+"><img class="powered-logo" src="\/icons\/coingecko-api\.svg" alt="" width="132" height="24" decoding="async"\/><\/a><\/li>/);
+    expect(html).toMatch(/<aside class="powered" aria-label="Data providers"><span class="powered-label">Powered by<\/span><ul class="powered-list"><li><a class="powered-item provider-coingecko is-lockup" href="https:\/\/www\.coingecko\.com\/en\/api\/" target="_blank" rel="noopener noreferrer" title="Data by CoinGecko API — [^"]+" aria-label="Data by CoinGecko API: [^"]+"><img class="powered-logo" src="\/icons\/coingecko-api\.svg" alt="" width="120" height="22" decoding="async"\/><\/a><\/li>/);
     expect([...html.matchAll(/provider-([a-z]+)/g)].map((m) => m[1])).toEqual(['coingecko', 'jupiter', 'alpaca', 'meteora', 'helius', 'solana']);
     // A mark is an image with the provider named for assistive technology and on hover; the lockup needs no written name.
-    expect(html).toContain('<a class="powered-item provider-alpaca" href="https://alpaca.markets/" target="_blank" rel="noopener noreferrer" title="Alpaca — US stock reference prices, market sessions and the trading calendar" aria-label="Alpaca: US stock reference prices, market sessions and the trading calendar"><img class="powered-logo" src="/icons/alpaca.svg" alt="" width="30" height="30" decoding="async"/><span class="powered-name">Alpaca</span></a>');
+    expect(html).toContain('<a class="powered-item provider-alpaca" href="https://alpaca.markets/" target="_blank" rel="noopener noreferrer" title="Alpaca — US stock reference prices, market sessions and the trading calendar" aria-label="Alpaca: US stock reference prices, market sessions and the trading calendar"><img class="powered-logo" src="/icons/alpaca.svg" alt="" width="22" height="22" decoding="async"/><span class="powered-name">Alpaca</span></a>');
     expect(html).not.toContain('<span class="powered-name">CoinGecko');
     expect(html).toMatch(/<\/ul><a class="powered-more" href="\/about#about-sources" title="[^"]+">Data sources<\/a><\/aside>$/);
     // Every outbound link opens safely; no explanation text lives on the scanner any more.
@@ -160,7 +163,8 @@ describe('compact header and scanner bar: the layout tiers', () => {
     expect(rule('.hero-lede')).toContain('font-size: 15px');
     expect(rule('.summary-card')).toContain('min-height: 66px');
     expect(rule('.summary-card')).toContain('padding: 7px var(--sp-6)');
-    expect(rule('.powered-item')).toContain('min-height: 36px');
+    expect(rule('.powered-item')).toContain('min-height: 30px');
+    expect(rule('.powered-label')).toContain('font-size: 9.5px');
   });
 
   it('the Market Intelligence button is a 40 px pill in the interaction colour, with CoinGecko’s symbol at 32 px', () => {

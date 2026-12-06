@@ -194,7 +194,7 @@ export function MarketsPage() {
       <div className="hero">
         <div className="hero-text">
           <h1>On-chain markets. Real-world assets.</h1>
-          <p className="hero-lede">Explore tokenised stocks, live liquidity and market data on {familiesText(families)}, powered by Solana.</p>
+          <p className="hero-lede">Explore tokenised stocks, live liquidity and market data on {familiesText(families)}.</p>
         </div>
         {/* The data providers in use (official marks, linked); which figure comes from which is on the About page. */}
         <PoweredBy />
