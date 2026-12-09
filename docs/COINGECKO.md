@@ -285,9 +285,18 @@ The Analyst plan allows 500,000 calls a month at up to 500 a minute. Solume keep
   busy first half of the month, lowers the days that remain instead of exhausting the subscription; with nothing
   spendable left the cap is zero and every asset is priced by Jupiter, labelled. Reading the counters stays possible
   at any spend: it is what lifts the cap again;
-- **lanes** that stop in order of value as the day's spend nears the cap: discovery and quiet pools at 85 %, opened
-  panels and cross-checks at 90 %, busy pools at 95 %, prices only at 100 %. Reader-driven refreshes can never take
-  more than 15 % of the day;
+- a **pace through the day**: at any moment only a share of the cap is spendable — a tenth at 00:00 UTC, the rest
+  released evenly until 24:00 (`pace` in the owner diagnostics). A day that wants more than the cap is slowed a little
+  all day; it can no longer spend the cap by the evening and leave the last hours of the UTC day with nothing;
+- **lanes** that stop in order of value as the spend nears what is released so far: discovery and quiet pools at
+  85 %, opened panels and cross-checks at 90 %, busy pools at 95 %, prices only at 100 %. Reader-driven refreshes can
+  never take more than 15 % of the day;
+- a **reserve per lane** (discovery 8 %, quiet pools 8 %, opened panels 5 %, cross-checks 4 % of what is released):
+  while a lane has spent less than its reserve it may go on past its ceiling, up to 98 %. Busy pools, allowed up to
+  95 %, can therefore never hold the spend above the level at which discovery stops;
+- an **adaptive cadence**: as the spend rises from 72 % to 85 % of what is released, busy pools are read less often
+  (2.5 minutes stretching to at most 10), so on a busy day it is their freshness that gives, not discovery or the
+  quiet pools (`hotStretch` in the owner diagnostics);
 - **pacing**: 2 calls a second, never a burst above 6 — far under the plan's 500 a minute;
 - **429 and failures**: a 429 pauses every lane until CoinGecko's `Retry-After`; repeated failures back off. A failed
   call is not retried at once.
@@ -309,8 +318,22 @@ That leaves about 3,000 calls a day under the default cap for readers opening pa
 every 30 seconds, up to 15 % of the day) and for a weekday, which has more pools above the busy threshold than the
 quiet Saturday measured here. On 5 December 492,000 credits were left for the 27 days to the end of the hackathon
 key: the plan cap was 18,034 a day, so the configured 18,000 was in force. When a cap is reached the lanes stop in
-that order, late in the UTC day; prices are the last to go, and then every asset is priced by Jupiter, labelled,
-until midnight UTC.
+that order; prices are the last to go, and then every asset is priced by Jupiter, labelled, until the pace releases
+more.
+
+**Restarts and deploys.** What the collector holds (each asset's pools and their last snapshots) is stored in the
+LiveMarket object's storage every three minutes when it changed
+([`activity-storage.ts`](../src/worker/live/activity-storage.ts)) and read back at start. A restart or deploy costs
+no rediscovery (it used to cost about 330 calls and, late in a busy day, could not be paid at all: see below); the
+snapshots keep their own fetch times, so figures that are old by then are marked stale and refreshed first. A stored
+state older than 24 hours is not used.
+
+**What went wrong on 9 December 2026.** At 22:38 UTC every asset's panel on the hackathon deployment read "Collecting
+from CoinGecko…" and stayed so. Measured from outside (14 assets across the catalogue, the busiest included, each
+polled twice while "opened"): all `pending`, while CoinGecko prices were still being served. The explanation that fits
+(the owner diagnostics were not available for the investigation): the collector held its state in memory only; the
+object had restarted after the day's spend had passed 90 % of the cap; discovery (85 %) and opened panels (90 %) were
+shut until midnight UTC, so nothing could be collected again, and the panel's text gave no reason. The pace, the reserves, the adaptive cadence, the stored state and the panel's wording above are the fix.
 
 The first measurement of this run found about 22,900 calls a day: pool calls were going out less than half full and
 the cross-check made one small call per token batch. Both now fill their calls (busy and quiet pools together fell
@@ -397,12 +420,13 @@ The two switches are independent: the provider can run without the panel and the
   100 largest pools by 24h volume are read for a token; the coverage figure is their share of CoinGecko's own total.
 - **The call budget is tight.** Measured idle use is about 15,000 calls a day against a cap of 18,000. Weekday trading
   and readers opening panels add to it; when the cap is reached, discovery and quiet pools stop first, then
-  cross-checks and opened panels, then busy pools, then prices (Jupiter takes over, labelled) — and this happens late
-  in the UTC day, which is the US afternoon. Over a whole month the plan averages 16,100 a day: a month run at the
+  cross-checks and opened panels, then busy pools, then prices (Jupiter takes over, labelled). Since the pace and the
+  adaptive cadence this shows as busy pools read less often through the day, not as an outage in its last hours. Over a whole month the plan averages 16,100 a day: a month run at the
   cap from its first day is slowed by the plan cap in its last days, so on a paid plan the busy threshold or the
   intervals would need widening.
-- When the daily cap is reached before an asset's pools were ever collected, its panel says the figures are not
-  collected yet rather than naming the cap.
+- An asset whose pools were never collected says why and until when (`collection` in the activity response): being
+  fetched now, waiting for Solume's request allowance (with the time it resumes), CoinGecko pausing Solume (until
+  when), or the last request failed (next attempt). It never says "collecting" without a fetch under way.
 - After switching provider, the sample-based price changes need their window's worth of history again (a 6H change
   appears after six hours). An ordinary restart does not lose it for trading assets: the stored price series (one point
   about every minute for the last six hours) seeds the samples.

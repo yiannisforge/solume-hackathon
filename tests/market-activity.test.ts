@@ -23,8 +23,9 @@ import { CACHE_PARAMS, HEAVY_PATH, OWNER_PATH, cacheKeyUrl, createApp, rateLimit
 import { ACTIVITY_STALE_MS, COINGECKO_ATTRIBUTION, marketActivityResponse } from '../src/worker/api/market-activity';
 import { createHttpClient, RateLimitedError, type FetchFn } from '../src/worker/lib/http';
 import { silentLogger, type LogFields, type Logger } from '../src/worker/lib/log';
+import { ACTIVITY_STATE_PREFIX, loadActivityState, saveActivityState, type ActivityStorage } from '../src/worker/live/activity-storage';
 import { ACTIVITY_TIMING, MarketActivityService, type ActivitySnapshot, type HeldActivity } from '../src/worker/live/market-activity';
-import { CallBudget, CallBudgetError, DAILY_CALLS_RANGE, DEFAULT_DAILY_CALLS, LANE_CEILING, PLAN_RESERVE_CALLS, dailyCallCap, daysLeftInMonth, type CallLane } from '../src/worker/providers/coingecko/budget';
+import { CallBudget, CallBudgetError, DAILY_CALLS_RANGE, DEFAULT_DAILY_CALLS, LANE_CEILING, LANE_RESERVE, PACE_LEAD, PLAN_RESERVE_CALLS, RESERVE_CEILING, dailyCallCap, daysLeftInMonth, type CallLane } from '../src/worker/providers/coingecko/budget';
 import { COINGECKO_BASE, CoinGeckoClient, CoinGeckoUnconfiguredError, POOLS_PER_CALL, normalizePool, poolBatches } from '../src/worker/providers/coingecko/client';
 import { syncRwaSources } from '../src/worker/services/source-sync';
 import nvdaxFixture from './fixtures/market-activity-nvdax.json';
@@ -284,14 +285,19 @@ describe('market activity on real CoinGecko pool snapshots', () => {
 
 describe('CoinGecko call budget', () => {
   const LANES = Object.keys(LANE_CEILING) as CallLane[];
-  function make(dailyCap: number, at = T0) {
+  /** Unpaced unless a test is about the pace: the whole cap from the first minute, as at the end of a UTC day. */
+  function make(dailyCap: number, at = T0, paceLead = 1) {
     const clock = { t: at };
-    const budget = new CallBudget({ dailyCap, now: () => clock.t, ratePerSec: 1_000, burst: 1_000, sleep: async () => undefined });
+    const budget = new CallBudget({ dailyCap, now: () => clock.t, ratePerSec: 1_000, burst: 1_000, sleep: async () => undefined, paceLead });
     const spend = (n: number, lane: CallLane = 'price') => {
       for (let i = 0; i < n; i++) budget.succeeded(lane, 'x');
     };
     const open = () => LANES.filter((l) => budget.allows(l)).sort();
-    return { clock, budget, spend, open };
+    /** Spend every lane's own reserve of a cap (LANE_RESERVE), so that only the ceilings decide afterwards. */
+    const reserves = (cap: number) => {
+      for (const [lane, share] of Object.entries(LANE_RESERVE)) spend(Math.round(cap * share), lane as CallLane);
+    };
+    return { clock, budget, spend, open, reserves };
   }
 
   it('reads COINGECKO_DAILY_CALLS within hard bounds', () => {
@@ -305,7 +311,7 @@ describe('CoinGecko call budget', () => {
   it('lowers the day’s cap to what the plan’s remaining credits allow until the month ends, and lifts it again', () => {
     const noon5Dec = Date.UTC(2026, 11, 5, 12);
     expect([daysLeftInMonth(noon5Dec), daysLeftInMonth(Date.UTC(2026, 11, 31, 23, 59)), daysLeftInMonth(Date.UTC(2027, 1, 1))]).toEqual([27, 1, 28]);
-    const { budget, spend, open } = make(18_000, noon5Dec);
+    const { budget, spend, open, reserves } = make(18_000, noon5Dec);
     expect(budget.stats()).toMatchObject({ dailyCap: 18_000, effectiveCap: 18_000, plan: null });
 
     // Plenty left: 487,000 spendable over 27 days is more than the configured cap, which stays in force.
@@ -315,7 +321,8 @@ describe('CoinGecko call budget', () => {
     // Something else spent from the key: 140,000 left, 135,000 spendable, 5,000 a day until the month ends.
     budget.notePlanRemaining(140_000);
     expect(budget.stats()).toMatchObject({ dailyCap: 18_000, effectiveCap: 5_000, remainingToday: 5_000, plan: { dailyCap: 5_000 } });
-    spend(4_249);
+    reserves(5_000);
+    spend(4_249 - 1_250);
     expect(open()).toEqual([...LANES].sort());
     spend(1); // 85 % of the cap in force
     expect(budget.blocked('discovery')).toBe('daily_cap');
@@ -349,8 +356,10 @@ describe('CoinGecko call budget', () => {
   });
 
   it('sheds the least valuable work first as the day’s spend nears the cap', () => {
-    const { budget, spend, open } = make(1_000);
-    spend(849);
+    const { budget, spend, open, reserves } = make(1_000);
+    // Every lane has had its own reserve (25 % of the cap together): from here only the ceilings decide.
+    reserves(1_000);
+    spend(849 - 250);
     expect(open()).toEqual([...LANES].sort());
     spend(1);
     expect(open()).toEqual(['crosscheck', 'pools_hot', 'price', 'usage', 'watch']);
@@ -363,7 +372,7 @@ describe('CoinGecko call budget', () => {
     expect(open()).toEqual(['price', 'usage']);
     spend(1);
     expect(open()).toEqual([]);
-    expect(budget.stats()).toMatchObject({ used: 1_000, dailyCap: 1_000, remainingToday: 0, byLane: { price: 1_000 } });
+    expect(budget.stats()).toMatchObject({ used: 1_000, dailyCap: 1_000, remainingToday: 0, byLane: { price: 750, discovery: 80, pools_warm: 80, watch: 50, crosscheck: 40 } });
   });
 
   it('caps reader-driven work on its own, and refuses without counting a call', async () => {
@@ -419,6 +428,103 @@ describe('CoinGecko call budget', () => {
     clock.t += 1_000;
     expect(budget.allows('price')).toBe(true);
     expect(budget.pausedUntil()).toBeNull();
+  });
+});
+
+describe('CoinGecko call budget: the pace through the UTC day', () => {
+  const DAY = 86_400_000;
+  const midnight = Date.UTC(2026, 11, 9);
+  function make(dailyCap: number, at: number) {
+    const clock = { t: at };
+    const budget = new CallBudget({ dailyCap, now: () => clock.t, ratePerSec: 1_000, burst: 1_000, sleep: async () => undefined });
+    const spend = (n: number, lane: CallLane = 'price') => {
+      for (let i = 0; i < n; i++) budget.succeeded(lane, 'x');
+    };
+    return { clock, budget, spend };
+  }
+
+  it('releases a tenth of the cap at 00:00 UTC and the rest evenly until 24:00', () => {
+    const { clock, budget, spend } = make(10_000, midnight);
+    expect(PACE_LEAD).toBe(0.1);
+    expect(budget.stats().pace).toMatchObject({ share: 0.1, spendable: 1_000, load: 0 });
+    spend(999);
+    expect(budget.allows('price')).toBe(true);
+    spend(1);
+    // The day's cap is far away; what is released so far is spent: "not yet", not "nothing more today".
+    expect(budget.blocked('price')).toBe('pace');
+    expect(budget.stats()).toMatchObject({ remainingToday: 9_000, pace: { load: 1 } });
+    clock.t = midnight + DAY / 2;
+    expect(budget.stats().pace).toMatchObject({ share: 0.55, spendable: 5_500 });
+    expect(budget.allows('price')).toBe(true);
+    clock.t = midnight + DAY - 1;
+    expect(budget.stats().pace.spendable).toBe(9_999);
+  });
+
+  it('cannot run dry before the day ends: a day that wants twice the cap is served at an even rate to the last hour', () => {
+    const { clock, budget, spend } = make(2_400, midnight);
+    const perHour: number[] = [];
+    for (let h = 0; h < 24; h++) {
+      let served = 0;
+      // 200 calls an hour are wanted (4,800 a day against a cap of 2,400), spread over the hour.
+      for (let i = 0; i < 200; i++) {
+        clock.t = midnight + h * 3_600_000 + i * 18_000;
+        if (budget.allows('price')) {
+          spend(1);
+          served++;
+        }
+      }
+      perHour.push(served);
+    }
+    expect(budget.stats().used).toBeLessThanOrEqual(2_400);
+    expect(budget.stats().used).toBeGreaterThan(2_300);
+    // The first hour has the lead; every later hour, the last included, gets the same share (90 an hour).
+    expect(perHour[0]).toBeGreaterThan(200 * 0.9);
+    expect(Math.min(...perHour.slice(3))).toBeGreaterThanOrEqual(89);
+    expect(perHour[23]).toBeGreaterThanOrEqual(89);
+  });
+
+  it('keeps a reserve for discovery, opened panels, quiet pools and cross-checks that busy pools cannot take', () => {
+    const { clock, budget, spend } = make(10_000, midnight + DAY / 2); // 5,500 released
+    // Busy pools and prices have taken the spend to 95 % of what is released: without a reserve nothing below would run.
+    spend(3_000, 'price');
+    spend(2_225, 'pools_hot');
+    expect(budget.blocked('pools_hot')).toBe('pace');
+    expect((['discovery', 'pools_warm', 'watch', 'crosscheck'] as CallLane[]).map((l) => budget.blocked(l))).toEqual([null, null, null, null]);
+    // Reserved work stops at 98 % of what is released: the rest is the prices'.
+    spend(Math.ceil(5_500 * RESERVE_CEILING) - 5_225, 'discovery');
+    expect((['discovery', 'pools_warm', 'watch', 'crosscheck'] as CallLane[]).map((l) => budget.blocked(l))).toEqual(['pace', 'pace', 'pace', 'pace']);
+    expect(budget.allows('price')).toBe(true);
+    // A lane that has had its reserve is held to its ceiling again.
+    clock.t = midnight + DAY - 1;
+    spend(Math.round(10_000 * LANE_RESERVE.discovery!), 'discovery');
+    spend(8_500 - budget.stats().used, 'price');
+    expect(budget.blocked('discovery')).toBe('daily_cap');
+    expect(budget.blocked('pools_warm')).toBeNull();
+  });
+
+  it('says when a blocked lane can go on: after a pause, when the pace releases enough, or at the next UTC midnight', () => {
+    const { clock, budget, spend } = make(10_000, midnight + DAY / 2);
+    expect(budget.resumesAt('discovery')).toBeNull();
+    spend(5_500 * 0.08, 'discovery');
+    spend(5_000 - budget.stats().used, 'price'); // 5,000 of 5,500 released: above discovery's 85 %
+    expect(budget.blocked('discovery')).toBe('pace');
+    const at = budget.resumesAt('discovery')!;
+    expect(at).toBeGreaterThan(clock.t);
+    expect(at).toBeLessThan(midnight + DAY);
+    // At that moment (nothing else spent meanwhile) the lane is open again; a second before, it is not.
+    clock.t = at - 2_000;
+    expect(budget.allows('discovery')).toBe(false);
+    clock.t = at + 1_000;
+    expect(budget.allows('discovery')).toBe(true);
+    // Nothing the rest of the day releases would be enough: the next UTC midnight.
+    clock.t = midnight + DAY - 60_000;
+    spend(10_000 - budget.stats().used, 'price');
+    expect(budget.blocked('discovery')).toBe('daily_cap');
+    expect(budget.resumesAt('discovery')).toBe(midnight + DAY);
+    expect(budget.resumesAt('price')).toBe(midnight + DAY);
+    clock.t = midnight + DAY + 1;
+    budget.rateLimited(90_000);
+    expect(budget.resumesAt('price')).toBe(clock.t + 90_000);
   });
 });
 
@@ -516,11 +622,11 @@ class FakeCoinGecko {
   };
 }
 
-function rig(opts: { dailyCap?: number; apiKey?: string | null; log?: Logger } = {}) {
+function rig(opts: { dailyCap?: number; apiKey?: string | null; log?: Logger; paceLead?: number } = {}) {
   const cg = new FakeCoinGecko();
   const clock = { t: T0 };
   const now = () => clock.t;
-  const budget = new CallBudget({ dailyCap: opts.dailyCap ?? 5_000, now, ratePerSec: 1_000, burst: 1_000, sleep: async () => undefined });
+  const budget = new CallBudget({ dailyCap: opts.dailyCap ?? 5_000, now, ratePerSec: 1_000, burst: 1_000, sleep: async () => undefined, paceLead: opts.paceLead ?? 1 });
   const client = new CoinGeckoClient({ http: createHttpClient(opts.log ?? silentLogger, cg.fetch, async () => undefined), apiKey: opts.apiKey === undefined ? KEY : opts.apiKey, budget, now });
   const service = new MarketActivityService({ client, log: opts.log ?? silentLogger, now });
   /** Run slices at the current instant until nothing is left to do; returns the upstream requests made. */
@@ -977,6 +1083,189 @@ describe('market activity collector', () => {
     expect(budget.stats().used).toBeLessThanOrEqual(11);
   });
 
+  it('resumes from stored state after a restart: nothing is rediscovered, nothing is "not fetched yet", old figures keep their age', async () => {
+    const first = rig();
+    script(first.cg);
+    first.service.setAssets([A, B, C]);
+    await first.settle();
+    expect(first.service.takeDirty()).toBe(true);
+    expect(first.service.takeDirty()).toBe(false);
+    // Through storage: what comes back is plain data.
+    const stored = JSON.parse(JSON.stringify(first.service.exportState())) as ReturnType<MarketActivityService['exportState']>;
+    expect(stored).toMatchObject({ v: 1, at: T0 });
+    expect(stored.assets.map((a) => a.mint).sort()).toEqual([A, B, C].sort());
+    const before = [A, B, C].map((m) => first.service.snapshot(m));
+
+    // The restarted object, ten minutes later, at a moment its budget has nothing for discovery or opened panels.
+    const second = rig({ dailyCap: 1_000 });
+    script(second.cg);
+    second.clock.t = T0 + 10 * 60_000;
+    for (let i = 0; i < 990; i++) second.budget.succeeded('price', 'x');
+    expect([second.budget.allows('discovery'), second.budget.allows('watch')]).toEqual([false, false]);
+    expect(second.service.importState(stored)).toBe(3);
+    // Before the owner has even said which assets it lists, an opened panel has its figures.
+    expect(second.service.watch(A)).toBe(true);
+    const after = [A, B, C].map((m) => second.service.snapshot(m));
+    expect(after.map((x) => x.status)).toEqual(['ready', 'ready', 'ready']);
+    expect(after.map((x) => x.pools.length)).toEqual(before.map((x) => x.pools.length));
+    expect(after[0]!.pools.every((p) => p.at === T0)).toBe(true);
+    expect(after.map((x) => x.discoveredAt)).toEqual(before.map((x) => x.discoveredAt));
+    second.service.setAssets([A, B, C]);
+    await second.settle();
+    expect(second.cg.of('token_pools').length).toBe(0);
+    expect(second.service.diagnostics()).toMatchObject({ restoredAssets: 3, restoredAt: T0 + 10 * 60_000, assets: { discovered: 3 } });
+
+    // With budget, the restored pools are simply refreshed when due; discovery waits for its own schedule.
+    const third = rig();
+    script(third.cg);
+    third.clock.t = T0 + WARM * 1.5;
+    third.service.importState(stored);
+    third.service.setAssets([A, B, C]);
+    await third.settle();
+    expect(third.cg.of('token_pools').length).toBe(0);
+    expect(third.cg.of('pools_multi').length).toBeGreaterThan(0);
+    expect(third.service.snapshot(A).pools.every((p) => p.at === third.clock.t)).toBe(true);
+
+    // Not into a collector that already holds discoveries, not a state from another day, not something malformed.
+    expect(third.service.importState(stored)).toBe(0);
+    const late = rig();
+    late.clock.t = T0 + ACTIVITY_TIMING.restoreMaxAgeMs + 1;
+    expect(late.service.importState(stored)).toBe(0);
+    expect([null, undefined, {}, { v: 2, at: T0, assets: [], pools: [] }, { v: 1, at: T0, assets: 'x', pools: [] }].map((x) => rig().service.importState(x as never))).toEqual([0, 0, 0, 0, 0]);
+    const odd = rig();
+    expect(odd.service.importState({ ...stored, pools: [null as never, ...stored.pools.slice(0, 3)], assets: [null as never, ...stored.assets] })).toBe(3);
+    expect(odd.service.snapshot(B).status).not.toBe('pending');
+  });
+
+  it('stores its state in chunks in one write and reads it back whole; a smaller state leaves no old chunk behind', async () => {
+    const map = new Map<string, unknown>();
+    const puts: number[] = [];
+    const storage: ActivityStorage = {
+      get: (async (k: string | string[]) => (Array.isArray(k) ? new Map(k.filter((x) => map.has(x)).map((x) => [x, structuredClone(map.get(x))])) : structuredClone(map.get(k)))) as ActivityStorage['get'],
+      put: async (entries) => {
+        puts.push(Object.keys(entries).length);
+        for (const [k, v] of Object.entries(entries)) map.set(k, structuredClone(v));
+      },
+      delete: async (keys) => keys.filter((k) => map.delete(k)).length,
+    };
+    expect(await loadActivityState(storage)).toBeNull();
+
+    // An asset with 620 tracked pools (every Meteora pool seen is tracked): three chunks.
+    const { cg, service, settle } = rig();
+    cg.setPools(D, Array.from({ length: 5 }, (_, i) => many(`big${i}`, 20, 'meteora', 1_000, D)));
+    cg.setPools(A, [many('sm', 5, 'orca', 100, A)]);
+    service.setAssets([D, A]);
+    await settle();
+    const state = service.exportState();
+    const padded = { ...state, pools: Array.from({ length: 620 }, (_, i) => ({ ...state.pools[i % state.pools.length]!, pool: { ...state.pools[i % state.pools.length]!.pool, address: addr(`pad-${i}`) } })) };
+    expect(await saveActivityState(storage, padded, 0)).toBe(3);
+    expect(puts).toEqual([4]);
+    expect([...map.keys()].sort()).toEqual([`${ACTIVITY_STATE_PREFIX}:meta`, `${ACTIVITY_STATE_PREFIX}:pools:0`, `${ACTIVITY_STATE_PREFIX}:pools:1`, `${ACTIVITY_STATE_PREFIX}:pools:2`]);
+    // A full chunk of real pool snapshots is far below the 2 MB a stored value may hold.
+    expect(JSON.stringify(map.get(`${ACTIVITY_STATE_PREFIX}:pools:0`)).length).toBeLessThan(500_000);
+    const back = await loadActivityState(storage);
+    expect(back?.chunks).toBe(3);
+    expect(back?.state.pools.map((p) => p.pool.address)).toEqual(padded.pools.map((p) => p.pool.address));
+
+    // The real, smaller state replaces it: one chunk, the other two removed, and a restarted collector takes it.
+    expect(await saveActivityState(storage, state, 3)).toBe(1);
+    expect([...map.keys()].sort()).toEqual([`${ACTIVITY_STATE_PREFIX}:meta`, `${ACTIVITY_STATE_PREFIX}:pools:0`]);
+    const restarted = rig();
+    expect(restarted.service.importState((await loadActivityState(storage))!.state)).toBe(2);
+    expect([D, A].map((m) => restarted.service.snapshot(m).pools.length)).toEqual([D, A].map((m) => service.snapshot(m).pools.length));
+    // Nothing usable stored.
+    map.set(`${ACTIVITY_STATE_PREFIX}:meta`, { v: 1, at: T0, assets: [], chunks: -1 });
+    expect(await loadActivityState(storage)).toBeNull();
+  });
+
+  it('says why an asset is not collected yet: queued, out of allowance (with the time), paused, or retrying', async () => {
+    // Queued: budget is there, the fetch is next.
+    const q = rig();
+    script(q.cg);
+    q.service.setAssets([A]);
+    expect(q.service.snapshot(A)).toMatchObject({ status: 'pending', pending: { state: 'queued', resumesAt: null } });
+    await q.settle();
+    expect(q.service.snapshot(A).pending).toBeUndefined();
+
+    // Out of allowance for the whole day: the next UTC midnight, for an opened asset too.
+    const d = rig({ dailyCap: 1_000 });
+    script(d.cg);
+    for (let i = 0; i < 990; i++) d.budget.succeeded('price', 'x');
+    d.service.setAssets([A]);
+    d.service.watch(A);
+    await d.settle();
+    expect(d.cg.of('token_pools').length).toBe(0);
+    expect(d.service.snapshot(A)).toMatchObject({ status: 'pending', pending: { state: 'allowance', resumesAt: Date.UTC(2026, 11, 6) } });
+
+    // Held back by the pace only: a time later the same day; an opened asset goes first when its lane is open.
+    const p = rig({ dailyCap: 1_000, paceLead: 0.1 }); // noon: 550 released
+    script(p.cg);
+    for (let i = 0; i < 44; i++) p.budget.succeeded('discovery', 'x');
+    for (let i = 0; i < 28; i++) p.budget.succeeded('watch', 'x');
+    for (let i = 0; i < 430; i++) p.budget.succeeded('price', 'x');
+    p.service.setAssets([A]);
+    const waiting = p.service.snapshot(A).pending!;
+    expect(waiting.state).toBe('allowance');
+    expect(waiting.resumesAt).toBeGreaterThan(T0);
+    expect(waiting.resumesAt).toBeLessThan(Date.UTC(2026, 11, 6));
+    p.clock.t = waiting.resumesAt! + 1_000;
+    expect(p.service.snapshot(A).pending).toMatchObject({ state: 'queued' });
+
+    // CoinGecko said wait.
+    const r = rig();
+    script(r.cg);
+    r.service.setAssets([A]);
+    r.cg.allStatus = 429;
+    await r.settle();
+    expect(r.service.snapshot(A).pending).toMatchObject({ state: 'paused', resumesAt: r.budget.pausedUntil() });
+
+    // This asset's own fetch failed: the next attempt is a minute later.
+    const f = rig();
+    script(f.cg);
+    f.service.setAssets([A]);
+    await f.service.runSlice(T0 + 20_000); // the plan's counters, then discovery
+    const fresh = rig();
+    fresh.cg.allStatus = 500;
+    fresh.service.setAssets([A]);
+    await fresh.service.runSlice(T0 + 20_000);
+    const state = fresh.service.snapshot(A).pending!;
+    expect(['retrying', 'paused']).toContain(state.state);
+    expect(state.resumesAt).toBeGreaterThan(T0);
+  });
+
+  it('reads busy pools less often as the spend nears what the budget has released, never discovery or quiet pools', async () => {
+    const { budget, service } = rig({ dailyCap: 10_000, paceLead: 0.1 }); // noon: 5,500 released
+    expect(service.hotStretch()).toBe(1);
+    for (let i = 0; i < 5_500 * ACTIVITY_TIMING.stretchFrom; i++) budget.succeeded('price', 'x');
+    expect(service.hotStretch()).toBeCloseTo(1, 1);
+    for (let i = budget.stats().used; i < 5_500 * 0.785; i++) budget.succeeded('price', 'x');
+    expect(service.hotStretch()).toBeGreaterThan(2);
+    expect(service.hotStretch()).toBeLessThan(3);
+    for (let i = budget.stats().used; i < 5_500 * ACTIVITY_TIMING.stretchFull; i++) budget.succeeded('price', 'x');
+    expect(service.hotStretch()).toBe(ACTIVITY_TIMING.hotStretchMax);
+    // Stretched as far as it goes, the busy cadence is still no slower than the quiet one.
+    expect(HOT * ACTIVITY_TIMING.hotStretchMax).toBeLessThanOrEqual(WARM);
+    expect(service.diagnostics()).toMatchObject({ hotStretch: ACTIVITY_TIMING.hotStretchMax });
+  });
+
+  it('holds a busy pool back while stretched, and reads it at the nominal interval again once the load has fallen', async () => {
+    const { cg, clock, budget, service, settle } = rig({ dailyCap: 10_000, paceLead: 0.1 }); // noon: 5,500 released
+    cg.setPools(A, [[spec('hot-1', 'meteora', 50_000, { mint: A, h1: 5_000 })]]);
+    service.setAssets([A]);
+    await settle();
+    expect(service.snapshot(A).status).toBe('ready');
+    // Load at the full-stretch mark: the pool is due after four intervals (plus its fill wait), not one.
+    for (let i = budget.stats().used; i < 5_500 * ACTIVITY_TIMING.stretchFull; i++) budget.succeeded('price', 'x');
+    const multi = () => cg.of('pools_multi').length;
+    const read = multi();
+    clock.t = T0 + HOT * 2;
+    await settle();
+    expect(multi()).toBe(read);
+    clock.t = T0 + HOT * ACTIVITY_TIMING.hotStretchMax * (1 + ACTIVITY_TIMING.fillWait) + 1_000;
+    await settle();
+    expect(multi()).toBe(read + 1);
+  });
+
   it('opens only verified assets on request, never calls for a request itself, and forgets an unlisted asset nobody looks at', async () => {
     const { cg, clock, service, settle, budget } = rig();
     script(cg);
@@ -1182,9 +1471,12 @@ describe('GET /api/assets/:mint/activity', () => {
     const { get } = await setup(() => held);
     const status = async () => (await get<MarketActivityResponse>(path(), ON)).body;
     // A mint the collector does not hold (outside the verified universe).
-    expect(await status()).toMatchObject({ status: 'pending', activity: null, coverage: null, stale: false });
+    expect(await status()).toMatchObject({ status: 'pending', activity: null, coverage: null, stale: false, collection: { state: 'unavailable', resumesAt: null } });
     held = { enabled: true, known: true, now: T0, snapshot: snapshot({ status: 'pending', pools: [], discoveredAt: null, discoveredPools: 0 }) };
-    expect(await status()).toMatchObject({ status: 'pending', activity: null, coverage: null });
+    expect(await status()).toMatchObject({ status: 'pending', activity: null, coverage: null, collection: { state: 'queued', resumesAt: null } });
+    // Why it is waiting, and until when, exactly as the collector reports it.
+    held = { enabled: true, known: true, now: T0, snapshot: snapshot({ status: 'pending', pools: [], discoveredAt: null, discoveredPools: 0, pending: { state: 'allowance', resumesAt: T0 + 3_600_000 } }) };
+    expect(await status()).toMatchObject({ status: 'pending', collection: { state: 'allowance', resumesAt: T0 + 3_600_000 } });
     held = { enabled: true, known: true, now: T0, snapshot: snapshot({ status: 'no_pools', pools: [], discoveredPools: 0, tokenVolume24h: null }) };
     expect(await status()).toMatchObject({ status: 'no_pools', activity: null, coverage: { trackedPools: 0, discoveredPools: 0, share: null, tokenVolume24h: null } });
     held = { enabled: true, known: true, now: F.response1h.generatedAt, snapshot: snapshot({ status: 'warming' }) };

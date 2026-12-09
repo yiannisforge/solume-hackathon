@@ -14,6 +14,10 @@
  * The cadence is what the plan's 500,000 monthly calls allow with the token prices read every minute: about 15,000
  * calls a day in all for ~1,800 pools of ~190 assets (measured 5 Dec 2026), under the 18,000 daily cap.
  * A failed or refused call leaves the last snapshot in place with its fetch time; nothing is blanked or zeroed.
+ * When the day's spend runs close to what the budget has released so far, busy pools are read less often (up to
+ * `hotStretchMax` times their interval) so that discovery and quiet pools are never the work that stops.
+ * What is held (assets, their pools, the last snapshots) is exported for the owner's storage and imported after a
+ * restart: a deploy costs no rediscovery, and a panel collected once is never "not fetched yet" again.
  * Coverage is measured, not assumed: tracked 24h volume against CoinGecko's own token-level 24h volume.
  */
 import { coveredVolumes, isMeteora, type ActivityPool } from '../../shared/market-activity';
@@ -51,6 +55,15 @@ export const ACTIVITY_TIMING = {
    * into full calls. Pools never read, and pools of an opened asset, do not wait.
    */
   fillWait: 0.2,
+  /**
+   * Busy pools are read less often as the budget's load (spend ÷ what is released so far) rises from `stretchFrom`
+   * to `stretchFull`: up to `hotStretchMax` × `hotMs`. Below `stretchFrom` the cadence is the nominal one.
+   */
+  stretchFrom: 0.72,
+  stretchFull: 0.85,
+  hotStretchMax: 4,
+  /** A stored state older than this is not imported after a restart: its figures would describe another day. */
+  restoreMaxAgeMs: 24 * 3_600_000,
   /** A pool is "hot" from this much volume in the last hour. */
   hotMinUsd: 100,
   /** A quiet asset whose token-level 24h volume rises by more than this (and 0.1 %) is trading again: its pools are re-read at once. */
@@ -70,6 +83,25 @@ export const ACTIVITY_TIMING = {
 
 export type ActivityStatus = 'ready' | 'warming' | 'pending' | 'no_pools';
 
+/** Why an asset's pools are not held yet, and when collection can go on (unix ms; null = now, or not known). */
+export interface PendingCollection {
+  /**
+   * queued = the fetch is under way or next in line; allowance = Solume's own CoinGecko call budget has nothing for
+   * it right now; paused = CoinGecko rate-limited or failed repeatedly, calls resume at `resumesAt`; retrying = this
+   * asset's last fetch failed, the next attempt is at `resumesAt`.
+   */
+  state: 'queued' | 'allowance' | 'paused' | 'retrying';
+  resumesAt: number | null;
+}
+
+/** What the collector holds, in a form the owner can store and hand back after a restart (plain data, versioned). */
+export interface StoredActivity {
+  v: 1;
+  at: number;
+  assets: Omit<AssetState, 'watchUntil' | 'lastRequestAt'>[];
+  pools: { pool: CoinGeckoPool; refreshedAt: number; owners: string[]; failures: number }[];
+}
+
 export interface ActivitySnapshot {
   /**
    * ready = every tracked pool has been refreshed at least once; warming = discovered, first refresh under way (buy /
@@ -83,6 +115,8 @@ export interface ActivitySnapshot {
   truncated: boolean;
   /** CoinGecko's token-level 24h volume and its fetch time (the coverage reference); null = not known. */
   tokenVolume24h: { usd: number; at: number } | null;
+  /** Only while `status` is pending: why, and when collection can go on. */
+  pending?: PendingCollection;
 }
 
 /** What the LiveMarket object answers for an asset; `known` = the mint is one of Solume's verified assets. */
@@ -141,6 +175,9 @@ export class MarketActivityService {
   private keyUsage: (KeyUsage & { at: number }) | null = null;
   /** Token-level volumes are supplied from outside (the CoinGecko token-market provider) when this is recent. */
   private externalVolumeAt = 0;
+  /** Something worth storing changed since the last export. */
+  private dirty = false;
+  private restoredAt: number | null = null;
   private readonly counters = {
     discoveries: 0,
     discoveryFailures: 0,
@@ -152,6 +189,7 @@ export class MarketActivityService {
     lastDiscoveryAt: null as number | null,
     lastRefreshAt: null as number | null,
     lastFailure: null as { at: number; what: string; error: string } | null,
+    restoredAssets: 0,
     lastSlice: null as { at: number; ms: number; calls: number; stoppedBy: string | null } | null,
   };
 
@@ -247,10 +285,24 @@ export class MarketActivityService {
   /** What is held for an asset right now (never a call). */
   snapshot(mint: string): ActivitySnapshot {
     const a = this.assets.get(mint);
-    if (!a || a.discoveredAt === 0) return { status: 'pending', pools: [], discoveredAt: null, discoveredPools: 0, truncated: false, tokenVolume24h: a?.tokenVolume24h ?? null };
+    if (!a || a.discoveredAt === 0) return { status: 'pending', pools: [], discoveredAt: null, discoveredPools: 0, truncated: false, tokenVolume24h: a?.tokenVolume24h ?? null, pending: this.pendingState(a) };
     const states = a.tracked.map((address) => this.pools.get(address)).filter((p): p is PoolState => p !== undefined);
     const status: ActivityStatus = a.noPools || states.length === 0 ? 'no_pools' : states.every((p) => p.refreshedAt > 0) ? 'ready' : 'warming';
     return { status, pools: states.map((p) => p.pool), discoveredAt: a.discoveredAt, discoveredPools: a.discoveredPools, truncated: a.truncated, tokenVolume24h: a.tokenVolume24h };
+  }
+
+  /** Why an undiscovered asset is still waiting: the truth of the budget and of its last attempt, never a guess. */
+  private pendingState(a: AssetState | undefined): PendingCollection {
+    const now = this.deps.now();
+    const budget = this.deps.client.budget;
+    const paused = budget.pausedUntil();
+    if (paused !== null) return { state: 'paused', resumesAt: paused };
+    if (a && a.discoveryFailures > 0 && a.nextDiscoveryAt > now) return { state: 'retrying', resumesAt: a.nextDiscoveryAt };
+    // An opened asset is fetched in the reader lane, any other in the discovery lane: waiting only when all are shut.
+    const lanes: CallLane[] = a && a.watchUntil > now ? ['watch', 'discovery'] : ['discovery'];
+    const resumes = lanes.map((lane) => budget.resumesAt(lane));
+    if (resumes.every((at) => at !== null)) return { state: 'allowance', resumesAt: Math.min(...(resumes as number[])) };
+    return { state: 'queued', resumesAt: null };
   }
 
   /** Covered volume per timeframe for an asset whose pools are all refreshed (else null): the token-market view of it. */
@@ -262,10 +314,19 @@ export class MarketActivityService {
 
   // ---- scheduling ---------------------------------------------------------------
 
-  private interval(p: PoolState, now: number): number {
-    for (const mint of p.owners) if ((this.assets.get(mint)?.watchUntil ?? 0) > now) return ACTIVITY_TIMING.watchedMs;
-    for (const mint of p.owners) if ((this.assets.get(mint)?.pokedAt ?? 0) > p.refreshedAt) return ACTIVITY_TIMING.hotMs;
-    return (p.pool.volume['1h'] ?? 0) >= ACTIVITY_TIMING.hotMinUsd ? ACTIVITY_TIMING.hotMs : ACTIVITY_TIMING.warmMs;
+  /** How much longer than nominal busy pools wait right now (1 = nominal), from the budget's load. */
+  hotStretch(): number {
+    const load = this.deps.client.budget.load();
+    const t = (load - ACTIVITY_TIMING.stretchFrom) / (ACTIVITY_TIMING.stretchFull - ACTIVITY_TIMING.stretchFrom);
+    return 1 + (ACTIVITY_TIMING.hotStretchMax - 1) * Math.min(1, Math.max(0, t));
+  }
+
+  private interval(p: PoolState, now: number, stretch: number): { kind: 'watched' | 'hot' | 'warm'; every: number } {
+    for (const mint of p.owners) if ((this.assets.get(mint)?.watchUntil ?? 0) > now) return { kind: 'watched', every: ACTIVITY_TIMING.watchedMs };
+    // A quiet asset seen trading again is read at the nominal busy cadence, once: that is what the poke is for.
+    for (const mint of p.owners) if ((this.assets.get(mint)?.pokedAt ?? 0) > p.refreshedAt) return { kind: 'hot', every: ACTIVITY_TIMING.hotMs };
+    // Stretched busy pools never wait longer than quiet ones.
+    return (p.pool.volume['1h'] ?? 0) >= ACTIVITY_TIMING.hotMinUsd ? { kind: 'hot', every: Math.min(ACTIVITY_TIMING.warmMs, ACTIVITY_TIMING.hotMs * stretch) } : { kind: 'warm', every: ACTIVITY_TIMING.warmMs };
   }
 
   /** The most urgent job a lane's budget still allows, or null. */
@@ -283,15 +344,16 @@ export class MarketActivityService {
     }
 
     // Pools by how overdue they are (relative to their own interval); never-refreshed pools are due at once.
-    const due: { address: string; p: PoolState; every: number; over: number; urgent: boolean }[] = [];
+    const due: { address: string; p: PoolState; kind: 'watched' | 'hot' | 'warm'; every: number; over: number; urgent: boolean }[] = [];
+    const stretch = this.hotStretch();
     for (const [address, p] of this.pools) {
-      const every = this.interval(p, now);
+      const { kind, every } = this.interval(p, now, stretch);
       const at = p.refreshedAt === 0 ? 0 : p.refreshedAt + every * Math.min(8, 2 ** Math.min(p.failures, 3));
       if (at > now) continue;
       // Never read, or its asset's token-level volume just rose (trades the held figures do not show): no waiting.
       let urgent = p.refreshedAt === 0;
       for (const mint of p.owners) if ((this.assets.get(mint)?.pokedAt ?? 0) > p.refreshedAt) urgent = true;
-      due.push({ address, p, every, over: p.refreshedAt === 0 ? Number.MAX_SAFE_INTEGER : (now - at) / every, urgent });
+      due.push({ address, p, kind, every, over: p.refreshedAt === 0 ? Number.MAX_SAFE_INTEGER : (now - at) / every, urgent });
     }
     const batch = (pick: (d: (typeof due)[number]) => boolean, wait = true): string[] => {
       const first = due.filter(pick).sort((a, b) => b.over - a.over);
@@ -305,12 +367,12 @@ export class MarketActivityService {
 
     // 2. Pools of opened assets: at once, a reader is waiting.
     if (allowed('watch')) {
-      const addresses = batch((d) => d.every === ACTIVITY_TIMING.watchedMs, false);
+      const addresses = batch((d) => d.kind === 'watched', false);
       if (addresses.length > 0) return { lane: 'watch', run: () => this.refresh(addresses, 'watch') };
     }
     // 3. Pools trading in the last hour, and pools never refreshed.
     if (allowed('pools_hot')) {
-      const addresses = batch((d) => d.every === ACTIVITY_TIMING.hotMs || d.p.refreshedAt === 0);
+      const addresses = batch((d) => d.kind === 'hot' || d.p.refreshedAt === 0);
       if (addresses.length > 0) return { lane: 'pools_hot', run: () => this.refresh(addresses, 'pools_hot') };
     }
     // 4. The coverage reference (token-level 24h volume), unless it is supplied from outside.
@@ -427,6 +489,7 @@ export class MarketActivityService {
     a.discoveryFailures = 0;
     a.nextDiscoveryAt = now + ACTIVITY_TIMING.discoveryMs;
     this.counters.discoveries++;
+    this.dirty = true;
     this.counters.lastDiscoveryAt = now;
   }
 
@@ -470,6 +533,7 @@ export class MarketActivityService {
       p.refreshedAt = Math.max(p.refreshedAt, row ? now : started);
     }
     this.counters.lastRefreshAt = now;
+    this.dirty = true;
     this.rediscoverThin(now);
   }
 
@@ -515,6 +579,59 @@ export class MarketActivityService {
     this.deps.client.budget.notePlanRemaining(u.remainingThisMonth);
   }
 
+  // ---- storage -------------------------------------------------------------------
+
+  /** True once since the last call when something worth storing changed (the owner then stores `exportState()`). */
+  takeDirty(): boolean {
+    const d = this.dirty;
+    this.dirty = false;
+    return d;
+  }
+
+  /** Everything a restart would otherwise lose: the assets' discovery state and every tracked pool's last snapshot. */
+  exportState(): StoredActivity {
+    return {
+      v: 1,
+      at: this.deps.now(),
+      assets: [...this.assets.values()].filter((a) => a.discoveredAt > 0).map(({ watchUntil: _w, lastRequestAt: _r, ...rest }) => ({ ...rest, tracked: [...rest.tracked] })),
+      pools: [...this.pools.values()].map((p) => ({ pool: p.pool, refreshedAt: p.refreshedAt, owners: [...p.owners], failures: p.failures })),
+    };
+  }
+
+  /**
+   * Take back what was stored before a restart. Only into an empty collector, only a state of this version that is
+   * recent enough; anything malformed is skipped. The snapshots keep their own fetch times, so figures that are old
+   * by now are shown as stale and are the first to be refreshed; discovery timers go on from where they were.
+   * Returns the number of assets restored.
+   */
+  importState(stored: StoredActivity | null | undefined): number {
+    const now = this.deps.now();
+    if (!stored || typeof stored !== 'object' || stored.v !== 1 || !Array.isArray(stored.assets) || !Array.isArray(stored.pools)) return 0;
+    if (!Number.isFinite(stored.at) || now - stored.at > ACTIVITY_TIMING.restoreMaxAgeMs || [...this.assets.values()].some((a) => a.discoveredAt > 0)) return 0;
+    const pools = new Map<string, PoolState>();
+    for (const p of stored.pools) {
+      if (!p || typeof p !== 'object' || !p.pool || typeof p.pool.address !== 'string' || !p.pool.volume || !Array.isArray(p.owners)) continue;
+      pools.set(p.pool.address, { pool: p.pool, refreshedAt: Number(p.refreshedAt) || 0, owners: new Set(), failures: 0 });
+    }
+    let restored = 0;
+    for (const s of stored.assets) {
+      if (!s || typeof s.mint !== 'string' || !Array.isArray(s.tracked) || !(s.discoveredAt > 0)) continue;
+      const a = this.assets.get(s.mint) ?? this.create(s.mint);
+      const tracked = s.tracked.filter((address) => pools.has(address));
+      // Listed as stored until the owner next says which assets it lists: a restored asset is not pruned meanwhile.
+      Object.assign(a, { ...s, tracked, discoveryFailures: 0, listed: a.listed || s.listed === true, watchUntil: a.watchUntil, lastRequestAt: Math.max(a.lastRequestAt, now) });
+      for (const address of tracked) {
+        const p = pools.get(address)!;
+        p.owners.add(a.mint);
+        this.pools.set(address, p);
+      }
+      restored++;
+    }
+    this.restoredAt = now;
+    this.counters.restoredAssets = restored;
+    return restored;
+  }
+
   diagnostics(now = this.deps.now()) {
     const assets = [...this.assets.values()];
     const ages = (rows: PoolState[]) => {
@@ -540,6 +657,9 @@ export class MarketActivityService {
       /** Tracked 24h volume as a share of CoinGecko's token-level 24h volume, across assets with a reference. */
       coverage: { assets: coverage.length, min: coverage[0] ?? null, p10: coverage[Math.floor(coverage.length * 0.1)] ?? null, median: coverage[Math.floor(coverage.length * 0.5)] ?? null },
       ...this.counters,
+      /** When stored state was last imported (a restart), and how much longer than nominal busy pools wait right now. */
+      restoredAt: this.restoredAt,
+      hotStretch: this.hotStretch(),
       budget: this.deps.client.budget.stats(),
       /** CoinGecko's own monthly counters, as last read (never the key). */
       account: this.keyUsage,

@@ -19,7 +19,32 @@ export const ATTRIBUTION_TEXT = 'Data by CoinGecko API';
 /** DEX rows shown before the rest is folded into one "Other" row. */
 export const TOP_DEXES = 6;
 
-export const PENDING_TEXT = 'Collecting from CoinGecko… This token’s pools have not been fetched yet; the figures appear here once they have.';
+/** "23:40 UTC" — or "00:00 UTC tomorrow" when that moment is on a later UTC day than `now`. */
+export function utcClock(at: number, now: number): string {
+  const hhmm = new Date(at).toISOString().slice(11, 16);
+  return `${hhmm} UTC${Math.floor(at / 86_400_000) > Math.floor(now / 86_400_000) ? ' tomorrow' : ''}`;
+}
+
+/**
+ * Why a panel has no figures yet, as the collector reports it. Each sentence says what is true now and what happens
+ * next; none promises figures "shortly" unless the fetch really is under way.
+ */
+export function pendingText(collection: MarketActivityResponse['collection'], now: number): string {
+  const at = collection?.resumesAt ?? null;
+  const when = at !== null && at > now ? utcClock(at, now) : null;
+  switch (collection?.state) {
+    case 'allowance':
+      return `Not collected yet. Solume’s CoinGecko request allowance has nothing left for collecting new pools right now, and this token’s pools had not been collected before that. Collection resumes ${when ? `at about ${when}` : 'as the allowance is released'}; nothing needs to be done.`;
+    case 'paused':
+      return `Not collected yet. CoinGecko is rate-limiting Solume or not answering, so requests are paused${when ? ` until ${when}` : ''}. This token’s pools are fetched once it answers again.`;
+    case 'retrying':
+      return `Not collected yet. The last request for this token’s pools failed${when ? `; the next attempt is at ${when}` : '; it will be tried again'}.`;
+    case 'unavailable':
+      return 'No figures for this token right now. The collector has just restarted or does not collect this token; if it does, the figures appear here within a few minutes.';
+    default:
+      return 'Fetching this token’s pools from CoinGecko now. The figures usually appear here within a minute.';
+  }
+}
 export const WARMING_TEXT = 'Still collecting from CoinGecko: the pools are known, but buy / sell volume is still filling in pool by pool, so those figures are incomplete for now.';
 export const NO_POOLS_TEXT = 'CoinGecko lists no pool of this token that traded in the last 24 hours.';
 export const STALE_TEXT = 'Stale: the oldest figure here is older than its refresh schedule allows (CoinGecko could not be reached, or the day’s request allowance is used up). These are the last figures received.';

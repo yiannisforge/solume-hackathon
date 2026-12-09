@@ -6,7 +6,7 @@ import {
   ATTRIBUTION_TEXT,
   LIQUIDITY_TEXT,
   NO_POOLS_TEXT,
-  PENDING_TEXT,
+  pendingText,
   SCOPE_LABEL,
   STALE_TEXT,
   WARMING_TEXT,
@@ -69,7 +69,7 @@ export function MarketActivityView({ data, busy = false, failing = false }: { da
       <div className="mact">
         <div className="mact-panel is-empty">
           <p className="mact-state" role="status">
-            {data.status === 'no_pools' ? NO_POOLS_TEXT : PENDING_TEXT}
+            {data.status === 'no_pools' ? NO_POOLS_TEXT : pendingText(data.collection, data.generatedAt)}
           </p>
           <p className="mact-foot">
             <span>{SCOPE_LABEL} only</span>

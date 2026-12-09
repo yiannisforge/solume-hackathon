@@ -245,6 +245,14 @@ export interface MarketActivityResponse {
     share: number | null;
     discoveredAt: number | null;
   } | null;
+  /**
+   * Only while `status` is pending: why nothing is held yet, and when collection can go on (unix ms; null = now or
+   * unknown). queued = being fetched or next in line; allowance = Solume's own CoinGecko request allowance has nothing
+   * for it right now; paused = CoinGecko rate-limited or failed, calls resume at `resumesAt`; retrying = this token's
+   * last fetch failed; unavailable = the collector does not know the token (it has just restarted, or the token is
+   * not one it collects).
+   */
+  collection?: { state: 'queued' | 'allowance' | 'paused' | 'retrying' | 'unavailable'; resumesAt: number | null };
   /** Required attribution, shown wherever these figures are. */
   attribution: { label: string; url: string };
 }

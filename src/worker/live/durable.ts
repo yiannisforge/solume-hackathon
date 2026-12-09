@@ -30,6 +30,7 @@ import { TOKEN_MARKET_INFO, tokenMarketSources } from '../../shared/domain';
 import { recordFailure, recordSuccess } from '../db/sync-state';
 import { loadPriceSeries, loadTokenSnapshots, loadTokenUniverse, persistTokenSnapshots } from '../services/token-markets';
 import { createTokenScheduler, type TokenScheduler } from './token-scheduler';
+import { loadActivityState, saveActivityState } from './activity-storage';
 import { MarketActivityService, type HeldActivity } from './market-activity';
 import { CallBudget, type CallBudgetState } from '../providers/coingecko/budget';
 import { CoinGeckoClient } from '../providers/coingecko/client';
@@ -82,6 +83,8 @@ const EXTRA_ACTIVITY_ASSETS = 150;
 /** Storage key of the day's CoinGecko call counters (a restart can neither reset the daily cap nor refill it). */
 const COINGECKO_BUDGET_KEY = 'cg:budget:v1';
 const COINGECKO_BUDGET_SAVE_MS = 60_000;
+/** The Market Activity collector's state is stored when it changed, at most this often (live/activity-storage.ts). */
+const ACTIVITY_STATE_SAVE_MS = 3 * 60_000;
 /** One line of central-job diagnostics per minute (no keys, no URLs). */
 const CENTRAL_STATS_MS = 60_000;
 /** The owner's Meteora OHLCV probe: at most one call per 10 s and 30 per hour (never scheduled). */
@@ -127,6 +130,8 @@ export class LiveMarket extends DurableObject<Env> {
   private readonly coingeckoBudget: CallBudget | null = null;
   private activitySlice: Promise<unknown> | null = null;
   private lastBudgetSave = 0;
+  private lastActivitySave = 0;
+  private activityChunks = 0;
   private lastTokenFlush = 0;
   private lastTokenHealth = 0;
   private lastUnderlyingInterest = 0;
@@ -222,6 +227,16 @@ export class LiveMarket extends DurableObject<Env> {
           budget.restore(await ctx.storage.get<CallBudgetState>(COINGECKO_BUDGET_KEY));
         } catch (err) {
           this.log.warn('activity.budget_restore_failed', { error: errorMessage(err) });
+        }
+        try {
+          const stored = await loadActivityState(ctx.storage);
+          if (stored) {
+            this.activityChunks = stored.chunks;
+            const restored = this.activity?.importState(stored.state) ?? 0;
+            this.log.info('activity.state_restored', { assets: restored, pools: stored.state.pools.length, ageSec: Math.round((now() - stored.state.at) / 1000) });
+          }
+        } catch (err) {
+          this.log.warn('activity.state_restore_failed', { error: errorMessage(err) });
         }
       });
     }
@@ -445,6 +460,7 @@ export class LiveMarket extends DurableObject<Env> {
   async restart(): Promise<void> {
     await this.collector?.flush();
     await this.saveUsage();
+    await this.saveActivity();
     this.ctx.abort('admin restart');
   }
 
@@ -629,6 +645,18 @@ export class LiveMarket extends DurableObject<Env> {
       } catch (err) {
         this.log.warn('activity.budget_save_failed', { error: errorMessage(err) });
       }
+    }
+    if (now - this.lastActivitySave >= ACTIVITY_STATE_SAVE_MS) await this.saveActivity();
+  }
+
+  /** Store what the Market Activity collector holds, when it changed (one atomic write; surplus chunks removed). */
+  private async saveActivity(): Promise<void> {
+    if (!this.activity?.takeDirty()) return;
+    this.lastActivitySave = Date.now();
+    try {
+      this.activityChunks = await saveActivityState(this.ctx.storage, this.activity.exportState(), this.activityChunks);
+    } catch (err) {
+      this.log.warn('activity.state_save_failed', { error: errorMessage(err) });
     }
   }
 

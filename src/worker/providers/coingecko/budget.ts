@@ -8,8 +8,14 @@
  *   - a second cap from the plan's own counters: the credits left this month, less a reserve, spread evenly over the
  *     days left in the month. The lower of the two applies, so the month's credits cannot run out before it ends,
  *     whatever else spends from the same key;
- *   - lanes with ceilings: as the day's spend approaches the cap, the least valuable work stops first (discovery and
- *     quiet pools at 85 %, opened panels and cross-checks at 90 %, busy pools at 95 %, prices only at 100 %);
+ *   - a pace through the day: at any moment only a share of the cap is spendable — a tenth at 00:00 UTC, the rest
+ *     released evenly until 24:00 — so a busy day slows the collection down a little all day instead of leaving the
+ *     last hours of the UTC day (the US afternoon and evening) with nothing;
+ *   - lanes with ceilings, measured against what is spendable so far: as the spend approaches it, the least valuable
+ *     work stops first (discovery and quiet pools at 85 %, opened panels and cross-checks at 90 %, busy pools at 95 %,
+ *     prices only at 100 %);
+ *   - a small reserve per lane (discovery, opened panels, quiet pools, cross-checks): work a higher lane would
+ *     otherwise starve keeps a minimum of its own, up to 98 % of what is spendable (the last 2 % are the prices');
  *   - a token bucket that spaces calls (2 a second, never a burst above 6) and pauses everything after a 429 until
  *     CoinGecko's reset time, or after repeated failures (ProviderLimiter).
  * A lane that may not spend throws CallBudgetError at once: the caller keeps its last good data and says how old it is.
@@ -34,6 +40,18 @@ export const LANE_CEILING: Record<CallLane, number> = {
 /** A lane's own daily maximum (share of the cap), whatever else is left: reader-driven work can never take the budget. */
 export const LANE_SHARE_MAX: Partial<Record<CallLane, number>> = { watch: 0.15, usage: 0.01 };
 
+/**
+ * A lane's own minimum (share of what is spendable so far): while it has spent less than this it may go on past its
+ * ceiling, up to RESERVE_CEILING. Without it busy pools — allowed up to 95 % — would hold the spend above the 85 % at
+ * which discovery stops: an asset never collected would then stay uncollected however much of the day is left.
+ */
+export const LANE_RESERVE: Partial<Record<CallLane, number>> = { discovery: 0.08, pools_warm: 0.08, watch: 0.05, crosscheck: 0.04 };
+/** Reserved work stops here: the rest of what is spendable is the price lane's alone. */
+export const RESERVE_CEILING = 0.98;
+/** Share of the day's cap spendable at 00:00 UTC; the rest becomes spendable evenly until 24:00 UTC. */
+export const PACE_LEAD = 0.1;
+const DAY_MS = 86_400_000;
+
 export const DEFAULT_DAILY_CALLS = 18_000;
 /** Credits of the month the plan cap never plans to spend: room for manual checks and for what is spent between readings. */
 export const PLAN_RESERVE_CALLS = 5_000;
@@ -43,7 +61,8 @@ export const DAILY_CALLS_RANGE = { min: 500, max: 100_000 } as const;
 export class CallBudgetError extends Error {
   constructor(
     readonly lane: CallLane,
-    readonly reason: 'daily_cap' | 'lane_cap' | 'paused',
+    /** daily_cap = nothing more today; pace = not yet (the day's cap is released through the day); lane_cap = the lane's own maximum; paused = CoinGecko said wait. */
+    readonly reason: 'daily_cap' | 'pace' | 'lane_cap' | 'paused',
   ) {
     super(`coingecko call refused (${lane}: ${reason})`);
     this.name = 'CallBudgetError';
@@ -75,6 +94,8 @@ export interface CallBudgetStats extends CallBudgetState {
   effectiveCap: number;
   plan: PlanAllowance | null;
   remainingToday: number;
+  /** The pace: the share of the cap released so far today, the calls that is, and the spend as a share of them (1 = at the line). */
+  pace: { share: number; spendable: number; load: number };
   /** Calls refused by Solume's own budget today (per lane), and attempts that failed (no credit charged). */
   refused: Partial<Record<CallLane, number>>;
   failedAttempts: number;
@@ -89,6 +110,8 @@ export interface CallBudgetOptions {
   /** Sustained calls per second and burst (defaults 2 and 6: at most ~120 a minute against the plan's 500). */
   ratePerSec?: number;
   burst?: number;
+  /** Share of the cap spendable at 00:00 UTC (default PACE_LEAD); 1 = no pacing, the whole cap from the first minute. */
+  paceLead?: number;
 }
 
 const utcDay = (ms: number): string => new Date(ms).toISOString().slice(0, 10);
@@ -111,6 +134,7 @@ export class CallBudget {
   readonly dailyCap: number;
   private readonly now: () => number;
   private readonly limiter: ProviderLimiter;
+  private readonly paceLead: number;
   private state: CallBudgetState;
   private refused: Partial<Record<CallLane, number>> = {};
   private failedAttempts = 0;
@@ -121,6 +145,7 @@ export class CallBudget {
   constructor(opts: CallBudgetOptions = {}) {
     this.dailyCap = opts.dailyCap ?? DEFAULT_DAILY_CALLS;
     this.now = opts.now ?? Date.now;
+    this.paceLead = Math.min(1, Math.max(0, opts.paceLead ?? PACE_LEAD));
     this.limiter = new ProviderLimiter({ provider: 'coingecko', ratePerSec: opts.ratePerSec ?? 2, burst: opts.burst ?? 6, now: this.now, ...(opts.sleep ? { sleep: opts.sleep } : {}) });
     this.state = { day: utcDay(this.now()), used: 0, byLane: {}, byEndpoint: {} };
   }
@@ -154,16 +179,58 @@ export class CallBudget {
     return this.plan ? Math.min(this.dailyCap, this.plan.dailyCap) : this.dailyCap;
   }
 
+  /** The share of the day's cap released so far: `paceLead` at 00:00 UTC, 1 at 24:00, linear between. */
+  paceShare(): number {
+    const now = this.now();
+    return this.paceLead + (1 - this.paceLead) * ((now % DAY_MS) / DAY_MS);
+  }
+
+  /** The day's spend as a share of what is spendable so far (1 = at the line; above 0.85 the lowest lanes wait). */
+  load(): number {
+    this.roll();
+    const line = this.effectiveCap() * this.paceShare();
+    return line > 0 ? this.state.used / line : Number.POSITIVE_INFINITY;
+  }
+
   /** Why a lane may not start a call right now; null = it may. Never waits, never counts. */
   blocked(lane: CallLane): CallBudgetError['reason'] | null {
     this.roll();
     if (this.limiter.paused(this.now()) !== null) return 'paused';
-    const cap = this.effectiveCap();
-    // Reading the plan's counters is what can lift a plan cap again: it is held to the configured cap only.
-    if (this.state.used >= (lane === 'usage' ? this.dailyCap : cap) * LANE_CEILING[lane]) return 'daily_cap';
     const own = LANE_SHARE_MAX[lane];
-    if (own !== undefined && (this.state.byLane[lane] ?? 0) >= this.dailyCap * own) return 'lane_cap';
-    return null;
+    const mine = this.state.byLane[lane] ?? 0;
+    // Reading the plan's counters is what can lift a plan cap again: it is held to the configured cap only, unpaced.
+    if (lane === 'usage') return this.state.used >= this.dailyCap ? 'daily_cap' : own !== undefined && mine >= this.dailyCap * own ? 'lane_cap' : null;
+    const cap = this.effectiveCap();
+    const reserve = LANE_RESERVE[lane];
+    // Against the whole day: nothing the rest of the day could still release would let this lane go on.
+    if (this.state.used >= cap * LANE_CEILING[lane] && (reserve === undefined || mine >= cap * reserve || this.state.used >= cap * RESERVE_CEILING)) return 'daily_cap';
+    if (own !== undefined && mine >= this.dailyCap * own) return 'lane_cap';
+    // Against what is released so far.
+    const line = cap * this.paceShare();
+    if (this.state.used < line * LANE_CEILING[lane]) return null;
+    if (reserve !== undefined && mine < line * reserve && this.state.used < line * RESERVE_CEILING) return null;
+    return 'pace';
+  }
+
+  /**
+   * When a blocked lane can next start a call (unix ms): the end of a pause, the moment the pace releases enough for
+   * it (an estimate: other lanes go on spending meanwhile), or the next UTC midnight. null = it is not blocked.
+   */
+  resumesAt(lane: CallLane): number | null {
+    const reason = this.blocked(lane);
+    if (reason === null) return null;
+    const now = this.now();
+    if (reason === 'paused') return this.limiter.paused(now);
+    const dayStart = Math.floor(now / DAY_MS) * DAY_MS;
+    if (reason !== 'pace' || this.paceLead >= 1) return dayStart + DAY_MS;
+    const cap = this.effectiveCap();
+    const reserve = LANE_RESERVE[lane];
+    const mine = this.state.byLane[lane] ?? 0;
+    // The smallest released share at which either rule above lets the lane through.
+    let share = this.state.used / (cap * LANE_CEILING[lane]);
+    if (reserve !== undefined) share = Math.min(share, Math.max(mine / (cap * reserve), this.state.used / (cap * RESERVE_CEILING)));
+    if (!Number.isFinite(share) || share >= 1) return dayStart + DAY_MS;
+    return Math.max(now + 1_000, Math.ceil(dayStart + ((share - this.paceLead) / (1 - this.paceLead)) * DAY_MS));
   }
 
   allows(lane: CallLane): boolean {
@@ -222,6 +289,7 @@ export class CallBudget {
       effectiveCap: this.effectiveCap(),
       plan: this.plan ? { ...this.plan } : null,
       remainingToday: Math.max(0, this.effectiveCap() - this.state.used),
+      pace: { share: this.paceShare(), spendable: Math.floor(this.effectiveCap() * this.paceShare()), load: Number.isFinite(this.load()) ? this.load() : -1 },
       refused: { ...this.refused },
       failedAttempts: this.failedAttempts,
       lastSuccessAt: this.lastSuccessAt,

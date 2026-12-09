@@ -14,7 +14,7 @@ import type { LpScore } from '../src/shared/lp-score';
 import { MOVEMENT, computeMarketActivity, shareMovement, type ActivityPool, type DexActivity } from '../src/shared/market-activity';
 import { AssetCard } from '../src/frontend/components/AssetCard';
 import { MarketActivityPanel, MarketActivityView } from '../src/frontend/components/MarketActivity';
-import { ATTRIBUTION_TEXT, NO_POOLS_TEXT, SCOPE_LABEL, coverageText, foldDexes, movementReading, otherVenues, ppText, ratioText, searchedText, shareText } from '../src/frontend/lib/activity-text';
+import { ATTRIBUTION_TEXT, NO_POOLS_TEXT, SCOPE_LABEL, coverageText, foldDexes, movementReading, otherVenues, pendingText, ppText, ratioText, searchedText, shareText, utcClock } from '../src/frontend/lib/activity-text';
 import { DexesProvider, MarketActivityProvider } from '../src/frontend/lib/dexes';
 import { formatUsdCompact } from '../src/frontend/lib/format';
 import { CurrencyProvider, SOL_SIGN, noteSolReference, resetSolReference, type DisplayCurrency } from '../src/frontend/lib/money';
@@ -339,9 +339,41 @@ describe('Market Activity panel: states', () => {
     expect(visible(view(response([pool('d', 'meteora', 0, 5_000), pool('o', 'orca', 0, 8_000)], '24h')))).toContain('Orca 1 pool $8,000 61.5%');
   });
 
+  it('pending: says what is actually happening, and when collection resumes, never an open-ended "collecting"', () => {
+    const at = (h: number, m = 0) => Date.UTC(2026, 11, 9, h, m);
+    const now = at(22, 38);
+    expect(utcClock(at(23, 5), now)).toBe('23:05 UTC');
+    expect(utcClock(Date.UTC(2026, 11, 10), now)).toBe('00:00 UTC tomorrow');
+    const texts = {
+      queued: pendingText({ state: 'queued', resumesAt: null }, now),
+      allowance: pendingText({ state: 'allowance', resumesAt: Date.UTC(2026, 11, 10) }, now),
+      soon: pendingText({ state: 'allowance', resumesAt: at(22, 52) }, now),
+      past: pendingText({ state: 'allowance', resumesAt: at(22, 30) }, now),
+      paused: pendingText({ state: 'paused', resumesAt: at(22, 40) }, now),
+      retrying: pendingText({ state: 'retrying', resumesAt: at(22, 39) }, now),
+      unavailable: pendingText({ state: 'unavailable', resumesAt: null }, now),
+      old: pendingText(undefined, now),
+    };
+    expect(texts.queued).toBe('Fetching this token’s pools from CoinGecko now. The figures usually appear here within a minute.');
+    expect(texts.old).toBe(texts.queued);
+    expect(texts.allowance).toContain('request allowance has nothing left for collecting new pools right now');
+    expect(texts.allowance).toContain('Collection resumes at about 00:00 UTC tomorrow');
+    expect(texts.soon).toContain('Collection resumes at about 22:52 UTC');
+    expect(texts.past).toContain('Collection resumes as the allowance is released');
+    expect(texts.paused).toContain('requests are paused until 22:40 UTC');
+    expect(texts.retrying).toContain('the next attempt is at 22:39 UTC');
+    expect(texts.unavailable).toContain('No figures for this token right now');
+    // Only the state in which a fetch really is under way says so.
+    for (const [key, text] of Object.entries(texts)) expect(/Fetching|within a minute/.test(text), key).toBe(key === 'queued' || key === 'old');
+    expect(Object.values(texts).join(' ')).not.toMatch(/Collecting from CoinGecko|NaN|undefined|null/);
+    const html = view({ ...empty('pending'), generatedAt: now, collection: { state: 'allowance', resumesAt: Date.UTC(2026, 11, 10) } });
+    expect(visible(html)).toContain(texts.allowance);
+    expect(html).toContain('role="status"');
+  });
+
   it('pending: a quiet collecting state with the attribution, no figures', () => {
     const html = view(empty('pending'));
-    expect(visible(html)).toContain('Collecting from CoinGecko… This token’s pools have not been fetched yet; the figures appear here once they have.');
+    expect(visible(html)).toContain('Fetching this token’s pools from CoinGecko now. The figures usually appear here within a minute.');
     expect(html).toContain('role="status"');
     expect(html).not.toContain('mact-table');
     expect(html).not.toMatch(/\d%/);

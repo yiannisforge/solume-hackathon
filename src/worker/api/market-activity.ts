@@ -23,7 +23,8 @@ export function marketActivityResponse(asset: { mint: string; symbol: string }, 
   const base = { mint: asset.mint, symbol: asset.symbol, timeframe, generatedAt: held.now, attribution: COINGECKO_ATTRIBUTION };
   if (!held.enabled) return { ...base, status: 'off', stale: false, activity: null, coverage: null };
   const s = held.snapshot;
-  if (!held.known || !s || s.status === 'pending') return { ...base, status: 'pending', stale: false, activity: null, coverage: null };
+  if (!held.known || !s) return { ...base, status: 'pending', stale: false, activity: null, coverage: null, collection: { state: 'unavailable', resumesAt: null } };
+  if (s.status === 'pending') return { ...base, status: 'pending', stale: false, activity: null, coverage: null, collection: s.pending ?? { state: 'queued', resumesAt: null } };
   if (s.status === 'no_pools') return { ...base, status: 'no_pools', stale: false, activity: null, coverage: { trackedPools: 0, discoveredPools: 0, truncated: false, trackedVolume24h: null, tokenVolume24h: s.tokenVolume24h?.usd ?? null, share: null, discoveredAt: s.discoveredAt } };
   const activity = computeMarketActivity(s.pools, asset.mint, timeframe);
   const tracked24 = s.pools.reduce((sum, p) => sum + (p.volume['24h'] ?? 0), 0);
