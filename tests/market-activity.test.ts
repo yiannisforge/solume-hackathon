@@ -962,7 +962,7 @@ describe('market activity collector', () => {
   });
 
   it('keeps one snapshot of a pool shared by two assets, read from each asset’s side', async () => {
-    const { cg, service, settle } = rig();
+    const { cg, clock, service, settle } = rig();
     const pair = spec('pair', 'meteora', 1_000, { mint: A, quote: B, h1: 200, buys1h: 7, sells1h: 3 });
     cg.setPools(A, [[pair, spec('a-usdc', 'orca', 500, { mint: A, h1: 100 })]]);
     cg.setPools(B, [[pair, spec('b-usdc', 'orca', 400, { mint: B, h1: 50 })]]);
@@ -981,7 +981,19 @@ describe('market activity collector', () => {
     expect([meteora(fromA).buyUsd, meteora(fromA).sellUsd, meteora(fromB).buyUsd, meteora(fromB).sellUsd].map((n) => Math.round(n))).toEqual([120, 80, 80, 120]);
     expect([fromA.totals.volume, fromB.totals.volume]).toEqual([300, 250]);
 
-    // Dropping one owner keeps the pool for the other.
+    // An asset that leaves the list is kept for half an hour (back within it, it costs no rediscovery)…
+    service.setAssets([B]);
+    expect(service.snapshot(A).status).toBe('ready');
+    service.setAssets([A, B]);
+    const discoveries = cg.of('token_pools').length;
+    await settle();
+    expect(cg.of('token_pools').length).toBe(discoveries);
+    // …and an empty list is a failed read, not a reason to forget everything.
+    service.setAssets([]);
+    expect(service.diagnostics().assets).toMatchObject({ listed: 2, discovered: 2 });
+    // Dropping one owner for good keeps the pool for the other.
+    service.setAssets([B]);
+    clock.t += ACTIVITY_TIMING.transientTtlMs + 1;
     service.setAssets([B]);
     expect(service.diagnostics().pools).toMatchObject({ tracked: 2, shared: 0 });
     expect(service.snapshot(B).pools.length).toBe(2);

@@ -206,14 +206,23 @@ export class MarketActivityService {
 
   /** The assets kept current whether or not anyone looks (the listed assets), most important first. */
   setAssets(mints: readonly string[]): void {
+    // An empty list while assets are held is a failed read, not a market with nothing in it: what is held stays.
+    if (mints.length === 0 && this.assets.size > 0) return;
+    const now = this.deps.now();
     const wanted = new Set(mints);
     mints.forEach((mint, i) => {
       const a = this.assets.get(mint) ?? this.create(mint);
       a.listed = true;
       a.order = i;
     });
-    for (const a of this.assets.values()) if (a.listed && !wanted.has(a.mint)) a.listed = false;
-    this.prune(this.deps.now());
+    for (const a of this.assets.values()) {
+      if (!a.listed || wanted.has(a.mint)) continue;
+      a.listed = false;
+      // A collected asset that leaves the list (its volume or liquidity dipped under a threshold) is kept like one
+      // somebody just looked at: if it is back within the half hour it costs no rediscovery.
+      if (a.discoveredAt > 0) a.lastRequestAt = Math.max(a.lastRequestAt, now);
+    }
+    this.prune(now);
   }
 
   private create(mint: string): AssetState {
