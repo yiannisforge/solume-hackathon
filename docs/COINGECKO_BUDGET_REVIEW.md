@@ -525,3 +525,21 @@ session's permission rules; it is ready to be run from the owner's machine.
 
 - 17:11 UTC (measured): 104 of 123 panels resolved (101 with data, 3 without pools), 18 pending, all `Xs…` mints
   (SPYx, CRCLx among them). Release candidate summary: `docs/PREVIEW_RELEASE_2.md`.
+
+### Measured, 10 December 2026, 17:20-18:20 UTC (passive monitor)
+
+- Catalogue: 114 of 121-123 listed assets resolved since 17:35 (109 with data, 5 without pools). **Seven have been
+  pending for over an hour in state `retrying`: SPYx, MSFTx, MCDx, GLDx, AMC, DJT, TTWO** (MSTRx recovered at 17:35).
+  Their discovery call fails repeatedly; the public API does not say why.
+- From source: every failed discovery doubles the wait before the next attempt (1, 2, 4 … minutes, up to 6 hours),
+  and a discovery of several pages that is refused part-way by the allowance counts as a failure and discards the
+  pages already read. Either an upstream error for these tokens or the rationed discovery lane could be the cause
+  (**hypothesis**; a local experiment on an empty counter did not reproduce the second). The Workers Logs event
+  `activity.call_failed` names the error. Not changed: the release candidate is frozen.
+- Prices: 61-76 of about 122 from CoinGecko; the rest Jupiter for `stale_price` (19), `price_disagrees` (14),
+  `thin_liquidity` (2); none for allowance.
+- Panels: none stale, partly late or limited in five sweeps; oldest pool figure median about 13 minutes, maximum 21.
+- Jupiter comparison (fixed set, 141 readings with data, all marked current): panel 5M total over Jupiter's token 5M
+  volume: 10th percentile 0.33, median 0.68, 90th percentile 1.04. No panel showed zero while Jupiter showed more
+  than $1,000, and none the reverse. (Jupiter counts every venue and route; the panel counts tracked pools.)
+- Asset list: no errors; 1.6-5.5 s. No sign of a restart or data loss.
