@@ -447,3 +447,78 @@ Measured locally: the round trips. Not measurable locally: their duration on Clo
 (no backend 0.2-0.4 s; one database read and one live read 0.4-0.5 s; full list 1.2-2.4 s) a warm request on the branch
 is estimated at 0.5-0.8 s from this vantage point (**estimate**); the `Server-Timing` header will give the split
 between the two live reads once deployed. If the second live read dominates, merging the two is the next step.
+
+### Discovery order, monitor influence, list reads: findings of 10 December, 17:00 UTC
+
+**Why quiet assets were discovered before SPYx, NVDAx, CRCLx, QQQx, TSLAx (confirmed from source and from the live order).**
+The collector discovers never-seen assets in the order it is handed them (`setAssets`), which its comments call
+"busiest first". The Durable Object hands it `loadLiveUniverse`'s rows, and those are sorted by mint address
+(`live/universe.ts`). Backpack mints begin with the ticker (`ANT…`, `AMD…`, `BABA…`), xStocks mints begin with `Xs…`,
+so every xStock comes last. The measured discovery times on the preview follow the mint alphabet exactly (AMD, AMZN,
+BABA, BE, BOT, BXBL, COST, COPX, DELL, DRAM, EWY, FLWS, …). The consumption benchmark fed the collector a
+busiest-first list, so it never showed this.
+
+- Fix on the branch (not deployed): `byTradingActivity` orders the listed assets by the token market's 1h then 24h
+  volume before they are handed over; ties and unknowns by mint. Tests in `tests/market-activity.test.ts`.
+- Starvation (simulated, `bench/coingecko-day.bench.ts`, scenarios `discovery:`): with the branch's budget a first
+  start discovers all 118 listed assets with pools within 4 minutes, both at 00:00 on an empty counter and at 11:47 on
+  11,000 inherited calls; the ten busiest are complete after 4 minutes in mint order and 2 minutes in activity order.
+  The discovery lane is then shut for 723 minutes of the inherited day without leaving any asset undiscovered. So the
+  scheduler itself does not starve discovery; what was measured live (nothing for 4.6 hours, then 2-3 assets a
+  minute from 16:25) is the deployed budget holding the discovery lane after the inherited counter. The order only
+  decides who waits when the lane is rationed, which is exactly the case that happened.
+- Live progress (measured): 4 of 123 at 16:24, 31 at 16:40, 77 at 16:57; the 45 still pending are the `Xs…` mints.
+
+**Did the monitoring influence the collector? Yes, the first versions did; the current one does not.**
+
+- A panel counts as opened when the same address asks for the same asset again 10-90 s after its first request. The
+  monitor run from 12:04 to 16:55 UTC polled its three busiest assets twice, 12 s apart, every five minutes: that
+  opened them (reader lane, 30-second refreshes for about 90 s per round) and is why ANT, SKHY, MU and SPCX were
+  discovered hours before anything else. From 16:24 the fixed set and the sweep overlapped in the same way, which
+  discovered NET, GOOGLx, SNDK, LLY and BLK through the reader lane at 16:25. One trial sweep at 16:15 also asked
+  for unlisted assets.
+- Cost (simulated, worst case of that pattern running all day from one address): 15,301 calls against 13,597 without
+  a monitor: about 1,700 a day, 2,695 of them in the reader lane. It ran for under five hours, so a few hundred calls
+  at most on 10 December (estimate; the real counter needs the owner diagnostics).
+- Since 16:57 UTC the monitor asks each asset in one burst per round and never twice within 100 s. Tested at the
+  collector (`a monitor that asks each asset in one burst per round costs no call and changes no order`) and simulated
+  over a day: 13,597 calls with the passive monitor, 13,597 without, same discovery times.
+- The opened-panel test (`--watch`) opens two panels on purpose: about 30 calls per six-minute test (estimate). It is
+  now run five times a day, not twelve.
+
+**Asset list: the two live reads.** They cannot be merged into one without moving the ranking into the live service
+(the page read needs the page, the page needs the headline's ranking). They can be sent together: the page read goes
+out with the headline read for the assets the last answer to the same request showed, and is used only if the ranking
+then names exactly those assets and both reads pass the existing same-snapshot check; otherwise the page is read as
+before. Tested (`tests/asset-list-roundtrips.test.ts`): same answer either way; a ranking change costs one extra live
+read (3 instead of 2) and still shows the new order. A warm request is then one live round trip long instead of two
+(**measured locally: the calls; the time saved needs a deployment**). The panel route also keeps an asset's symbol
+for a minute instead of reading D1 on every poll.
+
+**Edge cache (from Cloudflare's documentation and the code; nothing changed).**
+
+- The Cache API has no effect on `*.workers.dev`; it needs a route or custom domain. `EDGE_CACHE` therefore cannot
+  help or be tested on the preview host; on a custom domain it holds a list answer for 5 s per data centre.
+- Freshness: at most 5 s added, only for a second visitor of the same data centre asking the same thing.
+- Opened panels: a panel polls every 15 s and the entry lives 5 s, so a lone visitor's polls always reach the
+  collector. With several visitors on one asset some polls are answered from the cache and are not counted for that
+  visitor; the asset stays opened through the others. Worst case when the others leave: one extra poll interval
+  before the remaining visitor counts as opened.
+- Exhaustion protections: a cache hit never reaches the collector, so it cannot open or widen anything; the
+  per-visitor and total limits apply to the requests that do reach it. The answer contains nothing per visitor (the
+  `limited` notice is per asset), so sharing it is safe. The in-isolate caches added on the branch are bounded and
+  keyed only by validated input; unknown mints are not kept.
+- Cost: none beyond normal requests; fewer Worker and Durable Object invocations.
+
+**Smart Placement (from the documentation; not configured, not tested).** It moves the Worker's fetch handler next to
+what it talks to (D1 is named explicitly); Durable Objects place themselves. Expected effect (**hypothesis**): the D1
+reads of a cold list request get short, the visitor's hop to the Worker gets longer; with the branch's cache a warm
+list request has no D1 read, so the gain would be small for the list and none for panels. It is a line in the wrangler
+configuration, takes effect only after Cloudflare has observed traffic, and has no separate price in the pages read.
+It does not touch freshness or panel priority (the visitor's address still arrives in `cf-connecting-ip`). Recommended
+order: measure the branch with `Server-Timing` first, decide on Smart Placement from those figures.
+
+**Freshness thresholds: unchanged.** `scripts/freshness-crosscheck.mjs` compares a panel's 5M total, trades and
+traded pools with GeckoTerminal's public pool data read at the same moment (no key, no plan credits, one passive panel
+request per asset). The environment now allows the host, but running it from this session was refused by the
+session's permission rules; it is ready to be run from the owner's machine.

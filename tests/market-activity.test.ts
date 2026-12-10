@@ -24,7 +24,7 @@ import { ACTIVITY_STALE_MS, COINGECKO_ATTRIBUTION, marketActivityResponse, visit
 import { createHttpClient, RateLimitedError, type FetchFn } from '../src/worker/lib/http';
 import { silentLogger, type LogFields, type Logger } from '../src/worker/lib/log';
 import { ACTIVITY_STATE_PREFIX, loadActivityState, saveActivityState, type ActivityStorage } from '../src/worker/live/activity-storage';
-import { ACTIVITY_TIMING, MarketActivityService, type ActivitySnapshot, type HeldActivity } from '../src/worker/live/market-activity';
+import { ACTIVITY_TIMING, byTradingActivity, MarketActivityService, type ActivitySnapshot, type HeldActivity } from '../src/worker/live/market-activity';
 import { CallBudget, CallBudgetError, DAILY_CALLS_RANGE, DEFAULT_DAILY_CALLS, LANE_CEILING, LANE_RESERVE, PACE_LEAD, PLAN_RESERVE_CALLS, RESERVE_CEILING, dailyCallCap, daysLeftInMonth, type CallLane } from '../src/worker/providers/coingecko/budget';
 import { SESSION_WEIGHT, clockSession, marketWeight } from '../src/worker/providers/coingecko/market-pace';
 import { COINGECKO_BASE, CoinGeckoClient, CoinGeckoUnconfiguredError, POOLS_PER_CALL, normalizePool, poolBatches } from '../src/worker/providers/coingecko/client';
@@ -1857,5 +1857,59 @@ describe('GET /api/assets/:mint/activity', () => {
     expect(CACHE_PARAMS.activity).toEqual(['timeframe']);
     const base = `https://solume.fun/api/assets/${MINT}/activity`;
     expect(cacheKeyUrl(`${base}?junk=1&timeframe=6h&utm_source=x`, CACHE_PARAMS.activity)).toBe(`${base}?timeframe=6h`);
+  });
+});
+
+describe('discovery order and passive monitoring', () => {
+  it('orders the listed assets by trading, not by mint address', () => {
+    const [A, B, C, D] = ['Xs-busy', 'AAA-quiet', 'MMM-day-only', 'BBB-unknown'];
+    const volume = new Map<string, { '1h'?: number | null; '24h'?: number | null }>([
+      [A, { '1h': 90_000, '24h': 2_000_000 }],
+      [B, { '1h': 10, '24h': 500 }],
+      [C, { '1h': null, '24h': 40_000 }],
+    ]);
+    expect(byTradingActivity([B, D, C, A], (m) => volume.get(m))).toEqual([A, B, C, D]);
+    // Nothing known yet (a first start): the stable order by mint.
+    expect(byTradingActivity([C, A, B], () => null)).toEqual([B, C, A]);
+  });
+
+  it('first discovers in the order given, so the busiest asset is not left to the end', async () => {
+    const { cg, service, settle } = rig();
+    const mints = ['a', 'b', 'c', 'd'].map((x) => addr(`order-${x}`));
+    for (const m of mints) cg.setPools(m, [many(`o-${m.slice(0, 6)}`, 4, 'orca', 100, m)]);
+    service.setUniverse(mints);
+    service.setAssets([mints[3]!, mints[0]!, mints[2]!, mints[1]!]);
+    await settle();
+    expect(cg.of('token_pools').map((r) => mints.indexOf(r.ids[0]!))).toEqual([3, 0, 2, 1]);
+  });
+
+  /** An hour of the collector with a monitor asking every asset's panel each five minutes. */
+  async function hour(pattern: 'none' | 'burst' | 'repeat') {
+    const { cg, clock, service, settle, budget } = rig();
+    const mints = ['a', 'b', 'c'].map((x) => addr(`mon-${x}`));
+    for (const m of mints) cg.setPools(m, [many(`m-${m.slice(0, 6)}`, 6, 'orca', 5_000, m)]);
+    service.setUniverse(mints);
+    service.setAssets(mints);
+    await settle();
+    for (let step = 0; step < 240; step++) {
+      clock.t += 15_000;
+      const s = step % 20;
+      if (pattern !== 'none' && s === 0) for (const m of mints) for (let k = 0; k < 3; k++) service.watch(m, 'monitor'); // three windows at once
+      if (pattern === 'repeat' && s === 1) for (const m of mints) service.watch(m, 'monitor'); // again 15 s later: an opened panel
+      await settle();
+    }
+    return { calls: cg.requests.length, watch: budget.stats().byLane.watch ?? 0, order: cg.of('token_pools').map((r) => r.ids[0]) };
+  }
+
+  it('a monitor that asks each asset in one burst per round costs no call and changes no order', async () => {
+    const none = await hour('none');
+    const burst = await hour('burst');
+    const repeat = await hour('repeat');
+    expect(burst.calls).toBe(none.calls);
+    expect(burst.watch).toBe(0);
+    expect(burst.order).toEqual(none.order);
+    // The pattern the first monitor used: a second request 15 s later opens the panels and is paid for.
+    expect(repeat.watch).toBeGreaterThan(0);
+    expect(repeat.calls).toBeGreaterThan(none.calls);
   });
 });

@@ -70,10 +70,19 @@ export const STRUCTURE_TTL_MS = 15_000;
 const matchedCache = new ShortCache<AssetWithRanking[]>(STRUCTURE_TTL_MS, 200);
 /** `null`: the asset has no eligible pool rows (remembered too, or every request would ask again). */
 const poolRowsCache = new ShortCache<PoolWithStateRow[] | null>(STRUCTURE_TTL_MS, 4_000);
+/**
+ * The assets the last answer to the same request showed. The list needs two live reads (the headline over every match
+ * ranks them, the page read carries the visible assets' pools): with this the page read is sent together with the
+ * headline for the assets expected on the page, instead of after it. It is used only if the ranking then names exactly
+ * these assets and both reads come from one snapshot (the check the sequential reads pass too); otherwise the page is
+ * read again as before. A guess never changes what is answered, only how long it takes.
+ */
+const lastPage = new ShortCache<string[]>(60_000, 400);
 /** For tests: forget everything held. */
 export function clearStructureCache(): void {
   matchedCache.clear();
   poolRowsCache.clear();
+  lastPage.clear();
 }
 
 /** Pool rows per asset: held rows reused, the rest read in parallel chunks (one round trip's wait, not one per chunk). */
@@ -95,7 +104,7 @@ async function poolRowsByAsset(db: D1Database, mints: readonly string[], now: nu
     for (const m of part) {
       const rows = loaded[i]!.get(m) ?? null;
       if (rows) out.set(m, rows);
-      void poolRowsCache.get(m, now, () => Promise.resolve(rows));
+      poolRowsCache.set(m, now, rows);
     }
   });
   return out;
@@ -718,6 +727,34 @@ export async function listAssetsLive(
   let page: AssetWithRanking[] = [];
   let rowsByAsset = new Map<string, PoolWithStateRow[]>();
   let poolQualifies: (p: Pick<PoolWithStateRow, 'address' | 'dex_id' | 'quote_kind'>) => boolean = () => true;
+  // The page read for one set of page assets (rows already loaded for those with pools).
+  const pageRead = (pageRows: AssetWithRanking[], poolRows: Map<string, PoolWithStateRow[]>) =>
+    liveService.request({
+      tf,
+      tokens: pageRows.map((r) => r.mint),
+      assets: pageRows.filter((r) => (r.pool_count ?? 0) > 0).map((r) => liveRequestAsset(r.mint, poolRows.get(r.mint)!, config)),
+      mode: 'visible',
+      underlying: pageRows.map(mapUnderlying).filter((m) => m.priced),
+      dexes: [...scopeDexes],
+      ranges: true,
+      ...minFees,
+    });
+  const sleeping = (loaded: Map<string, PoolWithStateRow[]>) => new Map([...loaded].map(([m, rs]) => [m, rs.filter((p) => !asleep(p.dex_id, config))]));
+  // The page read sent ahead (see lastPage): only when every pool row it needs is already held, so it costs no database read.
+  const guessKey = JSON.stringify([q, config.dexes, config.liveDexScope]);
+  let ahead: { mints: string[]; rows: Map<string, PoolWithStateRow[]>; read: Promise<LiveResponse> } | null = null;
+  const guessed = cache ? await lastPage.peek(guessKey, now) : undefined;
+  if (guessed && guessed.length > 0) {
+    const byMint = new Map(matched.map((r) => [r.mint, r]));
+    const guessRows = guessed.map((m) => byMint.get(m));
+    const held = await Promise.all(guessed.map((m) => universeRows?.get(m) ?? poolRowsCache.peek(m, now)));
+    if (guessRows.every((r) => r !== undefined) && guessRows.every((r, i) => (r!.pool_count ?? 0) === 0 || held[i])) {
+      const rowsAhead = sleeping(new Map(guessed.flatMap((m, i) => ((guessRows[i]!.pool_count ?? 0) > 0 ? [[m, held[i] ?? []] as [string, PoolWithStateRow[]]] : []))));
+      const read = timed('live_page', pageRead(guessRows as AssetWithRanking[], rowsAhead));
+      read.catch(() => undefined); // judged where it is awaited; an unused failure is not an error of this request
+      ahead = { mints: guessed, rows: rowsAhead, read };
+    }
+  }
   for (let attempt = 0; attempt < 3; attempt++) {
     // SOL rides along in the same read: the display-currency reference comes from the snapshot the page is built from.
     headline = await timed('live_headline', liveService.request({ tf, tokens: [...tokenMints, WSOL_MINT], assets: [], mode: 'visible', dexes: [...scopeDexes], ...minFees }));
@@ -750,24 +787,18 @@ export async function listAssetsLive(
     if (missing.length > 0) for (const [m, rs] of await timed('db_pools', poolRowsByAsset(db, missing, now, cache))) pageRowsCache.set(m, rs);
     const loadedRows = new Map(withPools.map((m) => [m, universeRows?.get(m) ?? pageRowsCache.get(m) ?? []]));
     // A sleeping DEX's pools are not part of the card (rows, DEX volume split, totals); other DEXes' structure stays.
-    rowsByAsset = new Map([...loadedRows].map(([m, rs]) => [m, rs.filter((p) => !asleep(p.dex_id, config))]));
-    const underlying = page.map(mapUnderlying).filter((m) => m.priced);
+    rowsByAsset = sleeping(loadedRows);
+    // The read sent ahead answers this page when it was for exactly these assets (and passes the snapshot check below).
+    const pageMints = page.map((r) => r.mint);
+    const usable = ahead !== null && attempt === 0 && ahead.mints.length === pageMints.length && new Set(ahead.mints).size === pageMints.length && pageMints.every((m) => ahead!.mints.includes(m));
+    const early = usable ? await ahead!.read.catch(() => null) : null;
+    timings.ahead = early ? 1 : 0;
     // The page's own request also carries the timeframe highs / lows of its assets (on-chain and underlying).
-    live =
-      page.length > 0
-        ? await timed('live_page', liveService.request({
-            tf,
-            tokens: page.map((r) => r.mint),
-            assets: withPools.map((m) => liveRequestAsset(m, rowsByAsset.get(m)!, config)),
-            mode: 'visible',
-            underlying,
-            dexes: [...scopeDexes],
-            ranges: true,
-            ...minFees,
-          }))
-        : headline;
-    if (sameSnapshot(headline, live, page.map((r) => r.mint))) break;
+    live = early ?? (page.length > 0 ? await timed('live_page', pageRead(page, rowsByAsset)) : headline);
+    if (early) rowsByAsset = ahead!.rows;
+    if (sameSnapshot(headline, live, pageMints)) break;
   }
+  if (cache && page.length > 0) lastPage.set(guessKey, now, page.map((r) => r.mint));
   persist(live, rowsByAsset);
   // The page's token snapshots are the headline's (sameSnapshot), plus those of page assets beyond the headline set.
   const tokens = { ...headline.tokens, ...live.tokens };

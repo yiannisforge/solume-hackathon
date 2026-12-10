@@ -77,6 +77,18 @@ interface Scenario {
   /** The window in which any trade makes a pool "busy" (ACTIVITY_TIMING.recentWindow); undefined = the code's own setting. */
   recent?: '5m' | '15m' | null;
   dailyCap?: number;
+  /**
+   * The order the listed assets are handed to the collector in (its discovery order). mint: by mint address, as
+   * loadLiveUniverse returns them. activity: by trades in the last hour. Default: the fixture's own order.
+   */
+  order?: 'mint' | 'activity';
+  /** A first start (nothing stored) at this minute of the day, onto a counter the previous code left behind. */
+  cold?: { atMinute: number; used: number };
+  /**
+   * The validation monitor, one address. opening: as first run on 10 December (three busiest polled twice 12 s apart,
+   * a fixed set after it, every listed asset each 15 minutes). passive: each asset asked once per round at most.
+   */
+  monitor?: 'opening' | 'passive';
   /** Unexpected activity: the busy-pool level is multiplied by `factor` between these UTC hours, whatever the session. */
   surge?: { from: number; to: number; factor: number };
 }
@@ -254,10 +266,19 @@ async function runDay(sc: Scenario) {
     scheduler.setListed(listedMints);
     service.setUniverse(world.tokens.map((t) => t.mint));
   };
+  const byActivity = [...listedMints].sort((a, b) => world.rows[world.byMint.get(b)!.listed!]!.traded1h - world.rows[world.byMint.get(a)!.listed!]!.traded1h);
+  const ordered = sc.order === 'mint' ? [...listedMints].sort((a, b) => a.localeCompare(b)) : sc.order === 'activity' ? byActivity : listedMints;
   const setAssets = () => {
     const listed = new Set(listedMints);
-    service.setAssets([...listedMints, ...extras().filter((m) => !listed.has(m)).slice(0, 150)]);
+    service.setAssets([...ordered, ...extras().filter((m) => !listed.has(m)).slice(0, 150)]);
   };
+  const startStep = sc.cold ? sc.cold.atMinute * 12 : 0;
+  if (sc.cold) {
+    clock.t = DAY_START + sc.cold.atMinute * MIN;
+    // What the previous code spent, in its usual proportions.
+    budget.restore({ day: new Date(DAY_START).toISOString().slice(0, 10), used: sc.cold.used, byLane: { price: Math.round(sc.cold.used * 0.2), pools_hot: Math.round(sc.cold.used * 0.6), discovery: Math.round(sc.cold.used * 0.1), pools_warm: Math.round(sc.cold.used * 0.1) }, byEndpoint: {} } as Parameters<typeof budget.restore>[0]);
+  }
+  const discoveredAtMin = new Map<string, number>();
   start(false);
   setAssets();
 
@@ -274,6 +295,19 @@ async function runDay(sc: Scenario) {
   const openAges: number[] = [];
   const largest = [...world.rows.map((r, i) => ({ i, pools: r.pools }))].sort((a, b) => b.pools - a.pools).map((x) => listedMints[x.i]!);
   const watch = (mint: string, visitor: string) => (service as unknown as { watch(m: string, v?: string): boolean }).watch(mint, visitor);
+  const fixedSet = [0, 1, 3, 10, 25, 50, 75, 90, 98].map((i) => byActivity[Math.min(i, byActivity.length - 1)]!);
+  const pollMonitor = (step: number) => {
+    const s = step % 60; // a round every five minutes
+    const sweep = Math.floor(step / 60) % 3 === 0;
+    if (sc.monitor === 'passive') {
+      if (s === 0) for (const m of new Set([...byActivity.slice(0, 3), ...fixedSet])) watch(m, 'monitor');
+      if (s === 1 && sweep) { const done = new Set([...byActivity.slice(0, 3), ...fixedSet]); for (const m of listedMints) if (!done.has(m)) watch(m, 'monitor'); }
+    } else if (sc.monitor === 'opening') {
+      if (s === 0 || s === 3) for (const m of byActivity.slice(0, 3)) watch(m, 'monitor');
+      if (s === 4) for (const m of fixedSet) watch(m, 'monitor');
+      if (sweep && s >= 5 && s < 17) listedMints.forEach((m, i) => { if (i % 12 === s - 5) watch(m, 'monitor'); });
+    }
+  };
   const pollOthers = () => {
     if (sc.others === 'heavy') for (const m of largest.slice(0, 2)) watch(m, 'heavy');
     else if (sc.others === 'single') for (const m of listedMints) watch(m, 'single-client');
@@ -284,7 +318,7 @@ async function runDay(sc: Scenario) {
   const LIMIT = { '5m': 5 * MIN, '15m': 15 * MIN } as const;
   if (sc.recent !== undefined) (ACTIVITY_TIMING as unknown as { recentWindow: string | null }).recentWindow = sc.recent;
   let savedAt = 0;
-  for (let step = 0; step * 5_000 < DAY; step++) {
+  for (let step = startStep; step * 5_000 < DAY; step++) {
     const tick = DAY_START + step * 5_000;
     if (clock.t < tick) clock.t = tick;
     const minute = step / 12;
@@ -335,6 +369,7 @@ async function runDay(sc: Scenario) {
       const h = minute / 60;
       if (sc.readers && h >= sc.readers.from + 1 / 60 && h < sc.readers.to) for (const m of watched) openAges.push(Math.max(...service.snapshot(m).pools.map((p) => clock.t - p.at)) / 1000);
       if (minute % 60 === 0) hourly.push(budget.stats().used);
+      for (const m of withPools) if (!discoveredAtMin.has(m) && service.snapshot(m).status !== 'pending') discoveredAtMin.set(m, minute - startStep / 12);
     }
     // Panels poll every 15 seconds; each reader is a visitor of their own with one panel open.
     if (step % 3 === 0) {
@@ -342,6 +377,7 @@ async function runDay(sc: Scenario) {
       if (sc.readers && h >= sc.readers.from && h < sc.readers.to) watched.forEach((m, i) => watch(m, `reader-${i}`));
       pollOthers();
     }
+    if (sc.monitor) pollMonitor(step);
     await scheduler.runSlice(tick + 5_000);
     await service.runSlice(tick + 5_000);
   }
@@ -371,6 +407,17 @@ async function runDay(sc: Scenario) {
     windows: Object.fromEntries(Object.entries(windowStats).map(([tf, w]) => { const n = w.fresh + w.partial + w.stale; const pct = (x: number, of: number) => (of > 0 ? Math.round((x / of) * 10_000) / 100 : null); return [tf, { freshPct: pct(w.fresh, n), partialPct: pct(w.partial, n), stalePct: pct(w.stale, n), lateVolumePct: pct(w.late, w.held), unseenVolumePct: pct(w.unseen, w.real) }]; })),
     openPanelOldestPoolSec: { p50: q(openAges, 0.5), p95: q(openAges, 0.95), max: q(openAges, 1), within45s: openAges.length ? Math.round((openAges.filter((x) => x <= 45).length / openAges.length) * 1000) / 10 : null },
     usedByHour: hourly,
+    order: sc.order ?? 'fixture',
+    cold: sc.cold ?? null,
+    monitor: sc.monitor ?? null,
+    // Minutes from the start until the panels of the listed assets with pools had data.
+    discoveryMin: (() => {
+      const at = (ms: string[]) => ms.map((m) => discoveredAtMin.get(m) ?? null);
+      const all = at(withPools);
+      const done = all.filter((x): x is number => x !== null);
+      const top = at(byActivity.filter((m) => withPools.includes(m)).slice(0, 10));
+      return { assets: withPools.length, never: all.length - done.length, top10Last: top.includes(null) ? null : Math.max(...(top as number[])), p50: q(done, 0.5), p90: q(done, 0.9), last: q(done, 1) };
+    })(),
     assets: service.diagnostics().assets,
     pools: service.diagnostics().pools.tracked,
     storedBytes: canStore() ? JSON.stringify((service as unknown as { exportState(): unknown }).exportState()).length : null,
@@ -409,11 +456,19 @@ const scenarios = (): Scenario[] => {
   // What promoting recently traded pools costs and buys: off, 5-minute window, 15-minute window.
   for (const recent of [null, '5m', '15m'] as const) out.push({ name: `recent-trade window ${recent ?? 'off'}`, activity: 'weekday', restarts: RESTARTS, pace: last, readers: READERS, recent });
   out.push({ name: 'overnight level all day', activity: 'flat', restarts: [], pace: paces.at(-1)! });
+  // Discovery after a first start, and what the validation monitor costs.
+  for (const order of ['mint', 'activity'] as const) {
+    out.push({ name: `discovery: first start 00:00, order ${order}`, activity: 'weekday', restarts: [], pace: last, order });
+    out.push({ name: `discovery: first start 11:47 on 11,000 used, order ${order}`, activity: 'weekday', restarts: [], pace: last, order, cold: { atMinute: 707, used: 11_000 } });
+  }
+  for (const monitor of [undefined, 'passive', 'opening'] as const) out.push({ name: `monitor: ${monitor ?? 'none'}`, activity: 'weekday', restarts: [], pace: last, order: 'mint', ...(monitor ? { monitor } : {}) });
   return out;
 };
 
 describe('a UTC day of CoinGecko calls', () => {
-  for (const sc of scenarios()) {
+  // VITE_BENCH_ONLY=<regular expression> runs the matching scenarios only.
+  const only = (import.meta as unknown as { env?: Record<string, string | undefined> }).env?.VITE_BENCH_ONLY;
+  for (const sc of scenarios().filter((x) => !only || new RegExp(only).test(x.name))) {
     it(`${sc.name} (pace: ${sc.pace})`, { timeout: 900_000 }, async () => {
       const result = await runDay(sc);
       console.log(`BENCH ${JSON.stringify(result)}`);

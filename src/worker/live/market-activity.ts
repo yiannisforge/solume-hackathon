@@ -179,6 +179,20 @@ interface PoolState {
   signalAt: number;
 }
 
+/**
+ * The listed assets in the order they are first discovered: the most traded first (last hour, then 24 hours, as the
+ * token market reports them), an asset without figures last, ties by mint so the order is stable. After a first start
+ * or a lost state the panels people are most likely to open fill first, whatever the mint addresses are.
+ */
+export function byTradingActivity(mints: readonly string[], volume: (mint: string) => { '1h'?: number | null; '24h'?: number | null } | null | undefined): string[] {
+  const key = (m: string): [number, number] => {
+    const v = volume(m);
+    return [v?.['1h'] ?? -1, v?.['24h'] ?? -1];
+  };
+  const keys = new Map(mints.map((m) => [m, key(m)]));
+  return [...mints].sort((a, b) => keys.get(b)![0] - keys.get(a)![0] || keys.get(b)![1] - keys.get(a)![1] || a.localeCompare(b));
+}
+
 /** The visitor a request is counted under when the caller names none (tests, internal reads). */
 export const ANONYMOUS_VISITOR = 'anonymous';
 

@@ -30,6 +30,13 @@ export class ShortCache<T> {
     return value;
   }
 
+  /** Hold a value already at hand (replacing what is held). */
+  set(key: string, now: number, value: T): void {
+    this.held.delete(key);
+    this.held.set(key, { at: now, value: Promise.resolve(value) });
+    while (this.held.size > this.max) this.held.delete(this.held.keys().next().value!);
+  }
+
   peek(key: string, now: number): Promise<T> | undefined {
     const hit = this.held.get(key);
     return hit && now - hit.at < this.ttlMs ? hit.value : undefined;

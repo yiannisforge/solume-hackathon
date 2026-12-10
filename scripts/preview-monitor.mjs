@@ -6,8 +6,13 @@
  * Each round records
  *   - response time and status of /api/health, /api/assets and each sampled panel
  *   - asset list: price source (CoinGecko / fallback and why), assets without a price
- *   - panels (the --panels busiest assets, polled twice 12 s apart as an open panel does): status, stale, limited,
- *     freshness state, late share, age of the oldest pool figure
+ *   - panels (the --panels busiest assets): status, stale, limited, freshness state, late share, age of the oldest
+ *     pool figure
+ *
+ * Passive by construction: the collector treats a panel as opened (and spends calls refreshing it every 30 s) when
+ * the same address asks for the same asset again 10 to 90 s after its first request. Every asset is therefore asked
+ * in one burst of at most a few seconds per round (`burst`), rounds are at least 120 s apart, and the catalogue sweep
+ * skips what the round already asked. Only --watch opens panels, on purpose.
  *   - with ADMIN_TOKEN: CoinGecko calls today by lane and endpoint, remaining, pace, refused lanes, CoinGecko's own
  *     monthly counters, stored-state restore time, Durable Object uptime (a drop = a restart), upstream requests
  *   - with --jupiter: the sampled assets' prices against Jupiter's at the same moment
@@ -33,7 +38,7 @@ if (!args.url) { console.error('--url is required (the preview host; there is no
 const BASE = String(args.url).replace(/\/$/, '');
 if (/(^|\.)solume\.fun$/.test(new URL(BASE).hostname) && !args.production) { console.error('Refusing to monitor production without --production'); process.exit(2); }
 const TOKEN = process.env.ADMIN_TOKEN && BASE.startsWith('https://') ? process.env.ADMIN_TOKEN : null;
-const INTERVAL = Math.max(60, Number(args.interval ?? 300)) * 1000;
+const INTERVAL = Math.max(120, Number(args.interval ?? 300)) * 1000;
 const UNTIL = Date.now() + Number(args.hours ?? 24) * 3_600_000;
 const PANELS = Math.max(0, Number(args.panels ?? 3));
 const OUT = args.out ? String(args.out) : null;
@@ -89,8 +94,8 @@ async function sweep() {
   const all = await catalogue();
   const rows = [];
   for (const i of all) {
-    let p = await panel(i.mint, '1h');
-    if (p.http === 429) { await sleep(5_000); p = await panel(i.mint, '1h'); }
+    let [p] = await burst(i.mint, ['1h']);
+    if (p.http === 429) { await sleep(101_000); asked.delete(i.mint); [p] = await burst(i.mint, ['1h']); }
     rows.push({ symbol: i.symbol, volume24h: i.volume ?? null, ...p });
     await sleep(150);
   }
@@ -108,6 +113,19 @@ async function sweep() {
 }
 
 let roundNo = 0;
+/**
+ * One asset's windows in a single burst (all requests sent at once), at most once per round: a second request for an
+ * asset inside 100 s is never sent, the first answer is returned instead.
+ */
+const asked = new Map();
+async function burst(mint, tfs) {
+  const prev = asked.get(mint);
+  if (prev && Date.now() - prev.at < 100_000) return prev.panels.then((ps) => tfs.map((tf) => ps.find((p) => p.tf === tf) ?? { tf, status: 'not_asked' }));
+  const panels = Promise.all(tfs.map((tf) => panel(mint, tf)));
+  asked.set(mint, { at: Date.now(), panels });
+  return panels;
+}
+
 async function round() {
   const row = { at: new Date().toISOString() };
   const health = await timed('/api/health');
@@ -123,10 +141,8 @@ async function round() {
   };
   const sample = items.filter((i) => i.volume != null).sort((a, b) => b.volume - a.volume).slice(0, PANELS);
   if (sample.length) {
-    await Promise.all(sample.map((i) => panel(i.mint, '5m'))); // first poll: a request, not yet an opened panel
-    await sleep(12_000);
     row.panels = [];
-    for (const i of sample) for (const tf of ['5m', '15m', '1h']) row.panels.push({ symbol: i.symbol, ...(await panel(i.mint, tf)) });
+    for (const i of sample) for (const p of await burst(i.mint, ['5m', '15m', '1h'])) row.panels.push({ symbol: i.symbol, ...p });
   }
   if (FIXED.length) {
     const by = new Map((await catalogue()).map((i) => [i.symbol, i]));
@@ -134,7 +150,7 @@ async function round() {
     for (const sym of FIXED) {
       const i = by.get(sym);
       if (!i) { row.fixed.push({ symbol: sym, status: 'not_listed' }); continue; }
-      for (const tf of ['5m', '15m', '1h']) row.fixed.push({ symbol: sym, source: i.headlineSource?.id ?? null, fallback: i.headlineSource?.fallback ?? null, ...(await panel(i.mint, tf)) });
+      for (const p of await burst(i.mint, ['5m', '15m', '1h'])) row.fixed.push({ symbol: sym, source: i.headlineSource?.id ?? null, fallback: i.headlineSource?.fallback ?? null, ...p });
     }
   }
   if (CATALOGUE && roundNo++ % CATALOGUE === 0) row.catalogue = await sweep();

@@ -31,7 +31,7 @@ import { recordFailure, recordSuccess } from '../db/sync-state';
 import { loadPriceSeries, loadTokenSnapshots, loadTokenUniverse, persistTokenSnapshots } from '../services/token-markets';
 import { createTokenScheduler, type TokenScheduler } from './token-scheduler';
 import { loadActivityState, saveActivityState } from './activity-storage';
-import { MarketActivityService, type HeldActivity } from './market-activity';
+import { byTradingActivity, MarketActivityService, type HeldActivity } from './market-activity';
 import { CallBudget, type CallBudgetState } from '../providers/coingecko/budget';
 import { CoinGeckoClient } from '../providers/coingecko/client';
 import { marketWeight } from '../providers/coingecko/market-pace';
@@ -766,7 +766,8 @@ export class LiveMarket extends DurableObject<Env> {
         // Market Activity keeps the same listed assets current; any verified asset can be opened on demand.
         this.activity?.setUniverse(tokens.map((t) => t.mint));
         // Under the CoinGecko provider, also the other tokens CoinGecko shows trading (their volume comes from their pools).
-        const listed = u.map((a) => a.mint);
+        // Most traded first: the universe itself comes sorted by mint address, which says nothing about importance.
+        const listed = byTradingActivity(u.map((a) => a.mint), (m) => this.core.tokens.get(m)?.stats?.volume);
         const listedSet = new Set(listed);
         this.activity?.setAssets([...listed, ...this.tokenScheduler.extraAssets().filter((m) => !listedSet.has(m)).slice(0, EXTRA_ACTIVITY_ASSETS)]);
         this.universeAt = now;

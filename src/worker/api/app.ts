@@ -12,6 +12,7 @@
  * Authentication/entitlements for a future paid tier slot into `accessControl`
  * without touching collection code.
  */
+import { ShortCache } from './short-cache';
 import { clientNetwork } from '../lib/client-network';
 import { Hono, type Context } from 'hono';
 import type { z } from 'zod';
@@ -74,6 +75,8 @@ export const RATE_LIMIT_RETRY_AFTER = '10';
  * cost one Durable Object read per data centre per 5 s, and every value inside keeps its own fetch time, so the
  * ≤ 60 s live rule is unchanged. Structural / configuration routes: longer.
  */
+/** Symbols of assets whose panel is being polled (a failed or unknown lookup is not kept). */
+const symbolCache = new ShortCache<{ symbol: string }>(60_000, 4_000);
 export const EDGE_TTL = { live: 5, status: 15, filters: 30, config: 60 } as const;
 /** Diagnostic header on public GET responses: hit | miss | bypass | off. */
 export const CACHE_HEADER = 'x-solume-cache';
@@ -340,7 +343,9 @@ export function createApp(opts: AppOptions = {}) {
   app.get('/api/assets/:mint/activity', (c) => cached(c, EDGE_TTL.live, CACHE_PARAMS.activity, async () => {
     const mint = parse(mintParam, c.req.param('mint'));
     const tf = parse(timeframeQuery, c.req.query('timeframe'));
-    const asset = await c.env.DB.prepare(`SELECT symbol FROM assets WHERE mint = ?1`).bind(mint).first<{ symbol: string }>();
+    // An asset's symbol does not change between polls: one database read a minute per asset instead of one per poll.
+    const lookup = () => c.env.DB.prepare(`SELECT symbol FROM assets WHERE mint = ?1`).bind(mint).first<{ symbol: string }>();
+    const asset = c.get('config').environment === 'test' ? await lookup() : await symbolCache.get(mint, Date.now(), async () => (await lookup()) ?? Promise.reject(new ApiError(404, 'not_found', 'Asset not found')));
     if (!asset) throw new ApiError(404, 'not_found', 'Asset not found');
     const held = c.get('config').marketActivity ? await (opts.activity ?? durableActivity)(c.env).marketActivity(mint, visitorKey(c.req.header('cf-connecting-ip'))) : ACTIVITY_OFF(Date.now());
     return c.json(marketActivityResponse({ mint, symbol: asset.symbol }, tf, held));

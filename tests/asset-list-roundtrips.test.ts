@@ -54,7 +54,7 @@ async function seed() {
   const dlmm = Object.fromEntries(mints.map((m, i) => [m, [meteoraPoolJson({ address: addr(`pu-${i}`), x: m, xSymbol: `A${i}x`, y: USDC, ySymbol: 'USDC', volume: { '1h': 1_000 + i, '24h': 12_000 + i } })]]));
   const core = liveCore({ fetchFn: dexApis({ dlmm }), tokens });
   await core.runCentralJobs(loadConfig({ ...env } as unknown as Env).dexes);
-  return core;
+  return { core, tokens, mints };
 }
 
 describe('asset list: backend round trips per request (the cost measured on the preview)', () => {
@@ -64,7 +64,7 @@ describe('asset list: backend round trips per request (the cost measured on the 
   });
 
   it('a warm request reads nothing from D1; a cold one reads the pool rows in parallel', async () => {
-    const core = await seed();
+    const { core, tokens, mints } = await seed();
     let live = 0;
     const service = { request: (...a: Parameters<typeof core.request>) => (live++, core.request(...a)) } as unknown as typeof core;
     const run = async (environment: string, query: Record<string, string>) => {
@@ -73,7 +73,7 @@ describe('asset list: backend round trips per request (the cost measured on the 
       const timings: Record<string, number> = {};
       const config = loadConfig({ ...env, ENVIRONMENT: environment } as unknown as Env);
       const res = await listAssetsLive(db, service, assetListQuery.parse(query), config, Date.now(), () => undefined, timings);
-      return { d1: sent.n, live, items: res.items.length, timings };
+      return { d1: sent.n, live, items: res.items.length, timings, res };
     };
     const off = await run('test', { limit: '50' });
     const cold = await run('preview', { limit: '50' });
@@ -88,5 +88,26 @@ describe('asset list: backend round trips per request (the cost measured on the 
     expect(warmPage2.d1).toBeLessThanOrEqual(1);
     expect(warm.live).toBe(off.live);
     expect(warm.items).toBe(50);
+
+    // The page read went out with the headline read (the page was the one expected) and the answer is the same.
+    expect(cold.timings.ahead).toBe(0);
+    expect(warm.timings.ahead).toBe(1);
+    const view = (r: typeof warm.res) => r.items.map((a) => [a.mint, a.volume, a.poolCount, a.split?.total, a.split?.status, a.priceUsd, a.bestLpUsdc, a.bestLpSol, a.ranges?.onchain?.status, a.lpVenues, a.volTvl, a.meteora]);
+    expect(view(warm.res)).toEqual(view(off.res));
+    expect(warm.res.total).toBe(off.res.total);
+
+    // The ranking moved: the read sent ahead was for another asset, so it is not used and the page is read as before.
+    const top = await run('preview', { limit: '1', timeframe: '1h' });
+    const again = await run('preview', { limit: '1', timeframe: '1h' });
+    expect([top.timings.ahead, again.timings.ahead, again.live]).toEqual([0, 1, 2]);
+    const riser = mints[3]!;
+    expect(top.res.items[0]!.mint).not.toBe(riser);
+    tokens.set(riser, { '1h': 9_000_000, '24h': 90_000_000 });
+    core.scheduler.dueNow();
+    await core.runCentralJobs(loadConfig({ ...env } as unknown as Env).dexes);
+    const moved = await run('preview', { limit: '1', timeframe: '1h' });
+    expect(moved.res.items[0]!.mint).toBe(riser);
+    expect([moved.timings.ahead, moved.live]).toEqual([0, 3]);
+    expect(view(moved.res)).toEqual(view((await run('test', { limit: '1', timeframe: '1h' })).res));
   });
 });
