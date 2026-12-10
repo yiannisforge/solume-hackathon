@@ -299,19 +299,27 @@ export class MarketActivityService {
   noteTrading(mint: string, at: number): void {
     const a = this.assets.get(mint);
     if (!a || a.discoveredAt === 0 || a.tracked.length === 0) return;
+    // At most once per busy interval for an asset, however often the signal repeats (Jupiter's 5-minute volume stays
+    // above zero for five minutes after a single trade): the signal can make pools as fresh as busy ones, never fresher.
+    if (at - a.pokedAt < ACTIVITY_TIMING.hotMs) return;
+    let unread = false;
     for (const address of a.tracked) {
       const p = this.pools.get(address);
-      // A busy pool is read at the busy cadence already; pools read since the last signal have it in their figures.
-      if (p && ((p.pool.volume['1h'] ?? 0) >= ACTIVITY_TIMING.hotMinUsd || at - p.refreshedAt < ACTIVITY_TIMING.hotMs)) return;
+      if (!p) continue;
+      // An asset with a busy pool is read at the busy cadence already.
+      if ((p.pool.volume['1h'] ?? 0) >= ACTIVITY_TIMING.hotMinUsd) return;
+      if (at - p.refreshedAt >= ACTIVITY_TIMING.hotMs) unread = true;
     }
-    a.pokedAt = Math.max(a.pokedAt, at);
+    // Pools all read within the busy interval have the trade in their figures (or will at their next read).
+    if (unread) a.pokedAt = at;
   }
 
-  /** Busy or quiet pools are due and the budget has nothing for their lane right now: figures are arriving late. */
+  /** The budget has nothing right now for busy pools or for opened panels: figures arrive later than their schedule. */
   limited(): boolean {
     const budget = this.deps.client.budget;
     if (budget.pausedUntil() !== null) return false;
-    return budget.blocked('pools_hot') !== null;
+    // Background reads, or the 30-second refresh of opened panels (its own lane and daily share).
+    return budget.blocked('pools_hot') !== null || budget.blocked('watch') !== null;
   }
 
   /** What is held for an asset right now (never a call). */

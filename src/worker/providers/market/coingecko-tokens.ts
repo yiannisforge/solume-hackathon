@@ -76,6 +76,8 @@ export const PRIMARY_RULES = {
    * tokens against 79 CoinGecko-priced ones; asking them every batch was most of the price lane's calls.)
    */
   dormantRecheckMs: 15 * 60_000,
+  /** After an early read (Jupiter showed the token trading) that still found the old trade: the first wait, doubling up to the recheck. */
+  signalRetryMs: 2 * 60_000,
   /** Jupiter's last volume answer is shown this long when Jupiter does not answer a batch (each window also by its own length). */
   volumeCarryMs: 10 * 60_000,
 } as const;
@@ -206,12 +208,20 @@ export function createCoinGeckoMarketProvider(deps: CoinGeckoMarketDeps): CoinGe
     if (!dormant(o, now) || now - o!.at >= PRIMARY_RULES.dormantRecheckMs) return false;
     const j = lastJupiter.get(mint);
     if (!(j && j.capturedAt > o!.at && (j.volume['5m'] ?? 0) > 0)) return true;
-    // Jupiter shows it trading. That earns one early read; when CoinGecko's answer is still an old trade (it prices the
-    // token from a pool that did not take part), the next one waits for the ordinary recheck.
-    return now - (signalReadAt.get(mint) ?? 0) < PRIMARY_RULES.dormantRecheckMs;
+    // Jupiter shows it trading: that earns an early read, and further ones at growing intervals (signalGap) while
+    // CoinGecko's answer is still the old trade.
+    const tried = signalRead.get(mint);
+    return tried !== undefined && now - tried.at < signalGap(tried.tries);
   };
-  /** When a dormant token was last read early on Jupiter's word (see dormantHeld). */
-  const signalReadAt = new Map<string, number>();
+  /** A dormant token's early reads on Jupiter's word (see dormantHeld): the last one, and how many in a row found the old trade. */
+  const signalRead = new Map<string, { at: number; tries: number }>();
+  /**
+   * The wait after an early read that still found the old trade: 2, 4, 8 minutes, then the ordinary recheck.
+   * CoinGecko indexes a trade a little after Jupiter reports it, so the first early read may come too soon: the next
+   * ones follow quickly. A token Jupiter shows trading while CoinGecko's pool of reference stays idle settles at the
+   * ordinary recheck: never a read every batch.
+   */
+  const signalGap = (tries: number): number => Math.min(PRIMARY_RULES.dormantRecheckMs, PRIMARY_RULES.signalRetryMs * 2 ** Math.max(0, tries - 1));
 
   /**
    * Spare slots of a price call, in order: dormant tokens whose recheck is near (so one call carries a hundred rechecks,
@@ -230,7 +240,14 @@ export function createCoinGeckoMarketProvider(deps: CoinGeckoMarketDeps): CoinGe
     if (need.length === 0) return null;
     for (const m of need) {
       const o = onchain.get(m);
-      if (dormant(o, now) && now - o!.at < PRIMARY_RULES.dormantRecheckMs) signalReadAt.set(m, now);
+      if (!dormant(o, now)) continue;
+      // Every read of a dormant token counts in a run of early reads (the ordinary recheck too: the next early read
+      // waits from it). A run that ended long ago starts over; an ordinary recheck alone starts none.
+      const tried = signalRead.get(m);
+      const running = tried !== undefined && now - tried.at < 2 * PRIMARY_RULES.dormantRecheckMs;
+      if (running) signalRead.set(m, { at: now, tries: tried.tries + 1 });
+      else if (now - o!.at < PRIMARY_RULES.dormantRecheckMs) signalRead.set(m, { at: now, tries: 1 });
+      else signalRead.delete(m);
     }
     const inBatch = new Set(need);
     const fill = [...onchain.entries()]
@@ -246,7 +263,7 @@ export function createCoinGeckoMarketProvider(deps: CoinGeckoMarketDeps): CoinGe
       for (const m of asked) {
         const p = prices.get(m) ?? null;
         onchain.set(m, { price: p, at });
-        if (signalReadAt.has(m) && !dormant(onchain.get(m), at)) signalReadAt.delete(m);
+        if (signalRead.has(m) && !dormant(onchain.get(m), at)) signalRead.delete(m);
         deps.activity.noteTokenVolume(m, p?.volume24hUsd ?? null, at);
       }
       return null;
@@ -298,7 +315,9 @@ export function createCoinGeckoMarketProvider(deps: CoinGeckoMarketDeps): CoinGe
     const current = o !== undefined && now - o.at <= PRIMARY_RULES.priceMaxAgeMs * 2;
     // A dormant token left out of this batch's call: its last trade is at least as old now as when it was read.
     if (!current && dormantHeld(mint, now)) return 'stale_price';
-    if (!current) return failure ?? 'no_price';
+    // Not read for this batch although it was due (the call failed), or due only since this batch's Jupiter answer:
+    // what is known of a dormant token is still that its last trade is too old.
+    if (!current) return failure ?? (dormant(o, now) ? 'stale_price' : 'no_price');
     const raw = o.price?.priceUsd ?? null;
     if (o.price === null || raw === null) return 'no_price';
     // The price of a trade made long ago (or at a time CoinGecko does not state) is not the token's price now.

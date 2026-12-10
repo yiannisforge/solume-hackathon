@@ -1386,6 +1386,20 @@ describe('market activity collector', () => {
     expect(multi()).toBe(idle + 1);
     expect(cg.of('pools_multi').at(-1)!.ids).toEqual(expect.arrayContaining(service.snapshot(A).pools.map((p) => p.address)));
     expect(service.snapshot(A).pools.every((p) => p.at === clock.t)).toBe(true);
+
+    // The signal repeating with every token batch (Jupiter's 5-minute volume stays above zero for five minutes after
+    // one trade, and for as long as dust trades go on) reads the asset's pools once per busy interval, never more:
+    // an hour of it costs what a busy pool costs.
+    const before = multi();
+    const from = clock.t;
+    for (let t = from + 5_000; t <= from + 60 * 60_000; t += 5_000) {
+      clock.t = t;
+      service.noteTrading(A, t);
+      await service.runSlice(t + 4_000);
+    }
+    const reads = cg.of('pools_multi').slice(before).filter((c) => c.ids.includes(service.snapshot(A).pools[0]!.address)).length;
+    expect(reads).toBeLessThanOrEqual(Math.ceil((60 * 60_000) / ACTIVITY_TIMING.hotMs));
+    expect(reads).toBeGreaterThanOrEqual(20);
   });
 
   it('opens only verified assets on request, never calls for a request itself, and forgets an unlisted asset nobody looks at', async () => {

@@ -704,32 +704,32 @@ describe('CoinGecko provider: calls and failures', () => {
     expect(q.calls.price.length).toBe(2);
     expect(q.calls.coin.length).toBe(0);
 
-    // Jupiter's word earns one early read. When CoinGecko still answers with the old trade (it prices the token from a
-    // pool that did not take part), the token is not asked every batch: the next read is the ordinary recheck.
+    // Jupiter's word earns an early read. CoinGecko indexes a trade a little after Jupiter reports it, so when the
+    // answer is still the old trade the next early reads follow after 2, 4 and 8 minutes, then at the ordinary recheck:
+    // a return to CoinGecko pricing is not held back, and a token whose pool of reference stays idle is never asked
+    // every batch. The reason shown stays the true one throughout.
     const s = rig();
     s.plain(D);
     s.onchain.set(D, { priceUsd: 100, volume24hUsd: 500, change24hPct: 0, reserveUsd: 50_000, lastTradeAt: T0 - 2 * 60 * M });
     const trading = (at: number) => s.jupiterRow(D, 99.5, { capturedAt: at, volume: { '5m': 40, '15m': null, '30m': null, '1h': 40, '6h': 45, '24h': 540 } });
     await s.one(D); // first read
-    s.clock.t = T0 + M;
-    trading(T0 + M);
-    await s.one(D); // this batch's Jupiter answer carries the signal
-    expect(s.calls.price.length).toBe(1);
-    s.clock.t = T0 + 2 * M;
-    trading(T0 + 2 * M);
-    await s.one(D); // the early read
-    expect(s.calls.price.length).toBe(2);
-    for (const dt of [3 * M, 4 * M, 10 * M]) {
-      s.clock.t = T0 + dt;
-      trading(T0 + dt);
+    const reads: number[] = [];
+    for (let minute = 1; minute <= 34; minute++) {
+      s.clock.t = T0 + minute * M;
+      trading(T0 + minute * M);
+      const before = s.calls.price.length;
       expect(await s.one(D)).toMatchObject({ source: JUPITER_MARKET_ID, fallback: 'stale_price' });
+      if (s.calls.price.length > before) reads.push(minute);
     }
-    expect(s.calls.price.length).toBe(2);
-    s.clock.t = T0 + 2 * M + PRIMARY_RULES.dormantRecheckMs;
-    await s.one(D);
-    expect(s.calls.price.length).toBe(3);
+    // Minute 1's Jupiter answer carries the signal; then gaps of 2, 4, 8 and 15 minutes.
+    expect(reads).toEqual([2, 4, 8, 16, 31]);
+    // The moment CoinGecko shows the new trade the token is CoinGecko-priced again, and the run of early reads is over.
+    s.clock.t = T0 + 46 * M;
+    s.onchain.set(D, { priceUsd: 100, volume24hUsd: 540, change24hPct: 0, reserveUsd: 50_000, lastTradeAt: T0 + 45 * M });
+    trading(T0 + 46 * M);
+    expect(await s.one(D)).toMatchObject({ source: COINGECKO_MARKET_ID, priceUsd: 100 });
     // The tokens CoinGecko can price now are named as one call group, ahead of the rest.
-    expect([r.provider.callGroup!(X), r.provider.callGroup!(addr('cgp-never-seen')), s.provider.callGroup!(D)]).toEqual([0, 1, 1]);
+    expect([r.provider.callGroup!(X), r.provider.callGroup!(addr('cgp-never-seen')), q.provider.callGroup!(D), s.provider.callGroup!(D)]).toEqual([0, 1, 1, 0]);
   });
 
   it('tells the pool collector when Jupiter shows a token trading in the last five minutes', async () => {

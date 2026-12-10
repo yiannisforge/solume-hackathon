@@ -70,6 +70,8 @@ interface Scenario {
   /** Panels held open between these UTC hours: `count` assets, the ones with the most pools or ordinary ones (about 15 pools each). */
   readers?: { count: number; pick: 'largest' | 'typical'; from: number; to: number };
   dailyCap?: number;
+  /** Unexpected activity: the busy-pool level is multiplied by `factor` between these UTC hours, whatever the session. */
+  surge?: { from: number; to: number; factor: number };
 }
 
 interface ListedRow { cls: string; jup1h: boolean; jup24h: boolean; pools: number; discovered: number; traded1h: number; traded30m: number; traded5m: number; meteora: number; share: number | null }
@@ -109,7 +111,10 @@ async function runDay(sc: Scenario) {
   const budget = new CallBudget({ dailyCap: sc.dailyCap ?? 18_000, now, sleep, ...(sc.pace === 'none' ? { paceLead: 1 } : {}), ...(paceWeight ? { paceWeight } : {}) } as ConstructorParameters<typeof CallBudget>[0]);
 
   // ---- the scripted market --------------------------------------------------------------
-  const factor = () => ACTIVITY[sc.activity]![sessionAt(clock.t)];
+  const factor = () => {
+    const h = (clock.t - DAY_START) / 3_600_000;
+    return ACTIVITY[sc.activity]![sessionAt(clock.t)] * (sc.surge && h >= sc.surge.from && h < sc.surge.to ? sc.surge.factor : 1);
+  };
   const busyCount = (r: ListedRow) => Math.min(r.pools, Math.round(r.traded1h * BUSY_SHARE * factor()));
   /** Is the asset trading in the current five minutes, as Jupiter's 5-minute volume would show. */
   const tradingNow = (t: Token): boolean => {
@@ -304,6 +309,7 @@ async function runDay(sc: Scenario) {
     usedByHour: hourly,
     assets: service.diagnostics().assets,
     pools: service.diagnostics().pools.tracked,
+    storedBytes: canStore() ? JSON.stringify((service as unknown as { exportState(): unknown }).exportState()).length : null,
     hasStoredState: canStore(),
     hasMarketPace: marketPace !== null,
   };
@@ -326,6 +332,11 @@ const scenarios = (): Scenario[] => {
     out.push({ name: 'busy day + 3 restarts + readers', activity: 'busy', restarts: RESTARTS, pace, readers: READERS });
     out.push({ name: 'busy day + 3 restarts + largest panels', activity: 'busy', restarts: RESTARTS, pace, readers: HEAVY_READERS });
   }
+  // Unexpected overnight activity: busy pools at 2.2 times the overnight level from 01:00 to 09:00 UTC, an ordinary day after.
+  out.push({ name: 'overnight surge then weekday', activity: 'weekday', restarts: RESTARTS, pace: paces.at(-1)!, surge: { from: 1, to: 9, factor: 2.2 }, readers: READERS });
+  // Judging: many visitors at once, each on a different asset. 10 and 25 ordinary panels held open for six hours.
+  out.push({ name: 'weekday + 10 panels 15-21h', activity: 'weekday', restarts: RESTARTS, pace: paces.at(-1)!, readers: { count: 10, pick: 'typical', from: 15, to: 21 } });
+  out.push({ name: 'weekday + 25 panels 15-21h', activity: 'weekday', restarts: RESTARTS, pace: paces.at(-1)!, readers: { count: 25, pick: 'typical', from: 15, to: 21 } });
   out.push({ name: 'overnight level all day', activity: 'flat', restarts: [], pace: paces.at(-1)! });
   return out;
 };
