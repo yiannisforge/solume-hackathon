@@ -1,0 +1,140 @@
+{
+  // HACKATHON PREVIEW ONLY: the worker `solume-preview` (https://solume-preview.yjc-1994.workers.dev), with its own D1
+  // database and its own Durable Object namespace. Production is wrangler.jsonc and is not touched by anything here.
+  // Never deploy this file with a bare `wrangler deploy`: use `npm run preview:dry-run` / `npm run preview:deploy`
+  // (scripts/preview.mjs), which build with this file and refuse to continue unless the generated configuration is
+  // the preview's. Values marked VERIFY are copied from production and have not been confirmed against the live
+  // preview: `npm run preview:verify-live` compares what Cloudflare reports for the deployed version with this file.
+  "$schema": "node_modules/wrangler/config-schema.json",
+  "name": "solume-preview",
+  "main": "src/worker/index.ts",
+  "compatibility_date": "2026-10-01",
+  "compatibility_flags": ["nodejs_compat"],
+  // Served on workers.dev only: no route, no custom domain. VERIFY preview_urls (per-version preview URLs).
+  "workers_dev": true,
+  "preview_urls": false,
+
+  // React build output is served by Workers Static Assets. Only /api/* runs the
+  // Worker first; every other path is a static asset or falls back to index.html.
+  "assets": {
+    "not_found_handling": "single-page-application",
+    "run_worker_first": ["/api/*", "/status", "/status/*", "/candidates", "/candidates/*"]
+  },
+
+  "d1_databases": [
+    {
+      "binding": "DB",
+      "database_name": "solume-preview",
+      // The preview's own database. Not production's.
+      "database_id": "6b9b8852-38e6-40e4-81b3-06236180956e",
+      "migrations_dir": "migrations"
+    }
+  ],
+
+  // Live market data (≤ 60 s): one Durable Object keeps current values in memory and
+  // refreshes every tracked pool centrally every 30 s in the background, whether or not
+  // anyone is viewing; requests only read that cache (no D1 writes per refresh).
+  "durable_objects": {
+    "bindings": [{ "name": "LIVE", "class_name": "LiveMarket" }]
+  },
+
+  // Per-visitor request ceilings (Workers rate-limit bindings: free, approximate, counted per Cloudflare location,
+  // keyed by client IP in src/worker/api/app.ts). A normal viewer makes ~15–30 /api requests a minute (one poll per
+  // visible batch of cards every 10 s, filters every 2 min, market status every 30 s, an opened card's pools every
+  // 10 s); the ceilings leave room for several people behind one IP (office NAT, mobile carrier NAT) and stop
+  // scripted hammering before it reaches the Durable Object. 429 carries retry-after.
+  // VERIFY the namespace ids: they are account-wide, so the same ids as production would share counters with it.
+  "ratelimits": [
+    { "name": "API_RL", "namespace_id": "1001", "simple": { "limit": 300, "period": 60 } }, // public reads (cached)
+    { "name": "API_RL_HEAVY", "namespace_id": "1002", "simple": { "limit": 120, "period": 60 } }, // asset detail + pools
+    { "name": "ADMIN_RL", "namespace_id": "1003", "simple": { "limit": 30, "period": 60 } } // owner routes (bearer)
+  ],
+  // VERIFY: must be the migration history already applied to solume-preview, so that a deploy applies none.
+  "migrations": [{ "tag": "v1-live-market", "new_sqlite_classes": ["LiveMarket"] }],
+
+  // All times UTC. Background collection (ranking, discovery, structure) only;
+  // nothing a cron writes is shown as a current market value.
+  // VERIFY against the preview worker (dashboard: Settings, Trigger Events).
+  "triggers": {
+    "crons": [
+      "* * * * *",          // market tick: background pool state; pings LiveMarket (central jobs: pools, history, token market)
+      "*/15 * * * *",       // tokenized-asset source sync + DEX enrichment + transfer fees
+      "5,20,35,50 * * * *", // pool discovery (Meteora DLMM / DAMM v2, Raydium, Orca)
+      "40 * * * *"          // housekeeping
+    ]
+  },
+
+  "vars": {
+    "ENVIRONMENT": "preview",
+    "LOG_LEVEL": "info",
+    // Emergency switch for the public API (off = 503 for visitors, owner routes unaffected); the instant alternative is
+    // re-enabling Cloudflare Access on the hostname. Editable in the dashboard (Settings → Variables) without a deploy.
+    "PUBLIC_ACCESS": "on",
+    // Shared per-data-centre cache in front of the public GET routes (5 s for live routes): many viewers polling the same
+    // view cost one Durable Object read per data centre per interval. The values inside keep their own fetch times.
+    "EDGE_CACHE": "off",
+    // The badge API (/api/badge/v1/*, read by the Solana Breakpoint badge app): off = 503 on those routes only, the
+    // website untouched: the switch to reach for if badges cause trouble. Changing it in the dashboard needs no build,
+    // but it is a deployment: a new version of the same code with the new value, and the next `wrangler deploy` puts
+    // this file's value back (badge/DEPLOY.md, "Going back").
+    "BADGE_API": "off",
+    "NEW_BADGE_HOURS": "24",
+    // On-chain 5m/1h/6h volume for Raydium/Orca (free Solana WebSocket, inside LiveMarket):
+    // off | shadow (collected, diagnostics only) | on (shown). Off: the Meteora-focused product shows no Raydium/Orca data.
+    "ONCHAIN_WINDOWS": "on",
+    // The Helius key (secret HELIUS_API_KEY_1; exactly one is read) in the on-chain RPC pool: on | off. One keyed
+    // endpoint ("helius"), tried before the keyless ones: ≤ 5 req/s and a credit budget of 27,000/day within
+    // 850,000/month (HELIUS_KEY_DAILY_CREDITS / HELIUS_KEY_MONTHLY_CREDITS / HELIUS_KEY_MAX_RPS).
+    // The keyless endpoints stay as fallback; the live stream stays on its current provider.
+    "HELIUS_LANE": "on",
+    // tracked = the venues Solume measures (Meteora DLMM / DAMM v2, Raydium CLMM / CPMM / AMM v4, Orca Whirlpool /
+    // Splash) for the verified asset universe: discovered, refreshed and served live; asset-level "has markets" and the
+    // quote filters stay Meteora-based. meteora = Meteora only; all = every stored DEX, measured or not.
+    "LIVE_DEX_SCOPE": "tracked",
+    // DEX feature flags (on | off). A DEX switched off sleeps: no discovery, refresh, enrichment, live requests,
+    // rankings, on-chain stream / audits / backfill (with Raydium and Orca both off the on-chain layer above is off),
+    // and nothing about it in the UI. Its code, D1 rows and stored rankings stay; set "on" and deploy to wake it.
+    "DEX_METEORA": "on",
+    "DEX_RAYDIUM": "off",
+    "DEX_ORCA": "off",
+    // Token-market provider (token price, token volume, price change): jupiter | coingecko | gmgn. Fetched centrally,
+    // by the LiveMarket object's schedule.
+    //   jupiter   — Jupiter alone, as before the hackathon work: no CoinGecko request is made for token data.
+    //               Setting this back is the complete rollback.
+    //   coingecko — CoinGecko for the price (needs the COINGECKO_API_KEY secret; without it Solume runs on Jupiter):
+    //               on-chain price ÷ the mint's UI multiplier, and its 24H change. Token-wide volume (5M/1H/6H/24H)
+    //               stays Jupiter's, asked once per batch as before; 15M/30M show CoinGecko covered-pool volume,
+    //               labelled as such. A token whose CoinGecko price cannot stand (old trade, thin pools,
+    //               disagreement, unknown multiplier, budget) is priced by Jupiter, labelled with the reason. Each
+    //               figure has one named source, never a blend.
+    //   gmgn      — implemented but dormant: from Cloudflare Workers its per-IP rate limit is shared with every other
+    //               Worker and was found banned (edge test, Nov 2026). Would need GMGN_API_KEY.
+    "TOKEN_MARKET_PROVIDER": "coingecko",
+    // Market Activity (CoinGecko on-chain pools, shown in the asset card): "on" | "off". It also needs the
+    // COINGECKO_API_KEY secret; without both the panel does not exist. No CoinGecko request is made at all unless the
+    // key is set AND (this is on OR TOKEN_MARKET_PROVIDER is coingecko).
+    "MARKET_ACTIVITY": "on",
+    // Solume's own cap on CoinGecko calls per UTC day.
+    "COINGECKO_DAILY_CALLS": "18000",
+    // Underlying market data (Alpaca; secrets ALPACA_API_KEY_ID / ALPACA_API_SECRET_KEY): on | off. Off makes no Alpaca
+    // request and serves nothing from the layer (reference price, premium / discount, market H/L, New York session);
+    // the other exchanges' embedded calendars stay. Whether Alpaca permits public display of this data is an open item
+    // (README, "Open items since the public launch"): "off" withdraws the layer; the secrets can stay in place.
+    "UNDERLYING_MARKET_DATA": "on",
+    // Support ("Buy me a coffee"): intentionally PUBLIC values served by GET /api/support — a Stripe hosted
+    // Payment Link (https://buy.stripe.com/…) and the receiving Solana wallet address. Empty = not configured
+    // (the Support page shows a "not set up yet" state). Never put a key or a private wallet here.
+    // Support page (public values only): the Stripe hosted Payment Link and the dedicated public Solume support wallet.
+    "SUPPORT_STRIPE_URL": "https://buy.stripe.com/14A28k5uA4amc0U2NGgbm01",
+    "SUPPORT_SOLANA_ADDRESS": "F6n783LDjKHsCQehb5XRJ7ARGfE9b3oGeDqGBmdjUJor"
+  },
+
+  // Workers Logs: the alarm loop (every 5–10 s) and the minute cron are the bulk of invocations; 25 % head sampling keeps
+  // the volume well inside the plan after the GB-based pricing of 1 Dec 2026 while keeping errors visible (head
+  // sampling is per invocation, so console.error lines in unsampled invocations are dropped too — keep them concise).
+  // VERIFY against the preview worker (dashboard: Settings, Observability).
+  "observability": {
+    "enabled": true,
+    "logs": { "enabled": true, "invocation_logs": true, "head_sampling_rate": 0.25 }
+  }
+}

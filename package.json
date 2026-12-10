@@ -32,6 +32,11 @@
     "db:migrate:remote": "wrangler d1 migrations apply solume --remote",
     "deploy:dry-run": "npm run build && wrangler deploy --dry-run",
     "deploy": "npm run db:migrate:remote && npm run build && wrangler deploy",
+    "preview:check": "node scripts/preview.mjs check",
+    "preview:build": "node scripts/preview.mjs build",
+    "preview:dry-run": "node scripts/preview.mjs dry-run",
+    "preview:verify-live": "node scripts/preview.mjs verify-live",
+    "preview:deploy": "node scripts/preview.mjs deploy",
     "maintenance": "node scripts/maintenance.mjs",
     "validate:live": "node scripts/live-validate.mjs",
     "cf-typegen": "wrangler types src/worker/worker-configuration.d.ts --env-interface WranglerEnv"

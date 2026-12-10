@@ -269,6 +269,9 @@ not in the repository; `<preview>` below stands for the flags you deploy it with
 
 ### Recovering the preview configuration (10 December, 10:05 UTC)
 
+**Superseded:** the preview now has its own configuration and guarded commands; see `PREVIEW_DEPLOYMENT.md`. The
+commands below with `<cfg>` / `<preview>` are replaced by the ones there.
+
 Searched: this repository (every branch), the private development repository on GitHub (last pushed 2 December,
 every branch: only the production worker `solume`), the container's Wrangler state. Not found anywhere: the preview's
 Wrangler config, commit `68f9a0d` (a local commit id; no id here or on GitHub matches) and version `2495a4fa`. No
