@@ -132,35 +132,118 @@ Figures in this section are **simulated** unless marked measured. After the revi
 | Restored timestamps | Each pool snapshot is stored with its own fetch time and comes back with it: nothing is re-stamped at restore. A snapshot that is old by then is due at once and is flagged exactly as if the object had never restarted. A stored state older than 24 h is discarded. Tested (restart and chunked round-trip tests) |
 | Stale short-timeframe data never shown as fresh | Asset list and token-level 15M / 30M: **yes**: a timeframe's figure is withheld when more than 1 % of it comes from snapshots older than the timeframe; unchanged and unaffected by restore. Panel: **partly, and as before this work**: see below |
 
-### Opened panels and many visitors
+### Opened panels and many visitors, and the panel's freshness marker
 
-The lane's share is 2,700 calls a day. Panels of different assets share calls (50 pools a call), visitors on the same
-asset cost nothing extra, and a panel stops counting 90 s after its last poll.
+Both were open findings of this review. Both are now addressed: see section 7.
 
-| Scenario (simulated weekday) | Watch calls | Panels with every pool ≤ 45 s old | Outcome |
+## 7. Freshness of short timeframes and protection of opened-panel collection (added 10 December)
+
+All figures in this section are **simulated** (the real scheduler, collector and budget on a virtual clock, against
+activity scripted from the 07:40 UTC sample), on the market-weighted pace, weekday with 3 restarts and 3 ordinary
+panels open 13:00–23:00 UTC unless stated. Tests: `npm run check`, 971 passed (**measured**).
+
+### 7.1 Freshness
+
+What was wrong: a pool under $100 of hourly volume was read every 20 minutes, so a 5M figure could describe a
+five-minute window that ended up to 20 minutes ago, with nothing saying so.
+
+What is done, in combination:
+
+1. **Read what just traded sooner.** A pool whose last figures show any trade in the last 15 minutes is read at the
+   busy cadence (2.5 min), whatever its hourly volume. No pool is read less often than before.
+2. **Reuse existing signals.** A quiet pool is read at once when the asset's token volume rises at CoinGecko (as
+   before), when Jupiter shows 5-minute volume for an asset with no busy pool (as approved), and now when Solume's
+   own Meteora data shows 5-minute volume on that pool. Each acts at most once per busy interval and costs no call
+   of its own.
+3. **State per timeframe.** A pool figure fetched longer ago than the window is long is "late" for 5M, 15M, 30M.
+   The panel is *current* (late share at most 1 % or $1), *partly late* (more, under half), *stale* (half or more,
+   or a figure older than any schedule allows) or *unavailable* (never collected; pools without a figure for the
+   window are counted and left out, never shown as zero).
+4. **Calculations say what they contain.** Late figures stay in totals, DEX shares, buy / sell and the DLMM
+   breakdown (dropping them would understate the window), and every DEX row and Meteora pool-type row they enter
+   carries a small "late" mark. LP Score and premium / discount are untouched.
+5. **Clean interface.** A current panel shows no warning: only the footer reads "5M current · oldest figure
+   fetched …". Partly late is one line; it never stacks with the stale or "refreshing less often" notes.
+
+Cost and benefit of step 1 (share of open-panel views by state, all assets, whole day):
+
+| Recent-trade window | Calls / day | 5M current / partly late / stale | 15M current / partly late / stale |
 |---|---|---|---|
-| 3 ordinary panels, 10 h | 1,189 | 99.2 % | Fine |
-| 10 different panels, 6 h | 2,262 | 98.9 % | Fine, 84 % of the share used |
-| 25 different panels, 6 h | 2,700 (share reached after ≈ 3 h) | 73.4 % | For the remaining 5 h 15 min every panel is refreshed with the background schedule (2.5 min busy pools, 20 min quiet) and shows the "refreshing less often" notice |
-| One client polling every asset's panel (measured: this is what my own samples do, ≈ 100 calls each) | ≈ 3,900 an hour if sustained | — | The whole share gone in about 40 minutes. The per-visitor rate limit (120 requests a minute) does not prevent it, and nothing limits how many assets count as opened at once |
+| Off (as before) | 14,871 | 84.6 % / 12.3 % / 3.0 % | 93.6 % / 5.1 % / 1.3 % |
+| 5 minutes | 15,029 (+158) | 99.95 % / 0 / 0.05 % | 95.9 % / 2.9 % / 1.3 % |
+| **15 minutes (chosen)** | **15,246 (+375)** | **99.94 % / 0 / 0.06 %** | **100 % / 0 / 0** |
 
-So the limit is comfortable for a handful of judges and becomes a problem with two dozen simultaneous visitors on
-different assets for hours, or with a single scraper. Options for your decision (none implemented): count only the
-N most recently opened assets as opened; or raise the share now that the day has ≈ 3,000 calls of headroom. **Found
-and fixed in review:** when the opened-panel lane is the one that is shut, panels now show the "refreshing less
-often" notice; before, they silently fell back to the background schedule.
+The earlier estimate was +500 calls a day; the benchmark gives +375 (2.5 % of the day) and turns roughly one 5M view
+in seven from late into current. **Worthwhile.** The remaining 0.06 % is the minutes after a restart.
 
-### The panel's own freshness marker (pre-existing, unchanged)
+What it cannot see (stated, not hidden): a pool that was idle for more than 15 minutes and starts trading is noticed
+through the signals in step 2 or at its next 20-minute read. In the simulation about 0.4 % of real 5-minute volume
+and 0.15 % of 15-minute volume was in such pools at the moment of a view. Its figure is then not late but not yet
+read; closing that entirely means reading every pool every few minutes (≈ +55,000 calls a day), which the plan
+cannot pay.
 
-The panel shows "Oldest figure fetched … ago" at all times and marks itself stale when its oldest pool snapshot is
-more than 40 minutes old. A quiet pool (under $100 traded in the last hour) is read every 20 minutes, so a 5M or 15M
-view can include that pool's figure from up to 20 minutes ago without the stale mark. This is how the panel worked
-before this review; the amounts are small by definition, and the Jupiter poke now re-reads such pools within one
-cycle when the asset trades. If you want it closed completely there are two ways, both visible changes I have not
-made: read a pool at the busy cadence whenever its last read showed a trade in the last 5 minutes (≈ +500 calls a
-day, an estimate), or apply the asset list's 1 % rule to the panel (more "stale" marks on quiet assets).
+### 7.2 Opened-panel protection
 
-## 7. Deployment readiness
+What was wrong: any single request marked an asset as opened for 90 s, with no limit on how many. One client
+polling every asset used the lane's whole share in about 40 minutes, and (found by this benchmark) opened pools,
+always the most overdue, also crowded quiet pools out of the ordinary calls.
+
+What is done. Everything governs accelerated *collection* only; every request is still answered from what is held.
+
+| Protection | Rule |
+|---|---|
+| Confirmation | An asset counts as opened once the same visitor has polled it twice, at least 10 s apart (the panel polls every 15 s). A single request, a crawler pass or panel switching accelerates nothing |
+| Per visitor | A visitor's 2 most recently polled assets count |
+| Deduplication | An asset counts once however many visitors have it open |
+| Global bound | At most 400 pools accelerated at a time; assets with more visitors first, then smaller ones |
+| Fair order | When the lane is short, pools of the visitor asking for least are read first |
+| Expiry | 90 s after a visitor's last poll (unchanged) |
+| Paced share | The 15 % is released through the day with the pace instead of being spendable at once. **The 15 % itself is unchanged** |
+| Isolation | Opened pools use the watch lane and otherwise their own schedule; they can no longer displace other pools in the busy or quiet lanes |
+| Identity | Network address (IPv6 by /64), hashed, in memory for 90 s, never stored or logged. Rotating a client identifier does nothing: none is read |
+| Notice | "Refreshing less often" is shown only on a panel that is actually held back |
+
+| Scenario | Calls / day | Readers' panels fully ≤ 45 s old | Busy-pool age p95 / worst | 5M current | Budget |
+|---|---|---|---|---|---|
+| Normal: 3 panels, 10 h | 15,246 | 99.3 % | 2.4 / 5.1 min | 99.94 % | 85 % |
+| Concurrent judges: 10 different panels, 6 h | 15,620 | 99.2 % | 2.5 / 5.1 | 99.94 % | 87 % |
+| 25 different panels, 6 h | 15,732 | 63.2 % (share used after ≈ 3 h; then background cadence, with notice) | 2.4 / 5.1 | 99.94 % | 87 % |
+| Heavy legitimate: 3 readers + one visitor on the 2 largest assets all day | 15,819 | 90.3 % | 2.5 / 5.3 | 99.93 % | 88 % |
+| Abusive: 3 readers + one client polling every panel all day | 15,761 | 93.3 % | 2.4 / 6.0 | 99.92 % | 88 % |
+| Abusive, distributed: 3 readers + 60 addresses each cycling through assets | 16,035 | **2.3 %** (readers at background cadence) | 2.4 / 3.5 | 100 % | 89 % |
+| Same abusive client on the **original code** | 18,000 (cap exhausted) | — (panels available 30 % of the time) | ≈ 187 min | 56 % | 100 % |
+
+One visitor cannot degrade the others: a single client, however it polls, costs the readers about 6 points of
+30-second service and nothing else. The distributed case is the stated limit: 60 addresses behaving like 60 visitors
+are 60 visitors to this code; they take the accelerated share, readers fall back to the background schedule (2.5
+minutes for trading pools, 5M still current, labelled), and the budget and background collection are untouched.
+Stopping that belongs at the Cloudflare edge; the preview host has no WAF rule in front of it.
+
+### 7.3 Totals after this work
+
+| Day | Calls |
+|---|---|
+| Weekday, no visitors | 13,647 |
+| Weekday, 3 restarts, 3 panels | 15,246 |
+| Heavy day, 3 restarts, 3 panels | 16,484 |
+| Overnight / weekend level | 12,794 |
+| Overnight surge then weekday | 16,257 (61 minutes in which a busy read waited; worst busy pool 18.6 min) |
+
+Month: 23 × 15,246 + 8 × 12,794 ≈ **453,000**; if every weekday were a heavy day ≈ 481,000. Both under 500,000, and
+the plan cap enforces it regardless. The daily cap, lanes, reserves and rate limits are as strict as before or
+stricter (the watch share is now paced).
+
+### 7.4 Remaining limitations
+
+- A newly active non-Meteora pool on an asset that already has busy pools waits for its 20-minute read (7.1).
+- Many distinct addresses can occupy the accelerated share (7.2). Visitors behind one address count as one visitor.
+- 25 or more different assets open for hours use the unchanged 15 % share; panels then refresh at 2.5 minutes.
+- On the worst simulated day (heavy day, three largest assets open 8 h) panels were fully ≤ 45 s old 51 % of the
+  time and 2.7 % of 5M views were stale, and marked so.
+- An asset never collected before starts collection at the panel's second poll (≈ 15 s later than before).
+- Nothing here has run against CoinGecko yet; the cause of the Durable Object restarts is still unknown.
+
+## 8. Deployment readiness
 
 **Ready for the hackathon preview**, with these stated limits:
 
@@ -173,10 +256,15 @@ day, an estimate), or apply the asset list's 1 % rule to the panel (more "stale"
   divided by the days left.
 - Why the Durable Object restarts several times a day is still unknown. The stored state makes a restart harmless.
 
-## 8. Deployment and rollback plan (hackathon preview only)
+## 9. Deployment and rollback plan (hackathon preview only)
 
 `wrangler.jsonc` in this repository is the **production** worker (`solume`, solume.fun), and `npm run deploy`
-deploys it. **Neither may be used.** The preview worker (`solume-preview`) is deployed with a configuration that is
+deploys it. **Neither may be used.** I searched the repository (all branches, workflows, scripts, documents) and the preview's
+public API: the only trace of the preview is its URL. Its public configuration reads `dexes: ["meteora"]`, token
+provider CoinGecko with Jupiter fallback, Market Intelligence on. Its worker name, bindings (D1, Durable Object,
+rate limiters), variables and deploy command exist only on your machine or in the Cloudflare dashboard, so I cannot
+state them exactly; `npx wrangler deploy --dry-run` with your preview flags prints the name and bindings it would
+use without deploying, and that output should be checked against production's before the real deploy. The preview worker (`solume-preview`) is deployed with a configuration that is
 not in the repository; `<preview>` below stands for the flags you deploy it with (its own config file or name).
 
 Before:
@@ -203,7 +291,7 @@ Verify (public API plus diagnostics):
 9. After 10 minutes, restart check (your call, it is the existing owner route `POST /api/admin/live/restart`, or
    simply wait for the next spontaneous restart): the log line `activity.state_restored` appears, panels stay `ok`
    throughout, and each panel's "oldest figure fetched" continues from before the restart instead of resetting.
-10. After 24 hours: calls by lane against the simulated 13,900–14,900 for a weekday; this is the first live
+10. After 24 hours: calls by lane against the simulated 13,600–15,300 for a weekday; this is the first live
     measurement of the new code and goes into this document as measured.
 
 Roll back if: panels stay pending beyond 10 minutes, any lane is refused on an ordinary day, the price lane exceeds
