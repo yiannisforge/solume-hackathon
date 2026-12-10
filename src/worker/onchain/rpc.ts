@@ -211,7 +211,9 @@ const monthEnd = (t: number) => {
 };
 
 /** Errors and stats never carry a key: strip anything that looks like one. */
-const redact = (s: string) => s.replace(/(api[-_]?key=)[^&\s"']*/gi, '$1…');
+const redactKeys = (s: string) => s.replace(/(api[-_]?key=)[^&\s"']*/gi, '$1…');
+/** An endpoint URL reduced to scheme and host: a key may sit in its path or query (a private RPC URL usually has one). */
+const hostOnly = (url: string) => { try { const u = new URL(url); return `${u.protocol}//${u.host}/…`; } catch { return '…'; } };
 
 const parseRetryAfter = (v: string | null): number | null => {
   if (!v) return null;
@@ -251,6 +253,9 @@ export function createRpcClient(_http: HttpClient | null, endpoints: RpcEndpoint
   const fetchFn = opts.fetchFn ?? ((input: RequestInfo | URL, init?: RequestInit) => fetch(input, init));
   const sleep = opts.sleep ?? ((ms: number) => new Promise<void>((r) => setTimeout(r, ms)));
   const maxWaitMs = opts.maxWaitMs ?? RPC_LIMITS.maxWaitMs;
+  // Errors and stats never carry a key: neither as a query parameter nor inside an endpoint's own URL.
+  const endpointUrls = endpoints.flatMap((e) => [e.http, e.ws]).filter((u): u is string => !!u).sort((x, y) => y.length - x.length);
+  const redact = (text: string) => endpointUrls.reduce((t, u) => t.split(u).join(hostOnly(u)), redactKeys(text));
 
   /** Credits per millisecond: the daily limit spread over a day, never faster than the month's remainder allows. */
   const rateOf = (c: CreditState, t: number): number => {

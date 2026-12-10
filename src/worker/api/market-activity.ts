@@ -2,6 +2,7 @@
  * GET /api/assets/:mint/activity — the Market Activity view of what the LiveMarket object holds for an asset.
  * Pure: no upstream call, no D1 write. The figures describe CoinGecko-covered pools and say how complete they are.
  */
+import { clientNetwork } from '../lib/client-network';
 import type { MarketActivityResponse } from '../../shared/api-types';
 import type { Timeframe } from '../../shared/domain';
 import { computeMarketActivity } from '../../shared/market-activity';
@@ -24,9 +25,8 @@ export interface ActivitySource {
  * LiveMarket object, never stored and never logged. Requests without an address share one key.
  */
 export function visitorKey(ip: string | null | undefined): string {
-  const raw = (ip ?? '').trim().toLowerCase();
-  if (raw === '') return 'unknown';
-  const network = raw.includes(':') ? raw.split(':').slice(0, 4).join(':') : raw;
+  const network = clientNetwork(ip);
+  if (network === 'unknown') return network;
   let h = 0x811c9dc5;
   for (let i = 0; i < network.length; i++) h = Math.imul(h ^ network.charCodeAt(i), 0x01000193) >>> 0;
   return `v${h.toString(36)}${network.length.toString(36)}`;

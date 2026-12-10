@@ -12,6 +12,7 @@
  * Authentication/entitlements for a future paid tier slot into `accessControl`
  * without touching collection code.
  */
+import { clientNetwork } from '../lib/client-network';
 import { Hono, type Context } from 'hono';
 import type { z } from 'zod';
 import type { ApiErrorBody, AppConfigResponse, AssetDetailResponse, StatusResponse, SupportConfigResponse } from '../../shared/api-types';
@@ -213,7 +214,7 @@ export function createApp(opts: AppOptions = {}) {
     const bucket = rateLimitBucket(path, owner);
     const limiter = bucket === 'admin' ? c.env.ADMIN_RL : bucket === 'heavy' ? c.env.API_RL_HEAVY : bucket === 'api' ? c.env.API_RL : undefined;
     if (limiter) {
-      // Counted per client IP — except a badge, which reaches Solume through the badge server like every other badge:
+      // Counted per client network (an IPv4 address, an IPv6 /64) — except a badge, which reaches Solume through the badge server like every other badge:
       // a request that server signed is counted under its own badge id (api/badge-auth.ts), anything else per IP.
       // Only on /api/badge/v1/*, and never for an owner route: no other path looks at a badge header.
       // How verification fares is logged without any id, at most once a minute per outcome: it tells whether the badge
@@ -222,7 +223,7 @@ export function createApp(opts: AppOptions = {}) {
         !owner && config.badgeApi && BADGE_PATH.test(path) && c.req.header('x-badge-signature')
           ? await verifyBadge(c.req.raw, BADGE_APP_ID, (outcome) => createLogger(config.logLevel).info('badge.signature', { outcome }))
           : null;
-      const { success } = await limiter.limit({ key: caller ? `badge:${caller.badge}` : (c.req.header('cf-connecting-ip') ?? 'unknown') });
+      const { success } = await limiter.limit({ key: caller ? `badge:${caller.badge}` : clientNetwork(c.req.header('cf-connecting-ip')) });
       if (!success) {
         c.header('retry-after', RATE_LIMIT_RETRY_AFTER);
         throw new ApiError(429, 'rate_limited', 'Too many requests. Please slow down and try again shortly.');
@@ -526,7 +527,9 @@ export function createApp(opts: AppOptions = {}) {
     }
     const config = loadConfig(c.env);
     createLogger(config.logLevel).error('api.unhandled', { path: c.req.path, error: errorMessage(err) });
-    const message = config.isProduction ? 'Internal error' : errorMessage(err);
+    // The exception's text (it can quote a query, a binding or an upstream answer) is shown on a developer's own
+    // machine only: every deployed environment, the preview included, answers with the generic message. It is logged above.
+    const message = config.environment === 'development' ? errorMessage(err) : 'Internal error';
     return c.json<ApiErrorBody>({ error: { code: 'internal', message } }, 500);
   });
 

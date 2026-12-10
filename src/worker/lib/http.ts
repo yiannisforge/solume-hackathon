@@ -76,6 +76,11 @@ function redact(url: string): string {
   return i === -1 ? url : `${url.slice(0, i)}?…`;
 }
 
+/** The same for URLs quoted inside an error's text (a runtime's network error can name the URL it failed on). */
+export function redactText(text: string): string {
+  return text.replace(/(https?:\/\/[^\s"'?]+)\?[^\s"']*/g, '$1?…');
+}
+
 export function createHttpClient(log: Logger, fetchFn: FetchFn = (i, init) => fetch(i, init), sleepFn = sleep): HttpClient {
   const counts: Record<string, number> = {};
   async function request(url: string, opts: HttpRequestOptions): Promise<Response | null> {
@@ -127,13 +132,13 @@ export function createHttpClient(log: Logger, fetchFn: FetchFn = (i, init) => fe
 
       if (attempt < retries) {
         const backoff = 400 * 2 ** attempt + Math.floor(Math.random() * 250);
-        log.warn('http.retry', { provider: opts.provider, url: redact(url), attempt, backoffMs: backoff, error: errorMessage(lastError) });
+        log.warn('http.retry', { provider: opts.provider, url: redact(url), attempt, backoffMs: backoff, error: redactText(errorMessage(lastError)) });
         await sleepFn(backoff);
       }
     }
 
     if (lastError instanceof ProviderError) throw lastError;
-    throw new ProviderError(`${opts.provider} request failed: ${errorMessage(lastError)}`, opts.provider, null);
+    throw new ProviderError(`${opts.provider} request failed: ${redactText(errorMessage(lastError))}`, opts.provider, null);
   }
 
   return {
