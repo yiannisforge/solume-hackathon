@@ -130,3 +130,32 @@ coverage, `EDGE_CACHE`, Smart Placement, the daily cap, every binding.
   The actual counter can only be read from the owner diagnostics.
 - After deployment (same day): `Server-Timing` on `/api/assets`; catalogue sweep until 123 of 123; opened-panel
   test; pending reasons; list answers compared before and after for the same request.
+
+## 6. Frozen (10 December 2026, 17:40 UTC)
+
+The release candidate is commit **`b231bf3`**. From here only documents and monitoring records are committed; the
+check that nothing else moved is `git diff --stat b231bf3 HEAD -- src package.json package-lock.json wrangler.jsonc
+wrangler.preview.jsonc scripts/preview.mjs` printing nothing.
+
+## 7. The two security findings accepted for the hackathon
+
+**S3: `x-solume-refresh: 1` bypasses and rewrites the shared edge-cache entry.**
+- On the preview it does not exist: `EDGE_CACHE` is off and Cloudflare's Cache API has no effect on a `workers.dev`
+  host, so every request is already answered without a cache.
+- Where the cache is on (a custom domain), the header makes a request cost what every request costs on the preview
+  today: reads of what the live service holds in memory and of D1, never an upstream call, never a CoinGecko credit.
+  The entry it rewrites is the correct current answer, valid for 5 seconds; it cannot place wrong content.
+- It is bounded by the same rate limits as any request (300 a minute, 120 for asset routes), which this release keys
+  per network, closing the IPv6 rotation that would have multiplied them.
+- Removing it would remove the manual refresh the interface offers. Accepting it costs nothing on the judged host.
+
+**S4: owner routes are protected by a bearer token alone.**
+- What is in place: constant-time comparison, 404 when no token is configured, every owner path covered and never
+  cached, 30 requests a minute per network on those routes (per /64 with this release), generic error text.
+- What it rests on: the token's length. At 30 guesses a minute per network, a random token of 32 characters or more
+  is out of reach by many orders of magnitude; a short or guessable one is not.
+- What the routes expose if it were guessed: diagnostics and maintenance of the preview (read-mostly); no wallet, no
+  user data, no payment. The secret itself is never returned by any route.
+- Acceptance condition, for the owner to check privately (no rotation is proposed here): the preview's `ADMIN_TOKEN`
+  is random and at least 32 characters. If it is, a second factor or an allow-list would add complexity without a
+  realistic gain before the deadline.
