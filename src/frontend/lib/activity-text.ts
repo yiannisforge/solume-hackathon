@@ -48,6 +48,7 @@ export function pendingText(collection: MarketActivityResponse['collection'], no
 export const WARMING_TEXT = 'Still collecting from CoinGecko: the pools are known, but buy / sell volume is still filling in pool by pool, so those figures are incomplete for now.';
 export const NO_POOLS_TEXT = 'CoinGecko lists no pool of this token that traded in the last 24 hours.';
 export const STALE_TEXT = 'Stale: the oldest figure here is older than its refresh schedule allows (CoinGecko could not be reached, or the day’s request allowance is used up). These are the last figures received.';
+export const LIMITED_TEXT = 'Refreshing less often than usual right now: Solume’s CoinGecko request allowance for this part of the day is used, so pool figures are arriving later than their normal schedule. Each figure below shows its own age.';
 export const LIQUIDITY_TEXT = 'Liquidity is the liquidity of pools that traded in the last 24 hours. Pools that did not trade are left out on purpose: their reserves are valued from old prices.';
 
 type Formatter = (usd: number) => string;

@@ -230,6 +230,11 @@ export interface MarketActivityResponse {
   status: 'ok' | 'warming' | 'pending' | 'no_pools' | 'off';
   /** The oldest pool figure used is older than its refresh schedule allows (CoinGecko unreachable, or the day's call budget spent). */
   stale: boolean;
+  /**
+   * Present and true while pool refreshes are waiting on Solume's CoinGecko request allowance: the figures are being
+   * refreshed less often than their schedule (busy pools every 2.5 minutes) right now. Never set silently: the panel says so.
+   */
+  limited?: boolean;
   activity: MarketActivity | null;
   /**
    * How complete the pool set is: pools tracked against pools seen trading at discovery, and the tracked 24h volume

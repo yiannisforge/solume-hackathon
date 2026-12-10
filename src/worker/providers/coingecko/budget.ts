@@ -9,8 +9,10 @@
  *     days left in the month. The lower of the two applies, so the month's credits cannot run out before it ends,
  *     whatever else spends from the same key;
  *   - a pace through the day: at any moment only a share of the cap is spendable — a tenth at 00:00 UTC, the rest
- *     released evenly until 24:00 — so a busy day slows the collection down a little all day instead of leaving the
- *     last hours of the UTC day (the US afternoon and evening) with nothing;
+ *     released until 24:00 in proportion to how much each part of the day is expected to need (market-pace.ts: more
+ *     while the US market is open, never nothing) — so a day that wants more than the cap is held back a little
+ *     where it matters least, instead of running dry in the last hours of the UTC day. What an hour leaves unspent
+ *     stays spendable for the rest of the day;
  *   - lanes with ceilings, measured against what is spendable so far: as the spend approaches it, the least valuable
  *     work stops first (discovery and quiet pools at 85 %, opened panels and cross-checks at 90 %, busy pools at 95 %,
  *     prices only at 100 %);
@@ -48,9 +50,12 @@ export const LANE_SHARE_MAX: Partial<Record<CallLane, number>> = { watch: 0.15, 
 export const LANE_RESERVE: Partial<Record<CallLane, number>> = { discovery: 0.08, pools_warm: 0.08, watch: 0.05, crosscheck: 0.04 };
 /** Reserved work stops here: the rest of what is spendable is the price lane's alone. */
 export const RESERVE_CEILING = 0.98;
-/** Share of the day's cap spendable at 00:00 UTC; the rest becomes spendable evenly until 24:00 UTC. */
+/** Share of the day's cap spendable at 00:00 UTC; the rest becomes spendable until 24:00 UTC, by the pace weights. */
 export const PACE_LEAD = 0.1;
 const DAY_MS = 86_400_000;
+/** The pace weights are read in steps of this length, and re-read this often (the trading calendar may arrive late). */
+const PACE_STEP_MS = 5 * 60_000;
+const PACE_REFRESH_MS = 30 * 60_000;
 
 export const DEFAULT_DAILY_CALLS = 18_000;
 /** Credits of the month the plan cap never plans to spend: room for manual checks and for what is spent between readings. */
@@ -112,6 +117,11 @@ export interface CallBudgetOptions {
   burst?: number;
   /** Share of the cap spendable at 00:00 UTC (default PACE_LEAD); 1 = no pacing, the whole cap from the first minute. */
   paceLead?: number;
+  /**
+   * Relative demand at a moment (unix ms), any positive scale: the rest of the cap is released in proportion to it
+   * over the UTC day. Omitted = the same weight all day (a linear release).
+   */
+  paceWeight?: (ms: number) => number;
 }
 
 const utcDay = (ms: number): string => new Date(ms).toISOString().slice(0, 10);
@@ -135,6 +145,9 @@ export class CallBudget {
   private readonly now: () => number;
   private readonly limiter: ProviderLimiter;
   private readonly paceLead: number;
+  private readonly paceWeight: ((ms: number) => number) | null;
+  /** The day's weights summed step by step (cumulative[i] = share of the day's weight before step i), and when they were read. */
+  private paceCurve: { dayStart: number; at: number; cumulative: number[] } | null = null;
   private state: CallBudgetState;
   private refused: Partial<Record<CallLane, number>> = {};
   private failedAttempts = 0;
@@ -146,6 +159,7 @@ export class CallBudget {
     this.dailyCap = opts.dailyCap ?? DEFAULT_DAILY_CALLS;
     this.now = opts.now ?? Date.now;
     this.paceLead = Math.min(1, Math.max(0, opts.paceLead ?? PACE_LEAD));
+    this.paceWeight = opts.paceWeight ?? null;
     this.limiter = new ProviderLimiter({ provider: 'coingecko', ratePerSec: opts.ratePerSec ?? 2, burst: opts.burst ?? 6, now: this.now, ...(opts.sleep ? { sleep: opts.sleep } : {}) });
     this.state = { day: utcDay(this.now()), used: 0, byLane: {}, byEndpoint: {} };
   }
@@ -179,10 +193,53 @@ export class CallBudget {
     return this.plan ? Math.min(this.dailyCap, this.plan.dailyCap) : this.dailyCap;
   }
 
-  /** The share of the day's cap released so far: `paceLead` at 00:00 UTC, 1 at 24:00, linear between. */
+  /** The share of the day's weight that lies before each step of the UTC day of `now` (linear without weights). */
+  private curve(now: number): number[] {
+    const dayStart = Math.floor(now / DAY_MS) * DAY_MS;
+    const held = this.paceCurve;
+    if (held && held.dayStart === dayStart && now - held.at < PACE_REFRESH_MS) return held.cumulative;
+    const steps = DAY_MS / PACE_STEP_MS;
+    const weights: number[] = [];
+    for (let i = 0; i < steps; i++) {
+      // A weight that is missing, not finite or not positive counts as 1: the pace can never stall on bad input.
+      let w = 1;
+      try {
+        const v = this.paceWeight ? this.paceWeight(dayStart + (i + 0.5) * PACE_STEP_MS) : 1;
+        if (Number.isFinite(v) && v > 0) w = v;
+      } catch {
+        w = 1;
+      }
+      weights.push(w);
+    }
+    const total = weights.reduce((a, b) => a + b, 0);
+    const cumulative = [0];
+    for (const w of weights) cumulative.push(cumulative[cumulative.length - 1]! + w / total);
+    this.paceCurve = { dayStart, at: now, cumulative };
+    return cumulative;
+  }
+
+  /** The share of the day's cap released so far: `paceLead` at 00:00 UTC, 1 at 24:00, by the pace weights between. */
   paceShare(): number {
     const now = this.now();
-    return this.paceLead + (1 - this.paceLead) * ((now % DAY_MS) / DAY_MS);
+    if (!this.paceWeight) return this.paceLead + (1 - this.paceLead) * ((now % DAY_MS) / DAY_MS);
+    const c = this.curve(now);
+    const x = (now % DAY_MS) / PACE_STEP_MS;
+    const i = Math.min(c.length - 2, Math.floor(x));
+    return this.paceLead + (1 - this.paceLead) * (c[i]! + (c[i + 1]! - c[i]!) * (x - i));
+  }
+
+  /** The first moment of today (unix ms) at which `share` of the cap is released, or null when today never releases that much. */
+  private whenReleased(share: number): number | null {
+    const now = this.now();
+    const dayStart = Math.floor(now / DAY_MS) * DAY_MS;
+    const need = (share - this.paceLead) / (1 - this.paceLead);
+    if (!Number.isFinite(need) || need >= 1) return null;
+    if (need <= 0) return dayStart;
+    const c = this.curve(now);
+    let i = 0;
+    while (i < c.length - 2 && c[i + 1]! < need) i++;
+    const span = c[i + 1]! - c[i]!;
+    return Math.ceil(dayStart + (i + (span > 0 ? (need - c[i]!) / span : 0)) * PACE_STEP_MS);
   }
 
   /** The day's spend as a share of what is spendable so far (1 = at the line; above 0.85 the lowest lanes wait). */
@@ -229,8 +286,8 @@ export class CallBudget {
     // The smallest released share at which either rule above lets the lane through.
     let share = this.state.used / (cap * LANE_CEILING[lane]);
     if (reserve !== undefined) share = Math.min(share, Math.max(mine / (cap * reserve), this.state.used / (cap * RESERVE_CEILING)));
-    if (!Number.isFinite(share) || share >= 1) return dayStart + DAY_MS;
-    return Math.max(now + 1_000, Math.ceil(dayStart + ((share - this.paceLead) / (1 - this.paceLead)) * DAY_MS));
+    const at = Number.isFinite(share) ? this.whenReleased(share) : null;
+    return at === null ? dayStart + DAY_MS : Math.max(now + 1_000, at);
   }
 
   allows(lane: CallLane): boolean {

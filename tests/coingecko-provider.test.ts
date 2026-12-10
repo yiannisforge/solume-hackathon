@@ -652,6 +652,77 @@ describe('CoinGecko provider: calls and failures', () => {
     expect(r.calls.coin.length).toBe(2);
   });
 
+  it('a token whose last CoinGecko trade is over an hour old is not asked every batch, nor cross-checked: it is asked when Jupiter shows it trading, or every 15 minutes', async () => {
+    const r = rig();
+    const D = addr('cgp-dormant');
+    r.plain(X);
+    r.plain(D);
+    r.onchain.set(D, { priceUsd: 100, volume24hUsd: 500, change24hPct: 0, reserveUsd: 50_000, lastTradeAt: T0 - 2 * 60 * M });
+    r.jupiterRow(D, 99.5, { volume: { '5m': 0, '15m': null, '30m': null, '1h': 0, '6h': 5, '24h': 500 } });
+    // First seen: asked like any token, served by Jupiter with the reason; its aggregated price is not fetched (it is never consulted).
+    const first = await r.provider.getTokenStats([X, D]);
+    expect(first.map((x) => [x.mint, x.source, x.fallback ?? null])).toEqual([[X, COINGECKO_MARKET_ID, null], [D, JUPITER_MARKET_ID, 'stale_price']]);
+    expect(r.calls.price).toEqual([[X, D]]);
+    expect(r.calls.coin).toEqual([[X]]);
+
+    // Its own batches make no CoinGecko call while nothing can have changed; the reason stays the true one.
+    for (const dt of [55_000, 110_000, 10 * M]) {
+      r.clock.t = T0 + dt;
+      expect(await r.one(D)).toMatchObject({ source: JUPITER_MARKET_ID, fallback: 'stale_price', priceUsd: 99.5 });
+    }
+    expect(r.calls.price.length).toBe(1);
+    // In a call that goes out anyway it rides in a spare slot, after the tokens CoinGecko can price.
+    r.plain(Y);
+    r.clock.t = T0 + 11 * M;
+    await r.one(Y);
+    expect(r.calls.price.at(-1)).toEqual([Y, X, D]);
+    expect(r.calls.price.length).toBe(2);
+
+    // Jupiter shows it trading (5-minute volume, in an answer newer than CoinGecko's): asked in its very next batch.
+    r.clock.t = T0 + 12 * M;
+    r.jupiterRow(D, 99.5, { capturedAt: T0 + 12 * M, volume: { '5m': 40, '15m': null, '30m': null, '1h': 40, '6h': 45, '24h': 540 } });
+    await r.one(D); // this batch's Jupiter answer carries the signal
+    expect(r.calls.price.length).toBe(2);
+    r.clock.t = T0 + 13 * M;
+    r.onchain.set(D, { priceUsd: 100, volume24hUsd: 540, change24hPct: 0, reserveUsd: 50_000, lastTradeAt: T0 + 12 * M });
+    expect(await r.one(D)).toMatchObject({ source: COINGECKO_MARKET_ID, priceUsd: 100 });
+    expect(r.calls.price.at(-1)![0]).toBe(D);
+    // Now that its price can stand, its reference was fetched before it was used.
+    expect(r.calls.coin.at(-1)).toContain(D);
+
+    // Without any signal it is asked again after the recheck interval at the latest.
+    const q = rig();
+    q.plain(D);
+    q.onchain.set(D, { priceUsd: 100, volume24hUsd: 0, change24hPct: 0, reserveUsd: 50_000, lastTradeAt: null });
+    q.jupiterRow(D, 99.5, { volume: { '5m': 0, '15m': null, '30m': null, '1h': 0, '6h': 0, '24h': 0 } });
+    await q.one(D);
+    q.clock.t = T0 + PRIMARY_RULES.dormantRecheckMs - 1_000;
+    await q.one(D);
+    expect(q.calls.price.length).toBe(1);
+    q.clock.t = T0 + PRIMARY_RULES.dormantRecheckMs;
+    await q.one(D);
+    expect(q.calls.price.length).toBe(2);
+    expect(q.calls.coin.length).toBe(0);
+  });
+
+  it('tells the pool collector when Jupiter shows a token trading in the last five minutes', async () => {
+    const trading: string[] = [];
+    const r = rig();
+    r.plain(X);
+    r.plain(Y);
+    r.jupiterRow(Y, 99.5, { volume: { '5m': 0, '15m': null, '30m': null, '1h': 3, '6h': 5, '24h': 500 } });
+    const provider = createCoinGeckoMarketProvider({
+      client: { onchainPrices: async () => new Map(), coinPrices: async () => new Map() } as unknown as CoinGeckoClient,
+      jupiter: r.jupiter,
+      activity: { snapshot: () => snapshotOf('pending'), noteTokenVolume: () => undefined, noteTrading: (m) => void trading.push(m) },
+      multipliers: { get: () => null, due: () => [], refresh: async () => 0 },
+      log: silentLogger,
+      now: () => r.clock.t,
+    });
+    await provider.getTokenStats([X, Y]);
+    expect(trading).toEqual([X]);
+  });
+
   it('Jupiter failing does not cost the tokens CoinGecko priced; with nothing else to give, its own error is thrown', async () => {
     const r = rig();
     r.plain(X);

@@ -34,6 +34,7 @@ import { loadActivityState, saveActivityState } from './activity-storage';
 import { MarketActivityService, type HeldActivity } from './market-activity';
 import { CallBudget, type CallBudgetState } from '../providers/coingecko/budget';
 import { CoinGeckoClient } from '../providers/coingecko/client';
+import { marketWeight } from '../providers/coingecko/market-pace';
 import { UiMultiplierStore } from '../providers/chain/ui-multiplier';
 import { mapUnderlying } from '../underlying/mapping';
 import type { MarketStatusResponse, UnderlyingView } from '../../shared/underlying';
@@ -218,7 +219,8 @@ export class LiveMarket extends DurableObject<Env> {
     // ever travels in a request header to CoinGecko.
     let coingecko: CoinGeckoClient | null = null;
     if (this.config.activityCollector) {
-      const budget = new CallBudget({ dailyCap: this.config.coingeckoDailyCalls, now });
+      // The day's cap is released by the US market's sessions (the trading calendar when it is known, else the clock).
+      const budget = new CallBudget({ dailyCap: this.config.coingeckoDailyCalls, now, paceWeight: marketWeight((ms) => this.underlying?.session(ms)?.session ?? null) });
       this.coingeckoBudget = budget;
       coingecko = new CoinGeckoClient({ http, apiKey: this.config.coingeckoApiKey, budget, now });
       this.activity = new MarketActivityService({ client: coingecko, log: this.log, now });
@@ -670,7 +672,7 @@ export class LiveMarket extends DurableObject<Env> {
     if (!this.activity || !this.config.marketActivity) return { enabled: false, known: false, now, snapshot: null };
     await this.ensureLoop();
     const known = this.activity.watch(mint);
-    return { enabled: true, known, now, snapshot: known ? this.activity.snapshot(mint) : null };
+    return { enabled: true, known, now, snapshot: known ? this.activity.snapshot(mint) : null, limited: this.activity.limited() };
   }
 
   /** Persist changed token snapshots (successful refreshes only) and the provider's health row. */

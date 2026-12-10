@@ -67,6 +67,13 @@ export const PRIMARY_RULES = {
    * is not a current price (measured: SOL priced from a 13-hour-old trade, 3.7 % off, inside every other check).
    */
   tradeMaxAgeMs: 60 * 60_000,
+  /**
+   * A token whose last CoinGecko trade is older than `tradeMaxAgeMs` cannot be priced by CoinGecko until it trades
+   * again, whatever is asked. It is asked again at once when Jupiter's last answer shows it trading (5-minute volume),
+   * otherwise only this often, or earlier in a slot of a call that goes out anyway. (Measured 10 Dec 2026: 349 such
+   * tokens against 79 CoinGecko-priced ones; asking them every batch was most of the price lane's calls.)
+   */
+  dormantRecheckMs: 15 * 60_000,
   /** Jupiter's last volume answer is shown this long when Jupiter does not answer a batch (each window also by its own length). */
   volumeCarryMs: 10 * 60_000,
 } as const;
@@ -133,7 +140,7 @@ export interface CoinGeckoMarketDeps {
   /** The existing Jupiter adapter, unchanged: token-wide volume for every token, and everything for those CoinGecko cannot price. */
   jupiter: TokenMarketProvider;
   /** The Market Activity collector's view of a token's pools, and its intake for the token-level volume read here. */
-  activity: { snapshot(mint: string): ActivitySnapshot; noteTokenVolume(mint: string, usd: number | null, at: number): void };
+  activity: { snapshot(mint: string): ActivitySnapshot; noteTokenVolume(mint: string, usd: number | null, at: number): void; noteTrading?(mint: string, at: number): void };
   multipliers: Pick<UiMultiplierStore, 'get' | 'due' | 'refresh'>;
   log: Logger;
   now: () => number;
@@ -187,15 +194,30 @@ export function createCoinGeckoMarketProvider(deps: CoinGeckoMarketDeps): CoinGe
     return !o || o.price?.priceUsd != null || now - o.at >= PRIMARY_RULES.unknownRecheckMs;
   };
 
-  /** Read on-chain prices for the batch's tokens that need one, filling the call with the stalest other priced tokens. */
+  /** CoinGecko has a price for the token, from a trade too old to stand (or of unstated age): `stale_price` until it trades. */
+  const dormant = (o: { price: OnchainTokenPrice | null; at: number } | undefined, now: number): boolean =>
+    o !== undefined && o.price?.priceUsd != null && (o.price.lastTradeAt === null || now - o.price.lastTradeAt > PRIMARY_RULES.tradeMaxAgeMs);
+
+  /** A dormant token whose answer cannot have become usable: read recently enough, and Jupiter has not shown it trading since. */
+  const dormantHeld = (mint: string, now: number): boolean => {
+    const o = onchain.get(mint);
+    if (!dormant(o, now) || now - o!.at >= PRIMARY_RULES.dormantRecheckMs) return false;
+    const j = lastJupiter.get(mint);
+    return !(j && j.capturedAt > o!.at && (j.volume['5m'] ?? 0) > 0);
+  };
+
+  /**
+   * Read on-chain prices for the batch's tokens that need one. Spare slots take the other tokens CoinGecko can price
+   * now (stalest first: the next batches then find theirs read), then the dormant ones.
+   */
   async function readPrices(mints: readonly string[]): Promise<TokenFallbackReason | null> {
     const now = deps.now();
-    const need = mints.filter((m) => askable(m, now) && now - (onchain.get(m)?.at ?? 0) > PRIMARY_RULES.priceMaxAgeMs);
+    const need = mints.filter((m) => askable(m, now) && now - (onchain.get(m)?.at ?? 0) > PRIMARY_RULES.priceMaxAgeMs && !dormantHeld(m, now));
     if (need.length === 0) return null;
     const inBatch = new Set(need);
     const fill = [...onchain.entries()]
       .filter(([m, o]) => !inBatch.has(m) && o.price?.priceUsd != null && now - o.at > PRIMARY_RULES.priceMaxAgeMs)
-      .sort((a, b) => a[1].at - b[1].at)
+      .sort((a, b) => Number(dormant(a[1], now)) - Number(dormant(b[1], now)) || a[1].at - b[1].at)
       .slice(0, Math.max(0, TOKENS_PER_CALL - need.length))
       .map(([m]) => m);
     const asked = [...need, ...fill].slice(0, TOKENS_PER_CALL);
@@ -226,7 +248,10 @@ export function createCoinGeckoMarketProvider(deps: CoinGeckoMarketDeps): CoinGe
    */
   async function readCrossCheck(mints: readonly string[]): Promise<void> {
     const now = deps.now();
-    const isDue = (m: string): boolean => hasPrice(m) && now - (coin.get(m)?.at ?? 0) >= PRIMARY_RULES.coinRefreshMs;
+    // The aggregated price is consulted only for a token whose on-chain price passed the age check (priceFromCoinGecko):
+    // for a dormant token it is never read, so it is not fetched. A token that trades again is in its batch's `need`
+    // here, after its price was read: its reference is fetched before it is first used.
+    const isDue = (m: string): boolean => hasPrice(m) && !dormant(onchain.get(m), now) && now - (coin.get(m)?.at ?? 0) >= PRIMARY_RULES.coinRefreshMs;
     const need = mints.filter(isDue).slice(0, TOKENS_PER_CALL);
     if (need.length === 0) return;
     const inBatch = new Set(need);
@@ -252,6 +277,8 @@ export function createCoinGeckoMarketProvider(deps: CoinGeckoMarketDeps): CoinGe
     const o = onchain.get(mint);
     // A price is current when it was read for this batch (or moments before, for another one).
     const current = o !== undefined && now - o.at <= PRIMARY_RULES.priceMaxAgeMs * 2;
+    // A dormant token left out of this batch's call: its last trade is at least as old now as when it was read.
+    if (!current && dormantHeld(mint, now)) return 'stale_price';
     if (!current) return failure ?? 'no_price';
     const raw = o.price?.priceUsd ?? null;
     if (o.price === null || raw === null) return 'no_price';
@@ -365,6 +392,8 @@ export function createCoinGeckoMarketProvider(deps: CoinGeckoMarketDeps): CoinGe
         for (const r of await deps.jupiter.getTokenStats(valid)) {
           jupiter.set(r.mint, r);
           lastJupiter.set(r.mint, r);
+          // Jupiter sees the token trading in the last five minutes: a quiet asset's pool figures are due a fresh read.
+          if ((r.volume['5m'] ?? 0) > 0) deps.activity.noteTrading?.(r.mint, r.capturedAt);
         }
       } catch (err) {
         counters.jupiterFailures++;

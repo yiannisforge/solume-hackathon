@@ -4,6 +4,7 @@ import type { TypeActivity } from '../../shared/market-activity';
 import { useApi } from '../hooks/useApi';
 import {
   ATTRIBUTION_TEXT,
+  LIMITED_TEXT,
   LIQUIDITY_TEXT,
   NO_POOLS_TEXT,
   pendingText,
@@ -106,6 +107,12 @@ export function MarketActivityView({ data, busy = false, failing = false }: { da
           <p className="mact-alert mact-stale" role="status">
             <Icon name="warn" size={12} />
             <span>{STALE_TEXT}</span>
+          </p>
+        ) : null}
+        {data.limited && !data.stale ? (
+          <p className="mact-alert mact-limited" role="status">
+            <Icon name="clock" size={12} />
+            <span>{LIMITED_TEXT}</span>
           </p>
         ) : null}
         {failing ? (

@@ -32,6 +32,7 @@ export function marketActivityResponse(asset: { mint: string; symbol: string }, 
   return {
     ...base,
     status: s.status === 'ready' ? 'ok' : 'warming',
+    ...(held.limited ? { limited: true } : {}),
     stale: activity.asOf !== null && held.now - activity.asOf.oldest > ACTIVITY_STALE_MS,
     activity,
     coverage: {
