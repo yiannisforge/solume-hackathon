@@ -43,13 +43,13 @@
   // visible batch of cards every 10 s, filters every 2 min, market status every 30 s, an opened card's pools every
   // 10 s); the ceilings leave room for several people behind one IP (office NAT, mobile carrier NAT) and stop
   // scripted hammering before it reaches the Durable Object. 429 carries retry-after.
-  // VERIFY the namespace ids: they are account-wide, so the same ids as production would share counters with it.
+  // The preview's own namespace ids (account-wide; production uses 1001-1003), as the live worker reports them.
   "ratelimits": [
-    { "name": "API_RL", "namespace_id": "1001", "simple": { "limit": 300, "period": 60 } }, // public reads (cached)
-    { "name": "API_RL_HEAVY", "namespace_id": "1002", "simple": { "limit": 120, "period": 60 } }, // asset detail + pools
-    { "name": "ADMIN_RL", "namespace_id": "1003", "simple": { "limit": 30, "period": 60 } } // owner routes (bearer)
+    { "name": "API_RL", "namespace_id": "9101", "simple": { "limit": 300, "period": 60 } }, // public reads (cached)
+    { "name": "API_RL_HEAVY", "namespace_id": "9102", "simple": { "limit": 120, "period": 60 } }, // asset detail + pools
+    { "name": "ADMIN_RL", "namespace_id": "9103", "simple": { "limit": 30, "period": 60 } } // owner routes (bearer)
   ],
-  // VERIFY: must be the migration history already applied to solume-preview, so that a deploy applies none.
+  // The migration tag the live preview already has (verified 10 Dec 2026): a deploy applies none.
   "migrations": [{ "tag": "v1-live-market", "new_sqlite_classes": ["LiveMarket"] }],
 
   // All times UTC. Background collection (ranking, discovery, structure) only;

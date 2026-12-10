@@ -16,7 +16,7 @@
  */
 import { spawnSync } from 'node:child_process';
 import { existsSync, readFileSync } from 'node:fs';
-import { dirname, resolve } from 'node:path';
+import { dirname, resolve, sep } from 'node:path';
 import { fileURLToPath } from 'node:url';
 
 const ROOT = resolve(dirname(fileURLToPath(import.meta.url)), '..');
@@ -107,6 +107,7 @@ function checkGenerated(source) {
   const redirect = JSON.parse(readFileSync(REDIRECT, 'utf8'));
   if (!empty(redirect.auxiliaryWorkers)) fail('the build generated auxiliary workers');
   const path = resolve(dirname(REDIRECT), String(redirect.configPath));
+  if (!path.startsWith(resolve(ROOT, 'dist') + sep)) { fail(`the build's redirect points outside dist/: ${path}`); return null; }
   if (!existsSync(path)) { fail(`generated configuration not found at ${path}`); return null; }
   const raw = readFileSync(path, 'utf8');
   const cfg = JSON.parse(raw);
