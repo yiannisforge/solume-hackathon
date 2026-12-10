@@ -146,11 +146,19 @@ async function round() {
   }
   if (FIXED.length) {
     const by = new Map((await catalogue()).map((i) => [i.symbol, i]));
+    // The other provider's view of the same five minutes: the list's 5M volume is Jupiter's token-level figure (every
+    // venue and route, with Jupiter's own timestamp); the panel's 5M total is CoinGecko's, over the tracked pools.
+    // Different definitions, so no fixed ratio; a panel marked current that shows nothing while Jupiter shows trades
+    // (or the reverse) is what to look for.
+    const five = new Map(((await timed('/api/assets?limit=100&timeframe=5m')).body?.items ?? []).map((i) => [i.symbol, i]));
+    const fiveAt = Date.now();
     row.fixed = [];
     for (const sym of FIXED) {
       const i = by.get(sym);
       if (!i) { row.fixed.push({ symbol: sym, status: 'not_listed' }); continue; }
-      for (const p of await burst(i.mint, ['5m', '15m', '1h'])) row.fixed.push({ symbol: sym, source: i.headlineSource?.id ?? null, fallback: i.headlineSource?.fallback ?? null, ...p });
+      const j = five.get(sym);
+      const other = j?.volumeSource?.id === 'jupiter' ? { jupiter5m: j.volume ?? null, jupiterAgeSec: j.volumeSource.sourceAt ? Math.round((fiveAt - j.volumeSource.sourceAt) / 1000) : null } : {};
+      for (const p of await burst(i.mint, ['5m', '15m', '1h'])) row.fixed.push({ symbol: sym, source: i.headlineSource?.id ?? null, fallback: i.headlineSource?.fallback ?? null, ...p, ...(p.tf === '5m' ? other : {}) });
     }
   }
   if (CATALOGUE && roundNo++ % CATALOGUE === 0) row.catalogue = await sweep();

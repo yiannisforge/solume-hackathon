@@ -67,9 +67,14 @@ const MAX_LIVE_TOKENS = 400;
  * live service on each request. Without this every poll repeats three to five database round trips.
  */
 export const STRUCTURE_TTL_MS = 15_000;
-const matchedCache = new ShortCache<AssetWithRanking[]>(STRUCTURE_TTL_MS, 200);
+/**
+ * Bounds, in rows held (a matched asset or a pool row is roughly 1-2 kB in memory): the default list is about 125
+ * assets and 1,900 pool rows; `markets=all` matches every verified asset (thousands). 20,000 asset rows and 20,000
+ * pool rows are a few tens of megabytes at most, whatever filters and searches are asked for.
+ */
+const matchedCache = new ShortCache<AssetWithRanking[]>(STRUCTURE_TTL_MS, 200, { weigh: (rows) => rows.length, maxWeight: 20_000 });
 /** `null`: the asset has no eligible pool rows (remembered too, or every request would ask again). */
-const poolRowsCache = new ShortCache<PoolWithStateRow[] | null>(STRUCTURE_TTL_MS, 4_000);
+const poolRowsCache = new ShortCache<PoolWithStateRow[] | null>(STRUCTURE_TTL_MS, 4_000, { weigh: (rows) => 1 + (rows?.length ?? 0), maxWeight: 20_000 });
 /**
  * The assets the last answer to the same request showed. The list needs two live reads (the headline over every match
  * ranks them, the page read carries the visible assets' pools): with this the page read is sent together with the
@@ -79,6 +84,7 @@ const poolRowsCache = new ShortCache<PoolWithStateRow[] | null>(STRUCTURE_TTL_MS
  */
 const lastPage = new ShortCache<string[]>(60_000, 400);
 /** For tests: forget everything held. */
+export const structureCacheStats = () => ({ matched: matchedCache.stats(), poolRows: poolRowsCache.stats(), lastPage: lastPage.stats() });
 export function clearStructureCache(): void {
   matchedCache.clear();
   poolRowsCache.clear();
@@ -99,14 +105,21 @@ async function poolRowsByAsset(db: D1Database, mints: readonly string[], now: nu
   }
   const parts: string[][] = [];
   for (let i = 0; i < missing.length; i += 45) parts.push(missing.slice(i, i + 45));
-  const loaded = await Promise.all(parts.map((part) => eligiblePoolsByAsset(db, part)));
-  parts.forEach((part, i) => {
+  // Each chunk is read once and held per asset while it is in flight, so a request arriving meanwhile shares it.
+  const waiting: Promise<void>[] = [];
+  for (const part of parts) {
+    const chunk = eligiblePoolsByAsset(db, part);
     for (const m of part) {
-      const rows = loaded[i]!.get(m) ?? null;
-      if (rows) out.set(m, rows);
-      poolRowsCache.set(m, now, rows);
+      waiting.push(
+        poolRowsCache
+          .get(m, now, () => chunk.then((loaded) => loaded.get(m) ?? null))
+          .then((rows) => {
+            if (rows) out.set(m, rows);
+          }),
+      );
     }
-  });
+  }
+  await Promise.all(waiting);
   return out;
 }
 

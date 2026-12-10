@@ -522,3 +522,6 @@ order: measure the branch with `Server-Timing` first, decide on Smart Placement 
 traded pools with GeckoTerminal's public pool data read at the same moment (no key, no plan credits, one passive panel
 request per asset). The environment now allows the host, but running it from this session was refused by the
 session's permission rules; it is ready to be run from the owner's machine.
+
+- 17:11 UTC (measured): 104 of 123 panels resolved (101 with data, 3 without pools), 18 pending, all `Xs…` mints
+  (SPYx, CRCLx among them). Release candidate summary: `docs/PREVIEW_RELEASE_2.md`.

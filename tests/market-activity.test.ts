@@ -688,6 +688,8 @@ class FakeCoinGecko {
   /** Answer every request with this status instead (an outage, or a 429 with Retry-After: 60). */
   allStatus: number | null = null;
   multiStatus = 200;
+  /** Tokens whose pool search fails (500) while everything else answers. */
+  readonly failing = new Set<string>();
 
   setPools(mint: string, pages: RawSpec[][]): void {
     this.pages.set(mint, pages);
@@ -711,6 +713,7 @@ class FakeCoinGecko {
     else if (price) record('onchain_price', price[1]!.split(','));
     else record(path === '/key' ? 'key' : 'other');
     if (this.allStatus !== null) return new Response('{}', { status: this.allStatus, headers: this.allStatus === 429 ? { 'retry-after': '60' } : {} });
+    if (pools && this.failing.has(pools[1]!)) return new Response('{}', { status: 500 });
     if (pools) {
       const pages = this.pages.get(pools[1]!);
       if (!pages) return new Response('{"errors":[{"status":"404","title":"Not Found"}]}', { status: 404 });
@@ -1881,6 +1884,36 @@ describe('discovery order and passive monitoring', () => {
     service.setAssets([mints[3]!, mints[0]!, mints[2]!, mints[1]!]);
     await settle();
     expect(cg.of('token_pools').map((r) => mints.indexOf(r.ids[0]!))).toEqual([3, 0, 2, 1]);
+  });
+
+  it('with a rationed allowance and an order that keeps changing, every listed asset is discovered and none waits behind a failing one', async () => {
+    // 150 calls for the day, released along the day: discovery gets a call now and then, never a full pass.
+    const { cg, clock, service, settle } = rig({ dailyCap: 150, paceLead: 0.1 });
+    const mints = Array.from({ length: 14 }, (_, i) => addr(`starve-${String(i).padStart(2, '0')}`));
+    for (const m of mints) cg.setPools(m, [many(`s-${m.slice(0, 8)}`, 2, 'orca', 50, m)]);
+    const broken = mints[0]!; // the busiest asset's search fails all day
+    cg.failing.add(broken);
+    service.setUniverse(mints);
+    // Trading volume: asset i trades 1,000 x (14 - i) with a swing that reshuffles neighbours every ten minutes.
+    const volume = (round: number) => (m: string) => ({ '1h': 1_000 * (14 - mints.indexOf(m)) + ((mints.indexOf(m) * 7 + round * 5) % 11) * 300, '24h': null });
+    const pending = () => mints.filter((m) => service.snapshot(m).status === 'pending');
+    let doneAtMinute: number | null = null;
+    for (let minute = 0; minute < 24 * 60; minute++) {
+      if (minute % 10 === 0) service.setAssets(byTradingActivity(mints, volume(minute / 10)));
+      await settle();
+      if (doneAtMinute === null && pending().length <= 1) doneAtMinute = minute;
+      clock.t += 60_000;
+    }
+    // Everything but the failing asset has data, the quietest included; the failing one is still being retried.
+    expect(pending()).toEqual([broken]);
+    expect(doneAtMinute).not.toBeNull();
+    const searched = cg.of('token_pools').map((r) => mints.indexOf(r.ids[0]!));
+    expect(new Set(searched).size).toBe(14);
+    expect(searched.filter((i) => i === 0).length).toBeGreaterThan(1);
+    // The quietest was first searched before the day was half over, and the busy ones before it.
+    const first = (i: number) => searched.indexOf(i);
+    expect(first(1)).toBeLessThan(first(13));
+    expect(doneAtMinute!).toBeLessThan(12 * 60);
   });
 
   /** An hour of the collector with a monitor asking every asset's panel each five minutes. */

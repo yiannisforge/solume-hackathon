@@ -211,3 +211,87 @@ describe('the effective cap falling during the day (the plan cap, read from Coin
     expect(again.budget.stats().used).toBe(r.budget.stats().used);
   });
 });
+
+describe('re-basing never loosens the daily cap, the plan cap or the lane limits', () => {
+  const lanes = { price: 2_000, pools_hot: 5_300, pools_warm: 1_600, discovery: 1_500, crosscheck: 200, watch: 400 };
+
+  it('a counter inherited at or above the cap stays shut: there is nothing left to spread', () => {
+    const r = rig(at(11, 47));
+    r.budget.restore({ day: day(), used: 18_000, byLane: { ...lanes, pools_hot: 12_300 }, byEndpoint: {} });
+    for (const lane of LANES) expect(r.budget.blocked(lane)).toBe('daily_cap');
+    // And above a cap that fell below what is already spent.
+    const low = rig(at(11, 47));
+    low.budget.restore({ day: day(), used: 15_000, byLane: { ...lanes, pools_hot: 9_300 }, byEndpoint: {} });
+    low.budget.notePlanRemaining(Math.round(18_000 * 0.8 * 22) + 5_000 - 15_000);
+    expect(low.budget.effectiveCap()).toBe(14_400);
+    for (const lane of LANES) expect(low.budget.blocked(lane)).toBe('daily_cap');
+  });
+
+  it('the lower lanes still stop at their share of the whole cap after a re-base', () => {
+    const r = rig(at(11, 47));
+    r.budget.restore({ day: day(), used: 11_000, byLane: lanes, byEndpoint: {} });
+    const allowedAt: Partial<Record<CallLane, number>> = {};
+    for (let t = at(11, 47); t < DAY + 86_400_000; t += 60_000) {
+      r.clock.now = t;
+      if (r.budget.blocked('price') === null) r.spend('price', 2);
+      for (const lane of LANES.slice(1)) {
+        let took = 0;
+        while (took < 30 && r.budget.blocked(lane) === null) {
+          allowedAt[lane] = Math.max(allowedAt[lane] ?? 0, r.budget.stats().used);
+          r.spend(lane);
+          took++;
+        }
+      }
+    }
+    const cap = 18_000;
+    // No lane other than prices was ever allowed a call with the counter at 98 % of the cap or beyond; the warm and
+    // discovery lanes (ceiling 85 %, with a reserved share up to 98 %) no later than that either.
+    for (const lane of LANES.slice(1)) expect(allowedAt[lane]!).toBeLessThan(cap * 0.98 + 1);
+    expect(allowedAt.pools_hot!).toBeLessThan(cap * 0.95 + 1);
+    expect(r.budget.stats().used).toBeLessThanOrEqual(cap);
+  });
+
+  it('an inherited counter, a restart, a rollback with unpaced spending, a return and a falling plan cap in one day', () => {
+    let r = rig(at(10));
+    r.budget.restore({ day: day(), used: 9_000, byLane: { ...lanes, pools_hot: 3_300 }, byEndpoint: {} });
+    let priceHeldBelowCap = 0;
+    const run = (from: number, to: number) => {
+      for (let t = from; t < to; t += 60_000) {
+        r.clock.now = t;
+        if (r.budget.blocked('price') === null) r.spend('price', 2);
+        else if (r.budget.stats().used < r.budget.effectiveCap() - 2) priceHeldBelowCap++;
+        for (const lane of LANES.slice(1)) {
+          let took = 0;
+          while (took < 30 && r.budget.blocked(lane) === null) { r.spend(lane); took++; }
+        }
+      }
+    };
+    run(at(10), at(13));
+    // 13:00 a restart: the stored counter and base continue.
+    const afterRestart = rig(at(13));
+    afterRestart.budget.restore(r.budget.snapshot());
+    expect(afterRestart.budget.stats().base).toMatchObject({ used: 9_000, times: 1 });
+    r = afterRestart;
+    run(at(13), at(15));
+    // 15:00 a rollback to code without a pace: it spends 1,200 calls in half an hour and stores no base.
+    const rolledBack = r.budget.snapshot();
+    const returned = rig(at(15, 30));
+    returned.budget.restore({ day: rolledBack.day, used: rolledBack.used + 1_200, byLane: { ...rolledBack.byLane, pools_hot: (rolledBack.byLane.pools_hot ?? 0) + 1_200 }, byEndpoint: {} });
+    r = returned;
+    expect(r.budget.blocked('price')).toBeNull();
+    run(at(15, 30), at(17));
+    // 17:00 CoinGecko's counters put the plan's daily cap 10 % under the configured one.
+    const usedAt17 = r.budget.stats().used;
+    const planRemainingAt17 = Math.round(18_000 * 0.9 * 22) + 5_000 - usedAt17;
+    r.budget.notePlanRemaining(planRemainingAt17);
+    expect(r.budget.effectiveCap()).toBe(16_200);
+    run(at(17), DAY + 86_400_000);
+    const s = r.budget.stats();
+    expect(s.used).toBeLessThanOrEqual(16_200);
+    expect(s.base!.times).toBeLessThanOrEqual(3);
+    // Prices were never held while the cap had room.
+    expect(priceHeldBelowCap).toBe(0);
+    // The month: after today the plan still holds the 21 remaining days at that rate plus the 5,000-call reserve.
+    expect(planRemainingAt17 - (s.used - usedAt17)).toBeGreaterThanOrEqual(21 * 16_200 + 5_000);
+  });
+});
