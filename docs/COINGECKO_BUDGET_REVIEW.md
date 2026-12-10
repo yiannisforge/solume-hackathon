@@ -359,3 +359,30 @@ session (14:30–21:00 UTC), after-hours and the first hours after midnight UTC.
 | Midnight UTC | the rounds either side of 00:00 | Counters reset, pace restarts at 10 %, panels stay `ok` |
 
 After 24 hours the figures go into this document as measured, beside the simulated ones.
+
+### Measured, 10 December 2026, 11:47-15:30 UTC (preview, version 0fdda23a, public API only)
+
+All figures below are measured by `scripts/preview-monitor.mjs` every five minutes (three assets, three windows each)
+plus one manual sample at 15:30 UTC. The day's counter and the effective cap were not visible (no owner diagnostics).
+
+| Time (UTC) | CoinGecko-priced assets | Sampled panels answering | Note |
+| --- | --- | --- | --- |
+| 11:47-13:01 | 0 of 123 | 0 of 9 | all prices from Jupiter, fallback `budget`; panels `pending` / `allowance` |
+| 13:06 | 70 of 122 | 0 of 9 | price lane resumed (panels had announced 15:20) |
+| 13:36 | 59 of 123 | 3 of 9 | first panel filled, flagged limited until 14:06 |
+| 14:41 | 67 of 123 | 6 of 9 | |
+| 15:16 | 65 of 123 | 9 of 9 | every sampled panel answering, none limited |
+| 15:30 | 74 of 100 listed | 9 of 9 | Jupiter for the rest: 17 `price_disagrees`, 7 `stale_price`, 2 `thin_liquidity`; none `budget` |
+
+- Freshness state of every answering panel (5M, 15M, 1H): `fresh`, late volume 0, no stale notice, no errors, HTTP 200
+  throughout.
+- Oldest pool figure in a panel: 170-1,230 s. An opened panel (ANT, 5M) polled three times 12 s apart at 15:30: newest
+  pool figure 55, 68, 81 s old, oldest 781-806 s. **The 30-second target for an opened panel was not being met at that
+  moment**; the likely reason (hypothesis, no diagnostics) is that the hot lane is still held to the pace after the
+  inherited counter. To be re-measured after the midnight reset.
+- CoinGecko-priced share moves between 58 and 82 of 123 from sample to sample; whether that is the cross-check
+  rejecting prices or the price lane being paced cannot be told from outside.
+- Plausibility at 15:30 (US core session): premium/discount against the underlying for 79 assets: median 0.33 %,
+  90th percentile 0.96 %, largest 2.35 % (MUon, Jupiter-priced); CoinGecko-priced and Jupiter-priced assets have the
+  same median (0.33 % and 0.35 %).
+- Response times: asset list 1.4-4.5 s (median about 2.6 s), panels 0.23-0.63 s.
