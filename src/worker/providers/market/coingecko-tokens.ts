@@ -41,6 +41,8 @@ import { JUPITER_MARKET_ID, staleWindows } from './jupiter-tokens';
 import { PartialTokenStatsError, type PoolVolumeIssue, type TokenFallbackReason, type TokenMarketProvider, type TokenMarketStats } from './types';
 
 export const COINGECKO_MARKET_ID = 'market:coingecko';
+/** A dormant token takes a spare slot of a price call from this share of its recheck interval on. */
+const DORMANT_FILL_FROM = 2 / 3;
 
 export const PRIMARY_RULES = {
   /** Both sides of the token's pools, USD: below this the on-chain price is one small pool's last trade. */
@@ -203,8 +205,20 @@ export function createCoinGeckoMarketProvider(deps: CoinGeckoMarketDeps): CoinGe
     const o = onchain.get(mint);
     if (!dormant(o, now) || now - o!.at >= PRIMARY_RULES.dormantRecheckMs) return false;
     const j = lastJupiter.get(mint);
-    return !(j && j.capturedAt > o!.at && (j.volume['5m'] ?? 0) > 0);
+    if (!(j && j.capturedAt > o!.at && (j.volume['5m'] ?? 0) > 0)) return true;
+    // Jupiter shows it trading. That earns one early read; when CoinGecko's answer is still an old trade (it prices the
+    // token from a pool that did not take part), the next one waits for the ordinary recheck.
+    return now - (signalReadAt.get(mint) ?? 0) < PRIMARY_RULES.dormantRecheckMs;
   };
+  /** When a dormant token was last read early on Jupiter's word (see dormantHeld). */
+  const signalReadAt = new Map<string, number>();
+
+  /**
+   * Spare slots of a price call, in order: dormant tokens whose recheck is near (so one call carries a hundred rechecks,
+   * where each coming due alone would cost a call of its own), then the tokens CoinGecko prices now, then the rest.
+   */
+  const fillClass = (o: { price: OnchainTokenPrice | null; at: number }, now: number): number =>
+    !dormant(o, now) ? 1 : now - o.at >= PRIMARY_RULES.dormantRecheckMs * DORMANT_FILL_FROM ? 0 : 2;
 
   /**
    * Read on-chain prices for the batch's tokens that need one. Spare slots take the other tokens CoinGecko can price
@@ -214,10 +228,14 @@ export function createCoinGeckoMarketProvider(deps: CoinGeckoMarketDeps): CoinGe
     const now = deps.now();
     const need = mints.filter((m) => askable(m, now) && now - (onchain.get(m)?.at ?? 0) > PRIMARY_RULES.priceMaxAgeMs && !dormantHeld(m, now));
     if (need.length === 0) return null;
+    for (const m of need) {
+      const o = onchain.get(m);
+      if (dormant(o, now) && now - o!.at < PRIMARY_RULES.dormantRecheckMs) signalReadAt.set(m, now);
+    }
     const inBatch = new Set(need);
     const fill = [...onchain.entries()]
       .filter(([m, o]) => !inBatch.has(m) && o.price?.priceUsd != null && now - o.at > PRIMARY_RULES.priceMaxAgeMs)
-      .sort((a, b) => Number(dormant(a[1], now)) - Number(dormant(b[1], now)) || a[1].at - b[1].at)
+      .sort((a, b) => fillClass(a[1], now) - fillClass(b[1], now) || a[1].at - b[1].at)
       .slice(0, Math.max(0, TOKENS_PER_CALL - need.length))
       .map(([m]) => m);
     const asked = [...need, ...fill].slice(0, TOKENS_PER_CALL);
@@ -228,6 +246,7 @@ export function createCoinGeckoMarketProvider(deps: CoinGeckoMarketDeps): CoinGe
       for (const m of asked) {
         const p = prices.get(m) ?? null;
         onchain.set(m, { price: p, at });
+        if (signalReadAt.has(m) && !dormant(onchain.get(m), at)) signalReadAt.delete(m);
         deps.activity.noteTokenVolume(m, p?.volume24hUsd ?? null, at);
       }
       return null;
@@ -443,6 +462,13 @@ export function createCoinGeckoMarketProvider(deps: CoinGeckoMarketDeps): CoinGe
       // token is asked again, exactly as when a source fails.
       if (unconfirmed.length > 0) throw new PartialTokenStatsError(out, unconfirmed, new Error('no second price confirms the converted CoinGecko price, and Jupiter has no price'));
       return out;
+    },
+
+    // The tokens CoinGecko can price now are the only ones every batch must read: kept in one batch, one price call
+    // (100 tokens) serves them, where two batches each holding some of them cost two calls a cycle.
+    callGroup(mint: string) {
+      const o = onchain.get(mint);
+      return o !== undefined && o.price?.priceUsd != null && !dormant(o, deps.now()) ? 0 : 1;
     },
 
     tradedTokens() {

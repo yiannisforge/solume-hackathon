@@ -419,12 +419,15 @@ export class TokenScheduler {
     const size = this.deps.provider.batchSize;
     if (size <= 1) return { kind: 'info', mints: [pick.e.mint] };
     const wait = this.deps.schedule.batchWaitMs;
-    const byUrgency = (a: Entry, b: Entry) => this.rank(a) - this.rank(b) || a.nextAt - b.nextAt;
+    // A provider may name the tokens that should share a call (CoinGecko: the ones it can price now, so that one price
+    // call carries them all). They go first among the due tokens; which tokens are due, and when, is unchanged.
+    const group = (e: Entry) => this.deps.provider.callGroup?.(e.mint) ?? 0;
+    const byUrgency = (a: Entry, b: Entry) => group(a) - group(b) || this.rank(a) - this.rank(b) || a.nextAt - b.nextAt;
     const regular = [...this.entries.values()].filter((e) => !this.isFiller(e));
     const due = regular.filter((e) => e.nextAt <= now).sort(byUrgency);
     const oldest = Math.min(...due.map((e) => e.nextAt));
     if (due.length < size && now - oldest < wait) return null;
-    const soon = due.length < size ? regular.filter((e) => e.nextAt > now && e.nextAt <= now + wait).sort((a, b) => a.nextAt - b.nextAt) : [];
+    const soon = due.length < size ? regular.filter((e) => e.nextAt > now && e.nextAt <= now + wait).sort((a, b) => group(a) - group(b) || a.nextAt - b.nextAt) : [];
     // Fillers (SOL) never trigger a call. They come after every due token and before the tokens merely fetched early
     // ("soon"), taking a slot that would otherwise refresh a token ahead of its schedule.
     const fillers = [...this.entries.values()].filter((e) => this.isFiller(e) && e.nextAt <= now + wait);

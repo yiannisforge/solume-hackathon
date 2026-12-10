@@ -286,17 +286,21 @@ The Analyst plan allows 500,000 calls a month at up to 500 a minute. Solume keep
   spendable left the cap is zero and every asset is priced by Jupiter, labelled. Reading the counters stays possible
   at any spend: it is what lifts the cap again;
 - a **pace through the day**: at any moment only a share of the cap is spendable — a tenth at 00:00 UTC, the rest
-  released evenly until 24:00 (`pace` in the owner diagnostics). A day that wants more than the cap is slowed a little
-  all day; it can no longer spend the cap by the evening and leave the last hours of the UTC day with nothing;
+  released until 24:00 by the US market's sessions ([`market-pace.ts`](../src/worker/providers/coingecko/market-pace.ts):
+  regular hours 1.6, after-hours 1.3, pre-market 1.2, overnight / weekend / holiday 1; `pace` in the owner
+  diagnostics). The sessions come from the trading calendar Solume already holds, so a holiday is a quiet day and an
+  early close is honoured. A day that wants more than the cap can no longer spend it by the evening and leave the
+  last hours of the UTC day with nothing;
 - **lanes** that stop in order of value as the spend nears what is released so far: discovery and quiet pools at
   85 %, opened panels and cross-checks at 90 %, busy pools at 95 %, prices only at 100 %. Reader-driven refreshes can
   never take more than 15 % of the day;
-- a **reserve per lane** (discovery 8 %, quiet pools 8 %, opened panels 5 %, cross-checks 4 % of what is released):
-  while a lane has spent less than its reserve it may go on past its ceiling, up to 98 %. Busy pools, allowed up to
-  95 %, can therefore never hold the spend above the level at which discovery stops;
-- an **adaptive cadence**: as the spend rises from 72 % to 85 % of what is released, busy pools are read less often
-  (2.5 minutes stretching to at most 10), so on a busy day it is their freshness that gives, not discovery or the
-  quiet pools (`hotStretch` in the owner diagnostics);
+- a **reserve per lane** (opened panels 15 % — the whole of their share —, discovery 8 %, quiet pools 8 %,
+  cross-checks 4 % of what is released): while a lane has spent less than its reserve it may go on past its ceiling,
+  up to 98 %. Busy pools, allowed up to 95 %, can therefore never hold the spend above the level at which discovery
+  stops, and a panel a reader has open keeps its 30-second refresh ahead of background work;
+- **no interval is ever lengthened**: every pool is due at its fixed interval (30 s opened, 2.5 min busy, 20 min
+  quiet). When the budget cannot pay for a due read, the read waits, the panel says so ("refreshed less often for
+  now", `limited` in the activity response) and figures past their age limit are marked stale as before;
 - **pacing**: 2 calls a second, never a burst above 6 — far under the plan's 500 a minute;
 - **429 and failures**: a 429 pauses every lane until CoinGecko's `Retry-After`; repeated failures back off. A failed
   call is not retried at once.
@@ -336,7 +340,7 @@ panels (90 %) were shut until midnight UTC, so nothing could be collected again,
 Seen from the public API (the owner diagnostics were not available): at 23:22 UTC the object restarted on its own
 (for one reading every asset was priced by Jupiter with "multiplier not read yet", a store kept in memory only); no
 pool was collected for the whole hour before midnight; and from 00:00:52 UTC, with the new day's budget, all 67
-CoinGecko-priced assets had their pools within three minutes. The pace, the reserves, the adaptive cadence, the stored state and the panel's wording above are the fix.
+CoinGecko-priced assets had their pools within three minutes. The stored state, the pace, the reserves and the panel's wording above are the fix; the calls that bought nothing were removed at the same time ([COINGECKO_BUDGET_REVIEW.md](COINGECKO_BUDGET_REVIEW.md)).
 
 The first measurement of this run found about 22,900 calls a day: pool calls were going out less than half full and
 the cross-check made one small call per token batch. Both now fill their calls (busy and quiet pools together fell
@@ -423,8 +427,10 @@ The two switches are independent: the provider can run without the panel and the
   100 largest pools by 24h volume are read for a token; the coverage figure is their share of CoinGecko's own total.
 - **The call budget is tight.** Measured idle use is about 15,000 calls a day against a cap of 18,000. Weekday trading
   and readers opening panels add to it; when the cap is reached, discovery and quiet pools stop first, then
-  cross-checks and opened panels, then busy pools, then prices (Jupiter takes over, labelled). Since the pace and the
-  adaptive cadence this shows as busy pools read less often through the day, not as an outage in its last hours. Over a whole month the plan averages 16,100 a day: a month run at the
+  cross-checks and opened panels, then busy pools, then prices (Jupiter takes over, labelled). Since the pace this
+  shows as some reads waiting during the day, with a notice, not as an outage in its last hours. The figures above
+  are from before the review of 10 December 2026 ([COINGECKO_BUDGET_REVIEW.md](COINGECKO_BUDGET_REVIEW.md)), which
+  brought a simulated weekday to about 13,800–14,700. Over a whole month the plan averages 16,100 a day: a month run at the
   cap from its first day is slowed by the plan cap in its last days, so on a paid plan the busy threshold or the
   intervals would need widening.
 - An asset whose pools were never collected says why and until when (`collection` in the activity response): being

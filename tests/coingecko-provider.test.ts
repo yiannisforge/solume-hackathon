@@ -671,11 +671,11 @@ describe('CoinGecko provider: calls and failures', () => {
       expect(await r.one(D)).toMatchObject({ source: JUPITER_MARKET_ID, fallback: 'stale_price', priceUsd: 99.5 });
     }
     expect(r.calls.price.length).toBe(1);
-    // In a call that goes out anyway it rides in a spare slot, after the tokens CoinGecko can price.
+    // In a call that goes out anyway it rides in a spare slot: first, once its recheck is near (so rechecks share calls).
     r.plain(Y);
     r.clock.t = T0 + 11 * M;
     await r.one(Y);
-    expect(r.calls.price.at(-1)).toEqual([Y, X, D]);
+    expect(r.calls.price.at(-1)).toEqual([Y, D, X]);
     expect(r.calls.price.length).toBe(2);
 
     // Jupiter shows it trading (5-minute volume, in an answer newer than CoinGecko's): asked in its very next batch.
@@ -703,6 +703,33 @@ describe('CoinGecko provider: calls and failures', () => {
     await q.one(D);
     expect(q.calls.price.length).toBe(2);
     expect(q.calls.coin.length).toBe(0);
+
+    // Jupiter's word earns one early read. When CoinGecko still answers with the old trade (it prices the token from a
+    // pool that did not take part), the token is not asked every batch: the next read is the ordinary recheck.
+    const s = rig();
+    s.plain(D);
+    s.onchain.set(D, { priceUsd: 100, volume24hUsd: 500, change24hPct: 0, reserveUsd: 50_000, lastTradeAt: T0 - 2 * 60 * M });
+    const trading = (at: number) => s.jupiterRow(D, 99.5, { capturedAt: at, volume: { '5m': 40, '15m': null, '30m': null, '1h': 40, '6h': 45, '24h': 540 } });
+    await s.one(D); // first read
+    s.clock.t = T0 + M;
+    trading(T0 + M);
+    await s.one(D); // this batch's Jupiter answer carries the signal
+    expect(s.calls.price.length).toBe(1);
+    s.clock.t = T0 + 2 * M;
+    trading(T0 + 2 * M);
+    await s.one(D); // the early read
+    expect(s.calls.price.length).toBe(2);
+    for (const dt of [3 * M, 4 * M, 10 * M]) {
+      s.clock.t = T0 + dt;
+      trading(T0 + dt);
+      expect(await s.one(D)).toMatchObject({ source: JUPITER_MARKET_ID, fallback: 'stale_price' });
+    }
+    expect(s.calls.price.length).toBe(2);
+    s.clock.t = T0 + 2 * M + PRIMARY_RULES.dormantRecheckMs;
+    await s.one(D);
+    expect(s.calls.price.length).toBe(3);
+    // The tokens CoinGecko can price now are named as one call group, ahead of the rest.
+    expect([r.provider.callGroup!(X), r.provider.callGroup!(addr('cgp-never-seen')), s.provider.callGroup!(D)]).toEqual([0, 1, 1]);
   });
 
   it('tells the pool collector when Jupiter shows a token trading in the last five minutes', async () => {

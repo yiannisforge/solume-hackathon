@@ -46,8 +46,10 @@ export const LANE_SHARE_MAX: Partial<Record<CallLane, number>> = { watch: 0.15, 
  * A lane's own minimum (share of what is spendable so far): while it has spent less than this it may go on past its
  * ceiling, up to RESERVE_CEILING. Without it busy pools — allowed up to 95 % — would hold the spend above the 85 % at
  * which discovery stops: an asset never collected would then stay uncollected however much of the day is left.
+ * Opened panels are reserved the whole of their own share (LANE_SHARE_MAX): what a reader is looking at keeps its
+ * 30-second refresh ahead of background work, up to the limit that lane always had.
  */
-export const LANE_RESERVE: Partial<Record<CallLane, number>> = { discovery: 0.08, pools_warm: 0.08, watch: 0.05, crosscheck: 0.04 };
+export const LANE_RESERVE: Partial<Record<CallLane, number>> = { discovery: 0.08, pools_warm: 0.08, watch: 0.15, crosscheck: 0.04 };
 /** Reserved work stops here: the rest of what is spendable is the price lane's alone. */
 export const RESERVE_CEILING = 0.98;
 /** Share of the day's cap spendable at 00:00 UTC; the rest becomes spendable until 24:00 UTC, by the pace weights. */

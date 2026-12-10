@@ -296,6 +296,7 @@ describe('CoinGecko call budget', () => {
     const open = () => LANES.filter((l) => budget.allows(l)).sort();
     /** Spend every lane's own reserve of a cap (LANE_RESERVE), so that only the ceilings decide afterwards. */
     const reserves = (cap: number) => {
+      // The watch lane's reserve is its whole share (LANE_SHARE_MAX): once spent, that lane stands at its own cap.
       for (const [lane, share] of Object.entries(LANE_RESERVE)) spend(Math.round(cap * share), lane as CallLane);
     };
     return { clock, budget, spend, open, reserves };
@@ -323,7 +324,7 @@ describe('CoinGecko call budget', () => {
     budget.notePlanRemaining(140_000);
     expect(budget.stats()).toMatchObject({ dailyCap: 18_000, effectiveCap: 5_000, remainingToday: 5_000, plan: { dailyCap: 5_000 } });
     reserves(5_000);
-    spend(4_249 - 1_250);
+    spend(4_249 - 1_750);
     expect(open()).toEqual([...LANES].sort());
     spend(1); // 85 % of the cap in force
     expect(budget.blocked('discovery')).toBe('daily_cap');
@@ -358,12 +359,12 @@ describe('CoinGecko call budget', () => {
 
   it('sheds the least valuable work first as the day’s spend nears the cap', () => {
     const { budget, spend, open, reserves } = make(1_000);
-    // Every lane has had its own reserve (25 % of the cap together): from here only the ceilings decide.
+    // Every lane has had its own reserve (35 % of the cap together): from here only the ceilings decide.
     reserves(1_000);
-    spend(849 - 250);
-    expect(open()).toEqual([...LANES].sort());
+    spend(849 - 350);
+    expect(open()).toEqual(LANES.filter((l) => l !== 'watch').sort());
     spend(1);
-    expect(open()).toEqual(['crosscheck', 'pools_hot', 'price', 'usage', 'watch']);
+    expect(open()).toEqual(['crosscheck', 'pools_hot', 'price', 'usage']);
     expect(budget.blocked('discovery')).toBe('daily_cap');
     spend(50);
     expect(open()).toEqual(['pools_hot', 'price', 'usage']);
@@ -373,7 +374,7 @@ describe('CoinGecko call budget', () => {
     expect(open()).toEqual(['price', 'usage']);
     spend(1);
     expect(open()).toEqual([]);
-    expect(budget.stats()).toMatchObject({ used: 1_000, dailyCap: 1_000, remainingToday: 0, byLane: { price: 750, discovery: 80, pools_warm: 80, watch: 50, crosscheck: 40 } });
+    expect(budget.stats()).toMatchObject({ used: 1_000, dailyCap: 1_000, remainingToday: 0, byLane: { price: 650, discovery: 80, pools_warm: 80, watch: 150, crosscheck: 40 } });
   });
 
   it('caps reader-driven work on its own, and refuses without counting a call', async () => {

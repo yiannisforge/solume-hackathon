@@ -15,6 +15,7 @@
     "lint": "eslint .",
     "test": "vitest run",
     "test:watch": "vitest",
+    "bench:coingecko": "vitest run --config vitest.bench.config.ts",
     "test:badge": "node --test badge/tests/*.test.mjs",
     "badge:zip": "node badge/scripts/build-zip.mjs",
     "badge:vectors": "node badge/scripts/format-vectors.mjs",

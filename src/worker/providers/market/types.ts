@@ -148,6 +148,11 @@ export interface TokenMarketProvider {
   getTokenStats(mints: string[]): Promise<TokenMarketStats[]>;
   /** Tokens beyond the listed assets whose pools the Market Activity collector should keep current (CoinGecko provider). */
   tradedTokens?(): string[];
+  /**
+   * Which due tokens should travel in the same call: lower goes first when a batch is formed (default 0). The CoinGecko
+   * provider puts the tokens it can price now first, so one on-chain price call serves them all instead of two half-used ones.
+   */
+  callGroup?(mint: string): number;
   /** Provider-specific counters for the owner diagnostics (never a secret). */
   diagnostics?(): unknown;
 }
