@@ -65,7 +65,7 @@ Security (public read-only screener, no accounts):
 | S4 | Owner routes: constant-time token comparison, 404 when unset, every owner path covered and re-checked, never cached. Guessing is bounded by token length only (see S1) | `api/access.ts:28-35`, `api/app.ts:122,199,245` | Sound if the token is long |
 | S5 | SQL is bound or built from validated integers and enums; inputs are capped; no caller-controlled URL is fetched; no secret name in the client bundle; the CoinGecko key travels in a header only. A key inside the *path* of `SOLANA_RPC_URL` would not be redacted from logs | `api/schemas.ts`, `lib/http.ts:77-133`, `onchain/rpc.ts:54` | Sound; one caveat |
 
-## 3. Priorities for the five days (proposals, nothing implemented)
+## 3. Priorities for the five days (as first proposed; section 6 records what has since been built)
 
 1. **List response time on the preview** (finding 1). Cheapest first: confirm whether the edge cache can simply be
    switched on for the preview (a variable; whether the Cache API is effective on workers.dev must be tested), then
@@ -89,7 +89,7 @@ Security (public read-only screener, no accounts):
 4. Dashboard, Workers, `solume-preview`, Metrics: CPU time p99 and errors; D1 `solume-preview`: rows read per day.
 5. The CoinGecko developer dashboard's credits used this month, if easier than item 1.
 
-## 5. Proposal: the pace when the counter is above the line (not implemented)
+## 5. Proposal: the pace when the counter is above the line (since implemented, see 6.3; not deployed)
 
 Today's rule: nothing may be spent while the counter is above what the pace has released. Proposed rule: when a
 counter is found above the line (at a restore, or when the cap falls), spread **what is left of the cap over what is
@@ -99,3 +99,103 @@ and on a day that starts at zero the rule is identical to today's. Effect on 10 
 would have continued from 11:47 at roughly the remaining 7,000 calls over 12 hours, with quiet pools and rediscovery
 waiting, instead of everything stopping for three and a half hours. It touches the budget core, so it needs its own
 tests and a benchmark run (a mid-day start scenario) before it is considered for deployment.
+
+## 6. Follow-up, 10 December afternoon (nothing below is deployed)
+
+Each statement is marked **measured** (observed on the preview or in a local run), **tested** (covered by the test
+suite), **simulated** (the consumption benchmark) or **hypothesis** (needs Cloudflare metrics or a deployment to settle).
+
+### 6.1 Memory, CPU and restarts
+
+Measured locally with the real classes under Node 22 (not workerd: V8 pointer compression there may make the real
+figures lower; scheduler maps were not measured):
+
+| Structure | Retained | Note |
+| --- | --- | --- |
+| Price samples, 275 tokens at 55 s | 30.8 MB | about 74 bytes a sample |
+| Price samples, realistic mix (275 + 200 at 5 min + 3,000 at 30 min) | 46.2 MB | every scheduled token is sampled |
+| Underlying minute bars, 120 symbols x 960 | 17.1 MB | about 160 bytes a bar |
+| Pool maps, 1,900 pools | 16.6 MB (18.5 during a pass) | plus about 49 MB of short-lived garbage per 30 s publish |
+| Market Activity state | 3.3 MB | |
+| Constructor seed from `price_series` (275 rows) | 22.6 MB transient, 30 ms | 23-53 MB transient in the larger mixes |
+
+- Realistic steady state is about 85 MB, two thirds of the 128 MB limit; the worst case as specified is about 160 MB.
+  The restart seed and the publish garbage come on top for a moment. So memory pressure is **plausible but not
+  proven**: the pool maps are not duplicated four times as first suspected (`view` exists only with on-chain windows,
+  `staging` only during a pass).
+- The cause of the observed restarts is a **hypothesis** until the Cloudflare logs and the memory percentiles of the
+  Durable Object are read (section 4). No change to these structures is proposed before that.
+- If the metrics confirm pressure, the smallest change is to keep samples in typed arrays (about 16 bytes a sample
+  instead of 74, same values, same accuracy); the constructor load would shrink with it.
+- Subrequests and slow jobs: from source, a tick lasts as long as its slowest job and D1 reads have no time limit; the
+  history pass can issue up to about 1,870 requests in five minutes. Whether Cloudflare counts those against one
+  invocation is a **hypothesis**: the log search for `Too many subrequests` settles it.
+
+### 6.2 Asset list response time
+
+Measured against the preview from a US-East container (Worker ran at IAD, D1 is in western Europe), 10 December:
+
+| Request | Time |
+| --- | --- |
+| `/api/config` | 0.18-0.40 s |
+| `/api/filters` | 0.25-0.30 s |
+| `/api/assets?search=` with no match | 0.38-0.52 s |
+| `/api/assets?search=SPYx` (one or two assets) | 0.64-1.3 s |
+| `/api/assets?limit=50` | 1.2-2.4 s (715 kB, 59 kB compressed) |
+| `/api/assets?limit=1` | not faster than `limit=50` |
+| asset detail / pools / activity | 0.55-0.60 / 0.54-0.75 / 0.26-0.36 s |
+
+- **Measured conclusion:** the time is not the size of the response nor the first database query (an empty search is
+  fast, one row is as slow as fifty). It is the number of sequential backend round trips of one request: the matching
+  query, a live read, the pool rows in sequential chunks of 45, a second live read, sometimes a trends query: five to
+  six, each crossing the Atlantic from a non-European visitor.
+- **Built and tested (not deployed):** `src/worker/api/short-cache.ts` and `live-view.ts`.
+  - The matched assets of a filter and each asset's pool rows are reused for 15 s inside one isolate, identical loads
+    in flight shared. Both are structure written by background jobs (discovery every 15 minutes, stored state every
+    minute). **Every price, volume, LP Score, premium/discount and pool figure still comes from the live service on
+    every request**, so the refresh targets are unchanged.
+  - Pool-row chunks are read in parallel.
+  - `/api/assets` answers with a `Server-Timing` header (`db_match`, `live_headline`, `db_pools`, `live_page`,
+    `db_trends`, `total`), so after the next deployment the stage times are measured, not inferred.
+  - Bounded: 200 filters and 4,000 assets at most, oldest dropped; a failed read is not kept. Tests:
+    `tests/short-cache.test.ts`.
+- **Expected effect (hypothesis until deployed):** a warm request drops from five or six round trips to two live
+  reads, both inside the Worker's own region. Whether that reaches 500 ms depends on where the Durable Object lives
+  relative to the visitor.
+- **Market Intelligence is not affected:** the activity route does not use this cache, and opened-panel priority is
+  recorded by that route on every poll.
+- **Open, needs a decision or a fact from Cloudflare:**
+  - The preview runs with `EDGE_CACHE=off`. With it on, the list is served from the edge for 5 s (`EDGE_TTL.live`).
+    Whether the Cache API stores anything on a `workers.dev` hostname is unverified (the documentation could not be
+    read from this environment); a check after a deployment is one request: the second response within 5 s should
+    carry `x-solume-cache: hit`.
+  - Smart Placement would run the Worker next to D1 and the Durable Object. Hypothesis only; it changes the wrangler
+    configuration, so it is listed for approval rather than done.
+  - Not done on purpose: trimming the response (the universe maps are used by the page) and merging the two live reads
+    (a larger change to the ranking path; to be judged from the `Server-Timing` figures).
+
+### 6.3 Budget: counter above the pace line (implemented and tested, commit `3b7f79a`)
+
+- When the counter is found at least 1 % of the cap (20 calls minimum) above the released line, the pace is measured
+  from that point: the remaining cap over the remaining day, with the same lead. At most three times a day, stored
+  with the counter. The daily cap, the plan cap, the lane ceilings and reserves are checked as before, in absolute
+  terms.
+- **Tested** (`tests/coingecko-pace-inherit.test.ts`, 11 cases): deployment at 11:47 onto 11,000 used calls collects
+  at once and ends the day under 18,000; restart keeps the same base; rollback and return; cap reductions of 3 % and
+  20 %; a trading surge (no re-base, prices never held); a slowly creeping counter under a tiny cap (no re-base).
+- **Simulated** (benchmark re-run on the new code): ordinary days are unchanged: weekday 13,647 calls, with three
+  restarts 14,342, the same as before the change.
+
+### 6.4 Security (implemented and tested, commit `9444c15`)
+
+- Rate limits and the opened-panel visitor key use the /64 network of an IPv6 address, not the single address.
+- An unhandled error answers `Internal error` outside development; the text stays in the logs.
+- RPC and HTTP error text has endpoint URLs reduced to scheme and host, and query strings removed, before it is logged
+  or shown in diagnostics.
+
+### 6.5 Live observations, 10 December
+
+- 11:47-13:01 UTC (**measured**, public API, every five minutes): every asset priced by Jupiter with fallback reason
+  `budget`; sampled panels `pending` / `allowance`; no errors; asset list 1.4-2.7 s.
+- 13:06 UTC (**measured**): CoinGecko prices returned for 70 of 122 assets, earlier than the 15:20 the panels
+  reported; panels still pending (they need a discovery pass first).

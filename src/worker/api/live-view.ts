@@ -10,6 +10,7 @@
  * data (pool identity, DEX, type, bin/tick, configured fee, creation time) comes from D1 and is never erased by a
  * missing live value.
  */
+import { ShortCache } from './short-cache';
 import type { AssetListItem, AssetListResponse, AssetPoolsResponse, SolReferenceView, BestLpView, LpBestQuoteView, LpBestView, LpVenueView, PoolMetricView, PoolEnrichmentView, PoolView, SparkPoint, VenueView, VolumeSplitView } from '../../shared/api-types';
 import { LP_MIN_UNIVERSE_POOLS, LP_VENUES, MIN_SCORE_LIQUIDITY_USD, bestAmongVenues, type BestPool, type LpRankingState } from '../../shared/lp-score';
 import { NOT_MONITORED_REASON } from '../../shared/venues';
@@ -58,6 +59,50 @@ export function underlyingFallback(m: UnderlyingMapping, reason: UnderlyingUnava
 
 /** Headline tokens kept live per list request (all assets with markets fit; "include all" is capped). */
 const MAX_LIVE_TOKENS = 400;
+
+/**
+ * How long the asset list reuses what it read from D1 about structure: which assets match a filter, and an asset's
+ * pool rows. Both change only when a background job writes (discovery every 15 minutes, stored state every minute),
+ * and neither is shown as a current value: every price, volume, score and pool figure of the response comes from the
+ * live service on each request. Without this every poll repeats three to five database round trips.
+ */
+export const STRUCTURE_TTL_MS = 15_000;
+const matchedCache = new ShortCache<AssetWithRanking[]>(STRUCTURE_TTL_MS, 200);
+/** `null`: the asset has no eligible pool rows (remembered too, or every request would ask again). */
+const poolRowsCache = new ShortCache<PoolWithStateRow[] | null>(STRUCTURE_TTL_MS, 4_000);
+/** For tests: forget everything held. */
+export function clearStructureCache(): void {
+  matchedCache.clear();
+  poolRowsCache.clear();
+}
+
+/** Pool rows per asset: held rows reused, the rest read in parallel chunks (one round trip's wait, not one per chunk). */
+async function poolRowsByAsset(db: D1Database, mints: readonly string[], now: number, cache: boolean): Promise<Map<string, PoolWithStateRow[]>> {
+  if (!cache) return eligiblePoolsByAsset(db, [...mints]);
+  const out = new Map<string, PoolWithStateRow[]>();
+  const missing: string[] = [];
+  for (const m of new Set(mints)) {
+    const held = poolRowsCache.peek(m, now);
+    if (held) {
+      const rows = await held;
+      if (rows) out.set(m, rows);
+    } else missing.push(m);
+  }
+  const parts: string[][] = [];
+  for (let i = 0; i < missing.length; i += 45) parts.push(missing.slice(i, i + 45));
+  const loaded = await Promise.all(parts.map((part) => eligiblePoolsByAsset(db, part)));
+  parts.forEach((part, i) => {
+    for (const m of part) {
+      const rows = loaded[i]!.get(m) ?? null;
+      if (rows) out.set(m, rows);
+      void poolRowsCache.get(m, now, () => Promise.resolve(rows));
+    }
+  });
+  return out;
+}
+
+/** Milliseconds spent in each step of one asset-list request (the Server-Timing header). */
+export type ListTimings = Record<string, number>;
 /** The longest a stored token volume still orders an asset outside the live response: the window's own length. */
 const STORED_VOLUME_MAX_AGE_MS: Record<Timeframe, number> = { '5m': 5 * 60_000, '15m': 15 * 60_000, '30m': 30 * 60_000, '1h': 3_600_000, '6h': 6 * 3_600_000, '24h': 24 * 3_600_000 };
 
@@ -629,8 +674,20 @@ export async function listAssetsLive(
   config: AppConfig,
   now: number,
   persist: (live: LiveResponse, rows: Map<string, PoolWithStateRow[]>) => void,
+  timings: ListTimings = {},
 ): Promise<AssetListResponse> {
-  const matched = await matchingAssets(db, q, now, config);
+  const timed = async <T>(name: string, work: Promise<T>): Promise<T> => {
+    const t0 = Date.now();
+    try {
+      return await work;
+    } finally {
+      timings[name] = (timings[name] ?? 0) + (Date.now() - t0);
+    }
+  };
+  // Tests change the database between requests and expect to see it at once.
+  const cache = config.environment !== 'test';
+  const { timeframe: _tf, sort: _sort, direction: _direction, limit: _limit, offset: _offset, minFees: _minFees, ...filters } = q;
+  const matched = await timed('db_match', cache ? matchedCache.get(JSON.stringify([filters, config.dexes, config.liveDexScope]), now, () => matchingAssets(db, q, now, config)) : matchingAssets(db, q, now, config));
   const tf = q.timeframe;
   // The reader's DEX selection among the DEXes switched on (a sleeping DEX in the URL selects nothing).
   const dexes = parseDexParam(q.dex.join(','), config.dexes);
@@ -648,7 +705,7 @@ export async function listAssetsLive(
   const feeFloor = q.minFees > 0 ? q.minFees : null;
   // The matched universe's pools (MIN LP FEES needs them all) and each page asset's pools: read from D1 once per
   // request, reused if the live reads below have to be repeated.
-  const universeRows: Map<string, PoolWithStateRow[]> | null = feeFloor !== null ? await eligiblePoolsByAsset(db, matched.filter((r) => (r.pool_count ?? 0) > 0).map((r) => r.mint)) : null;
+  const universeRows: Map<string, PoolWithStateRow[]> | null = feeFloor !== null ? await timed('db_pools', poolRowsByAsset(db, matched.filter((r) => (r.pool_count ?? 0) > 0).map((r) => r.mint), now, cache)) : null;
   const pageRowsCache = new Map<string, PoolWithStateRow[]>();
 
   // Two live reads per page: the headline (sort keys, rankings, filters over every match) and the page (its pools,
@@ -663,7 +720,7 @@ export async function listAssetsLive(
   let poolQualifies: (p: Pick<PoolWithStateRow, 'address' | 'dex_id' | 'quote_kind'>) => boolean = () => true;
   for (let attempt = 0; attempt < 3; attempt++) {
     // SOL rides along in the same read: the display-currency reference comes from the snapshot the page is built from.
-    headline = await liveService.request({ tf, tokens: [...tokenMints, WSOL_MINT], assets: [], mode: 'visible', dexes: [...scopeDexes], ...minFees });
+    headline = await timed('live_headline', liveService.request({ tf, tokens: [...tokenMints, WSOL_MINT], assets: [], mode: 'visible', dexes: [...scopeDexes], ...minFees }));
 
     // 1b. Minimum LP fees (selected timeframe, LP-attributable, live): an asset stays only with a matching pool (selected
     //     DEX and quote) whose fees reach the floor. Pools without a fee figure never qualify; nothing is estimated here.
@@ -690,7 +747,7 @@ export async function listAssetsLive(
     //    underlyings are requested in the same call (their divergence uses the same token snapshot).
     const withPools = page.filter((r) => (r.pool_count ?? 0) > 0).map((r) => r.mint);
     const missing = withPools.filter((m) => !pageRowsCache.has(m) && !universeRows?.has(m));
-    if (missing.length > 0) for (const [m, rs] of await eligiblePoolsByAsset(db, missing)) pageRowsCache.set(m, rs);
+    if (missing.length > 0) for (const [m, rs] of await timed('db_pools', poolRowsByAsset(db, missing, now, cache))) pageRowsCache.set(m, rs);
     const loadedRows = new Map(withPools.map((m) => [m, universeRows?.get(m) ?? pageRowsCache.get(m) ?? []]));
     // A sleeping DEX's pools are not part of the card (rows, DEX volume split, totals); other DEXes' structure stays.
     rowsByAsset = new Map([...loadedRows].map(([m, rs]) => [m, rs.filter((p) => !asleep(p.dex_id, config))]));
@@ -698,7 +755,7 @@ export async function listAssetsLive(
     // The page's own request also carries the timeframe highs / lows of its assets (on-chain and underlying).
     live =
       page.length > 0
-        ? await liveService.request({
+        ? await timed('live_page', liveService.request({
             tf,
             tokens: page.map((r) => r.mint),
             assets: withPools.map((m) => liveRequestAsset(m, rowsByAsset.get(m)!, config)),
@@ -707,7 +764,7 @@ export async function listAssetsLive(
             dexes: [...scopeDexes],
             ranges: true,
             ...minFees,
-          })
+          }))
         : headline;
     if (sameSnapshot(headline, live, page.map((r) => r.mint))) break;
   }
@@ -757,7 +814,7 @@ export async function listAssetsLive(
   // The page's price trends, windowed to the live service's clock like every other value of the response.
   // The page's price trends: the live service's own samples (the same ones behind the headline price and the on-chain
   // highs / lows); stored series only for tokens it holds none for (e.g. right after a restart, before seeding).
-  const sparklines = await trendsFor(db, live, page.map((r) => r.mint), tf, t);
+  const sparklines = await timed('db_trends', trendsFor(db, live, page.map((r) => r.mint), tf, t));
   return {
     timeframe: tf,
     generatedAt: t,

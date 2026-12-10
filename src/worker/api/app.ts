@@ -294,7 +294,12 @@ export function createApp(opts: AppOptions = {}) {
   app.get('/api/assets', (c) =>
     cached(c, EDGE_TTL.live, CACHE_PARAMS.assets, async () => {
       const q = parse(assetListQuery, query(c));
-      return c.json(await listAssetsLive(c.env.DB, liveFor(c.env), q, c.get('config'), Date.now(), noPersist));
+      // Where the request's time went (database reads, the two live reads), for the browser's network panel.
+      const timings: Record<string, number> = {};
+      const started = Date.now();
+      const body = await listAssetsLive(c.env.DB, liveFor(c.env), q, c.get('config'), Date.now(), noPersist, timings);
+      c.header('server-timing', [...Object.entries(timings), ['total', Date.now() - started] as const].map(([k, ms]) => `${k};dur=${ms}`).join(', '));
+      return c.json(body);
     }),
   );
 
