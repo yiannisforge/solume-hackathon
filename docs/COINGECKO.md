@@ -330,10 +330,13 @@ state older than 24 hours is not used.
 
 **What went wrong on 9 December 2026.** At 22:38 UTC every asset's panel on the hackathon deployment read "Collecting
 from CoinGecko…" and stayed so. Measured from outside (14 assets across the catalogue, the busiest included, each
-polled twice while "opened"): all `pending`, while CoinGecko prices were still being served. The explanation that fits
-(the owner diagnostics were not available for the investigation): the collector held its state in memory only; the
-object had restarted after the day's spend had passed 90 % of the cap; discovery (85 %) and opened panels (90 %) were
-shut until midnight UTC, so nothing could be collected again, and the panel's text gave no reason. The pace, the reserves, the adaptive cadence, the stored state and the panel's wording above are the fix.
+polled twice while "opened"): all `pending`, while CoinGecko prices were still being served. The collector held its state in
+memory only; the object had restarted after the day's spend had passed 90 % of the cap; discovery (85 %) and opened
+panels (90 %) were shut until midnight UTC, so nothing could be collected again, and the panel's text gave no reason.
+Seen from the public API (the owner diagnostics were not available): at 23:22 UTC the object restarted on its own
+(for one reading every asset was priced by Jupiter with "multiplier not read yet", a store kept in memory only); no
+pool was collected for the whole hour before midnight; and from 00:00:52 UTC, with the new day's budget, all 67
+CoinGecko-priced assets had their pools within three minutes. The pace, the reserves, the adaptive cadence, the stored state and the panel's wording above are the fix.
 
 The first measurement of this run found about 22,900 calls a day: pool calls were going out less than half full and
 the cross-check made one small call per token batch. Both now fill their calls (busy and quiet pools together fell
