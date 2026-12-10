@@ -350,7 +350,7 @@ session (14:30–21:00 UTC), after-hours and the first hours after midnight UTC.
 | Remaining allowance, CoinGecko's own counters | `budget.remainingToday`, `account` | Never 0; monthly projection under 500,000 |
 | Panel availability and freshness | 3 busiest assets polled as an open panel, 5M / 15M / 1H | `ok` ≥ 99 %; 5M current ≥ 99 %; stale only after a restart |
 | Opened-panel refresh | age of the panel's oldest figure | p95 ≤ 45 s while the share lasts |
-| State save and restore, restarts | diagnostics uptime dropping; `restoredAt`; log lines `activity.state_restored`, `activity.state_saved` | After a restart panels stay `ok` and the oldest-figure age continues |
+| State save and restore, restarts | diagnostics uptime dropping; `restoredAt`; log lines `activity.state_restored`, and `activity.state_restore_failed` / `activity.state_save_failed` (must not appear) | After a restart panels stay `ok` and the oldest-figure age continues |
 | Prices and volume | list price against Jupiter at the same moment (`--jupiter`); fallback reasons counted | CoinGecko-priced within 1 %; dormant tokens labelled stale price, on Jupiter |
 | Response times, errors | every request timed; HTTP status; `budget.failedAttempts`; Workers logs for `error` | List p95 under 2 s; no 5xx |
 | Midnight UTC | the rounds either side of 00:00 | Counters reset, pace restarts at 10 %, panels stay `ok` |
