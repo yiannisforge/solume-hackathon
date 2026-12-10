@@ -88,3 +88,14 @@ Security (public read-only screener, no accounts):
    time (p50 / p99), errors by type, storage read / write units and stored bytes.
 4. Dashboard, Workers, `solume-preview`, Metrics: CPU time p99 and errors; D1 `solume-preview`: rows read per day.
 5. The CoinGecko developer dashboard's credits used this month, if easier than item 1.
+
+## 5. Proposal: the pace when the counter is above the line (not implemented)
+
+Today's rule: nothing may be spent while the counter is above what the pace has released. Proposed rule: when a
+counter is found above the line (at a restore, or when the cap falls), spread **what is left of the cap over what is
+left of the day** by the same session weights, from that moment, and remember that moment with the stored counter so
+a later restart does not grant it twice. The day still cannot end early, the cap and every lane limit are unchanged,
+and on a day that starts at zero the rule is identical to today's. Effect on 10 December: prices and busy pools
+would have continued from 11:47 at roughly the remaining 7,000 calls over 12 hours, with quiet pools and rediscovery
+waiting, instead of everything stopping for three and a half hours. It touches the budget core, so it needs its own
+tests and a benchmark run (a mid-day start scenario) before it is considered for deployment.
