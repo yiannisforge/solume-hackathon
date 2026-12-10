@@ -267,6 +267,40 @@ state them exactly; `npx wrangler deploy --dry-run` with your preview flags prin
 use without deploying, and that output should be checked against production's before the real deploy. The preview worker (`solume-preview`) is deployed with a configuration that is
 not in the repository; `<preview>` below stands for the flags you deploy it with (its own config file or name).
 
+### Recovering the preview configuration (10 December, 10:05 UTC)
+
+Searched: this repository (every branch), the private development repository on GitHub (last pushed 2 December,
+every branch: only the production worker `solume`), the container's Wrangler state. Not found anywhere: the preview's
+Wrangler config, commit `68f9a0d` (a local commit id; no id here or on GitHub matches) and version `2495a4fa`. No
+Cloudflare credential and no folder of the original machine is available to this session. So the following is
+**not verified** and must come from the machine the preview was deployed from, with these read-only commands
+(`<cfg>` = the preview's config file, or replace `--config <cfg>` by the flags it was deployed with):
+
+```
+git log -1 --format='%h %ad %s' 68f9a0d                      # what the recorded commit was
+ls wrangler*.json* wrangler*.toml; git status --short         # the preview config and anything uncommitted
+npx wrangler whoami                                           # account
+npx wrangler deployments list --name solume-preview           # current version = rollback target
+npx wrangler versions list --name solume-preview
+npx wrangler d1 list                                          # the preview database is not b36c3401-… (production)
+npx wrangler secret list --name solume-preview                # names only
+npx wrangler deploy --config <cfg> --dry-run                  # prints name, bindings, variables; deploys nothing
+```
+
+The dry run must show: name `solume-preview` (not `solume`); `DB` bound to a database other than production's
+`b36c3401-58b1-4b07-b692-510e6bf3424a`; `LIVE` → `LiveMarket` (a Durable Object namespace belongs to its worker, so a
+different worker name is a different namespace); the three rate limiters; no route and no custom domain (workers.dev
+only); `TOKEN_MARKET_PROVIDER` `coingecko`, `MARKET_ACTIVITY` `on`, `UNDERLYING_MARKET_DATA` `on`, `HELIUS_LANE`
+`on`; and the same Durable Object migration tag (`v1-live-market`) as is already applied, so the deploy creates
+nothing. This repository's own dry run (production config, nothing deployed) builds and lists exactly those binding
+names (**measured**, 1,003 KiB upload); this change adds no binding, variable, secret or migration.
+
+Observed on the preview from outside (**measured**): Meteora only, CoinGecko with Jupiter fallback, Market
+Intelligence on, underlying data and Helius on, owner routes closed (401), `x-solume-cache: off` on `/api/config`.
+The CoinGecko allowance left today and this month is only readable through the owner diagnostics.
+
+Before:
+
 Before:
 
 1. Final approval from you; branch `claude/funny-newton-g217q4` at the reviewed commit; `npm run check` green.
@@ -302,3 +336,23 @@ its old rate, or errors appear in the logs.
   budget counter's stored format is unchanged, and D1 is untouched. The old code then rediscovers every asset once,
   as it did after every deploy (≈ 360 calls).
 - Rolling forward again later is safe: a stored state older than 24 hours is discarded, a newer one is used.
+
+## 10. Live validation after the preview deployment
+
+`node scripts/preview-monitor.mjs --url=https://solume-preview.yjc-1994.workers.dev --interval=300 --hours=30
+--panels=3 --jupiter --out=monitor.jsonl`, with `ADMIN_TOKEN` in the environment for the owner figures. Read-only;
+one JSON line per round and a summary. Started before 13:00 UTC it covers the US pre-market, the whole regular
+session (14:30–21:00 UTC), after-hours and the first hours after midnight UTC.
+
+| What | How it is read | Pass |
+|---|---|---|
+| CoinGecko calls by lane and endpoint | diagnostics `budget.byLane` / `byEndpoint`, every 5 min | Weekday total 13,600–16,500; price ≈ 2,700; no lane refused outside a surge |
+| Remaining allowance, CoinGecko's own counters | `budget.remainingToday`, `account` | Never 0; monthly projection under 500,000 |
+| Panel availability and freshness | 3 busiest assets polled as an open panel, 5M / 15M / 1H | `ok` ≥ 99 %; 5M current ≥ 99 %; stale only after a restart |
+| Opened-panel refresh | age of the panel's oldest figure | p95 ≤ 45 s while the share lasts |
+| State save and restore, restarts | diagnostics uptime dropping; `restoredAt`; log lines `activity.state_restored`, `activity.state_saved` | After a restart panels stay `ok` and the oldest-figure age continues |
+| Prices and volume | list price against Jupiter at the same moment (`--jupiter`); fallback reasons counted | CoinGecko-priced within 1 %; dormant tokens labelled stale price, on Jupiter |
+| Response times, errors | every request timed; HTTP status; `budget.failedAttempts`; Workers logs for `error` | List p95 under 2 s; no 5xx |
+| Midnight UTC | the rounds either side of 00:00 | Counters reset, pace restarts at 10 %, panels stay `ok` |
+
+After 24 hours the figures go into this document as measured, beside the simulated ones.
