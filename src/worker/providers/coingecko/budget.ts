@@ -54,6 +54,10 @@ export const LANE_RESERVE: Partial<Record<CallLane, number>> = { discovery: 0.08
 export const RESERVE_CEILING = 0.98;
 /** Share of the day's cap spendable at 00:00 UTC; the rest becomes spendable until 24:00 UTC, by the pace weights. */
 export const PACE_LEAD = 0.1;
+/** A counter this far above the released line (share of the cap, and calls) is re-based; at most this often per UTC day. */
+export const REBASE_MIN_SHARE = 0.01;
+export const REBASE_MIN_CALLS = 20;
+export const REBASE_MAX = 3;
 const DAY_MS = 86_400_000;
 /** The pace weights are read in steps of this length, and re-read this often (the trading calendar may arrive late). */
 const PACE_STEP_MS = 5 * 60_000;
@@ -82,6 +86,14 @@ export interface CallBudgetState {
   used: number;
   byLane: Partial<Record<CallLane, number>>;
   byEndpoint: Record<string, number>;
+  /**
+   * Set when the counter was found above what the pace had released (a deployment or restart onto a counter run up
+   * without pacing, or the cap falling during the day): from that moment the pace spreads what is LEFT of the cap over
+   * what is left of the day, instead of holding every lane until the original line catches up. `used` and `byLane` are
+   * the counters at that moment, `released` the share of the day's weight that lay before it. Stored with the counter,
+   * so a restart continues the same line and is not given a second start.
+   */
+  base?: { at: number; used: number; byLane: Partial<Record<CallLane, number>>; released: number; times?: number };
 }
 
 /** The plan's own counters, as last read from CoinGecko, and the daily cap they allow. */
@@ -234,8 +246,11 @@ export class CallBudget {
   private whenReleased(share: number): number | null {
     const now = this.now();
     const dayStart = Math.floor(now / DAY_MS) * DAY_MS;
-    const need = (share - this.paceLead) / (1 - this.paceLead);
+    let need = (share - this.paceLead) / (1 - this.paceLead);
     if (!Number.isFinite(need) || need >= 1) return null;
+    // After a re-base the share is of the remaining day's weight: back to a share of the whole day's.
+    const b = this.state.base;
+    if (b) need = b.released + Math.max(0, need) * (1 - b.released);
     if (need <= 0) return dayStart;
     const c = this.curve(now);
     let i = 0;
@@ -244,11 +259,60 @@ export class CallBudget {
     return Math.ceil(dayStart + (i + (span > 0 ? (need - c[i]!) / span : 0)) * PACE_STEP_MS);
   }
 
+  /** The share of the day's weight that lies before `now` (0 at 00:00 UTC, 1 at the day's end). */
+  private releasedWeight(now: number): number {
+    if (!this.paceWeight) return (now % DAY_MS) / DAY_MS;
+    const c = this.curve(now);
+    const x = (now % DAY_MS) / PACE_STEP_MS;
+    const i = Math.min(c.length - 2, Math.floor(x));
+    return c[i]! + (c[i + 1]! - c[i]!) * (x - i);
+  }
+
+  /**
+   * What the pace measures: the counters, the cap and the released share, counted from the day's start or, after a
+   * re-base (CallBudgetState.base), from the moment of the re-base: calls made since, the cap that was left then, and
+   * the share of the REMAINING day's weight that has passed since (with the same lead).
+   */
+  private frame(): { used: number; cap: number; share: number; mine: (lane: CallLane) => number } {
+    const cap = this.effectiveCap();
+    const b = this.state.base;
+    if (!b) return { used: this.state.used, cap, share: this.paceShare(), mine: (lane) => this.state.byLane[lane] ?? 0 };
+    const rest = 1 - b.released;
+    const passed = rest > 0 ? Math.min(1, Math.max(0, (this.releasedWeight(this.now()) - b.released) / rest)) : 1;
+    return {
+      used: Math.max(0, this.state.used - b.used),
+      cap: Math.max(0, cap - b.used),
+      share: this.paceLead + (1 - this.paceLead) * passed,
+      mine: (lane) => Math.max(0, (this.state.byLane[lane] ?? 0) - (b.byLane[lane] ?? 0)),
+    };
+  }
+
+  /**
+   * The counter is at or above everything the pace has released: no lane's own spending can do that (the lower lanes
+   * stop below the line and prices cannot outrun it), so it was inherited or the cap fell. Holding every lane until
+   * the line catches up would stop prices and collection for hours with allowance left; instead the pace starts again
+   * from here over what is left. The day's cap, the plan cap and every lane's limits are unchanged, and the day still
+   * cannot be spent before it ends.
+   */
+  private rebase(): void {
+    if (this.paceLead >= 1) return;
+    const f = this.frame();
+    // Only a real jump counts (1 % of the cap, at least 20 calls): a counter creeping up to the line call by call is
+    // the pace doing its work and must go on waiting. At most REBASE_MAX times a day, so the lead cannot be re-granted
+    // over and over.
+    const times = this.state.base?.times ?? 0;
+    if (f.cap <= 0 || times >= REBASE_MAX || f.used - f.cap * f.share < Math.max(REBASE_MIN_CALLS, this.effectiveCap() * REBASE_MIN_SHARE)) return;
+    const now = this.now();
+    this.state.base = { at: now, used: this.state.used, byLane: { ...this.state.byLane }, released: this.releasedWeight(now), times: times + 1 };
+    this.dirty = true;
+  }
+
   /** The day's spend as a share of what is spendable so far (1 = at the line; above 0.85 the lowest lanes wait). */
   load(): number {
     this.roll();
-    const line = this.effectiveCap() * this.paceShare();
-    return line > 0 ? this.state.used / line : Number.POSITIVE_INFINITY;
+    const f = this.frame();
+    const line = f.cap * f.share;
+    return line > 0 ? f.used / line : Number.POSITIVE_INFINITY;
   }
 
   /** Why a lane may not start a call right now; null = it may. Never waits, never counts. */
@@ -264,13 +328,15 @@ export class CallBudget {
     // Against the whole day: nothing the rest of the day could still release would let this lane go on.
     if (this.state.used >= cap * LANE_CEILING[lane] && (reserve === undefined || mine >= cap * reserve || this.state.used >= cap * RESERVE_CEILING)) return 'daily_cap';
     if (own !== undefined && mine >= this.dailyCap * own) return 'lane_cap';
-    // Against what is released so far.
-    const line = cap * this.paceShare();
+    // Against what is released so far (counted from the re-base, if the counter was once found above the line).
+    this.rebase();
+    const f = this.frame();
+    const line = f.cap * f.share;
     // A lane with a share of its own has that share released through the day like everything else: reader-driven
     // work can spend, at any moment, only its share of what is released so far — never the whole day's by the afternoon.
-    if (own !== undefined && mine >= line * own) return 'pace';
-    if (this.state.used < line * LANE_CEILING[lane]) return null;
-    if (reserve !== undefined && mine < line * reserve && this.state.used < line * RESERVE_CEILING) return null;
+    if (own !== undefined && f.mine(lane) >= line * own) return 'pace';
+    if (f.used < line * LANE_CEILING[lane]) return null;
+    if (reserve !== undefined && f.mine(lane) < line * reserve && f.used < line * RESERVE_CEILING) return null;
     return 'pace';
   }
 
@@ -285,12 +351,13 @@ export class CallBudget {
     if (reason === 'paused') return this.limiter.paused(now);
     const dayStart = Math.floor(now / DAY_MS) * DAY_MS;
     if (reason !== 'pace' || this.paceLead >= 1) return dayStart + DAY_MS;
-    const cap = this.effectiveCap();
+    const f = this.frame();
+    const cap = f.cap;
     const reserve = LANE_RESERVE[lane];
-    const mine = this.state.byLane[lane] ?? 0;
+    const mine = f.mine(lane);
     // The smallest released share at which either rule above lets the lane through.
-    let share = this.state.used / (cap * LANE_CEILING[lane]);
-    if (reserve !== undefined) share = Math.min(share, Math.max(mine / (cap * reserve), this.state.used / (cap * RESERVE_CEILING)));
+    let share = f.used / (cap * LANE_CEILING[lane]);
+    if (reserve !== undefined) share = Math.min(share, Math.max(mine / (cap * reserve), f.used / (cap * RESERVE_CEILING)));
     const own = LANE_SHARE_MAX[lane];
     if (own !== undefined) share = Math.max(share, mine / (cap * own));
     const at = Number.isFinite(share) ? this.whenReleased(share) : null;
@@ -353,7 +420,8 @@ export class CallBudget {
       effectiveCap: this.effectiveCap(),
       plan: this.plan ? { ...this.plan } : null,
       remainingToday: Math.max(0, this.effectiveCap() - this.state.used),
-      pace: { share: this.paceShare(), spendable: Math.floor(this.effectiveCap() * this.paceShare()), load: Number.isFinite(this.load()) ? this.load() : -1 },
+      // spendable: the counter value up to which the pace lets the top lane spend right now.
+      pace: { share: this.frame().share, spendable: Math.floor((this.state.base?.used ?? 0) + this.frame().cap * this.frame().share), load: Number.isFinite(this.load()) ? this.load() : -1 },
       refused: { ...this.refused },
       failedAttempts: this.failedAttempts,
       lastSuccessAt: this.lastSuccessAt,
@@ -363,7 +431,8 @@ export class CallBudget {
 
   /** The day's counters, for the owner's storage. */
   snapshot(): CallBudgetState {
-    return { day: this.state.day, used: this.state.used, byLane: { ...this.state.byLane }, byEndpoint: { ...this.state.byEndpoint } };
+    const b = this.state.base;
+    return { day: this.state.day, used: this.state.used, byLane: { ...this.state.byLane }, byEndpoint: { ...this.state.byEndpoint }, ...(b ? { base: { ...b, byLane: { ...b.byLane } } } : {}) };
   }
 
   /** True once since the last call when the counters changed (the owner then persists snapshot()). */
@@ -378,5 +447,10 @@ export class CallBudget {
     this.roll();
     if (!stored || typeof stored !== 'object' || stored.day !== this.state.day || !Number.isFinite(stored.used) || stored.used <= this.state.used) return;
     this.state = { day: stored.day, used: Math.max(0, Math.floor(stored.used)), byLane: { ...(stored.byLane ?? {}) }, byEndpoint: { ...(stored.byEndpoint ?? {}) } };
+    const b = stored.base;
+    // A re-base made before the restart continues; one that cannot be read is made again at the first call.
+    if (b && Number.isFinite(b.at) && Number.isFinite(b.used) && Number.isFinite(b.released) && b.used >= 0 && b.used <= this.state.used && b.released >= 0 && b.released < 1 && utcDay(b.at) === stored.day) {
+      this.state.base = { at: b.at, used: Math.floor(b.used), byLane: { ...(b.byLane ?? {}) }, released: b.released, times: Number.isFinite(b.times) ? Math.max(1, Math.floor(b.times!)) : 1 };
+    }
   }
 }

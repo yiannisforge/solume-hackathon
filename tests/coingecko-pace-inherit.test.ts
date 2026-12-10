@@ -3,12 +3,12 @@
  *
  * 10 December 2026: the paced code was deployed at 11:47 UTC onto a counter the unpaced code had run up since
  * midnight. The counter was above the pace line, so every lane was held, prices included, and Market Intelligence
- * (which also started without stored state) stayed empty for about three and a half hours. The day benchmark never
- * showed it because every scenario started at 00:00 with a counter of zero.
+ * (which also started without stored state) stayed empty for hours. The day benchmark never showed it because every
+ * scenario started at 00:00 with a counter of zero.
  *
- * These tests pin how the budget behaves in that situation and in the two others that can put the counter above the
- * line (a surge in demand; the effective cap falling during the day), so that the behaviour is known and any change
- * to it is deliberate. Where the present behaviour is a weakness, the test says so in its name.
+ * The budget now re-bases: a counter found well above the line is taken as the new starting point and what is LEFT
+ * of the cap is spread over what is left of the day. These tests cover the deployment, a rollback and return, a
+ * restart, a falling cap, a surge, and that none of it lets the day or the cap be overspent.
  */
 import { describe, expect, it } from 'vitest';
 import { CallBudget, type CallLane } from '../src/worker/providers/coingecko/budget';
@@ -31,27 +31,93 @@ describe('a counter inherited above the pace line (the deployment of 10 December
   // What the unpaced code had plausibly spent by 11:47 UTC: about 11,000 of 18,000.
   const inherited = { day: day(), used: 11_000, byLane: { price: 2_000, pools_hot: 5_300, pools_warm: 1_600, discovery: 1_500, crosscheck: 200, watch: 400 }, byEndpoint: {} };
 
-  it('WEAKNESS: every lane is held, prices included, for hours; nothing is lost and each lane says when it resumes', () => {
+  /** Unlimited demand in every lane from `from` to midnight, minute by minute; returns what happened. */
+  function runOut(r: ReturnType<typeof rig>, from: number) {
+    let priceHeld = 0;
+    let lastHot = 0;
+    for (let t = from; t < DAY + 86_400_000; t += 60_000) {
+      r.clock.now = t;
+      if (r.budget.blocked('price') === null) r.spend('price', 2);
+      else priceHeld++;
+      for (const lane of LANES.slice(1)) {
+        let took = 0;
+        while (took < 30 && r.budget.blocked(lane) === null) { r.spend(lane); took++; }
+        if (lane === 'pools_hot' && took > 0) lastHot = t;
+      }
+    }
+    return { priceHeld, lastHot: hhmm(lastHot), used: r.budget.stats().used };
+  }
+
+  it('collection goes on at once with what is left, spread over the rest of the day', () => {
     const r = rig(at(11, 47));
     r.budget.restore(inherited);
-    expect(r.budget.stats().pace.spendable).toBeLessThan(inherited.used);
-    for (const lane of LANES) expect(r.budget.blocked(lane), lane).toBe('pace');
-    const resumes = Object.fromEntries(LANES.map((lane) => [lane, hhmm(r.budget.resumesAt(lane))]));
-    // Prices first, then the lanes in the order of their ceilings; all of it today, none of it at midnight.
-    expect(resumes).toMatchInlineSnapshot(`
-      {
-        "crosscheck": "15:32",
-        "discovery": "17:32",
-        "pools_hot": "15:57",
-        "pools_warm": "17:32",
-        "price": "15:16",
-        "watch": "15:32",
-      }
-    `);
-    // At its stated time a lane does run again (nothing else spending meanwhile).
-    r.clock.now = r.budget.resumesAt('price')! + 1_000;
+    // Prices and busy pools run immediately; the lead of the remaining 7,000 is what is spendable now.
     expect(r.budget.blocked('price')).toBeNull();
-    expect(r.budget.blocked('pools_hot')).toBe('pace');
+    expect(r.budget.blocked('pools_hot')).toBeNull();
+    expect(r.budget.blocked('discovery')).toBeNull();
+    const s = r.budget.stats();
+    expect(s.base).toMatchObject({ at: at(11, 47), used: 11_000, times: 1 });
+    expect(s.pace.spendable).toBe(11_000 + 700);
+    // Unlimited demand for the rest of the day: prices are never held, busy pools are still being read in the last
+    // hour, and the cap holds.
+    const out = runOut(r, at(11, 47));
+    expect(out.priceHeld).toBe(0);
+    expect(out.lastHot).toMatchInlineSnapshot(`"22:45"`);
+    expect(out.used).toBeLessThanOrEqual(18_000);
+    expect(out.used).toBeGreaterThan(17_000);
+  });
+
+  it('half of what was left is still unspent half-way through the remaining weight of the day', () => {
+    const r = rig(at(11, 47));
+    r.budget.restore(inherited);
+    for (let t = at(11, 47); t <= at(17, 30); t += 60_000) {
+      r.clock.now = t;
+      for (const lane of LANES) while (r.budget.blocked(lane) === null) r.spend(lane);
+    }
+    // 17:30 UTC is about half of the weight between 11:47 and midnight: about half of the 7,000 is gone, not all of it.
+    const spent = r.budget.stats().used - 11_000;
+    expect(spent).toBeGreaterThan(2_800);
+    expect(spent).toBeLessThan(4_600);
+  });
+
+  it('a restart continues the same line: the lead is not granted a second time', () => {
+    const r = rig(at(11, 47));
+    r.budget.restore(inherited);
+    while (r.budget.blocked('pools_hot') === null) r.spend('pools_hot');
+    const held = r.budget.stats().used;
+    const again = rig(at(11, 47));
+    again.budget.restore(r.budget.snapshot());
+    expect(again.budget.stats().base).toMatchObject({ at: at(11, 47), used: 11_000, times: 1 });
+    expect(again.budget.blocked('pools_hot')).toBe('pace');
+    expect(again.budget.stats().used).toBe(held);
+  });
+
+  it('a rollback to the unpaced code and a return is one more re-base, and no more than three a day', () => {
+    const r = rig(at(11, 47));
+    r.budget.restore(inherited);
+    // The old code runs for two hours and spends 2,000 without pacing; its stored counter carries no re-base.
+    let state = { ...inherited, used: 13_000, byLane: { ...inherited.byLane, pools_hot: 7_300 } };
+    for (let n = 2; n <= 4; n++) {
+      const back = rig(at(11 + n, 47));
+      back.budget.restore({ ...state, base: { at: at(11, 47), used: 11_000, byLane: inherited.byLane, released: 0.4, times: n - 1 } });
+      const allowed = back.budget.blocked('price') === null;
+      expect(allowed, `return ${n - 1}`).toBe(n <= 3);
+      expect(back.budget.stats().base!.times).toBe(Math.min(3, n));
+      state = { ...state, used: state.used + 1_500, byLane: { ...state.byLane, pools_hot: state.byLane.pools_hot + 1_500 } };
+    }
+  });
+
+  it('a counter creeping up to the line call by call is not re-based: the pace keeps waiting', () => {
+    const r = rig(at(0), 600); // a cap so small that prices alone outrun the line
+    let held = 0;
+    for (let minute = 0; minute < 600; minute++) {
+      r.clock.now = at(0, minute);
+      if (r.budget.blocked('price') === null) r.spend('price', 2);
+      else held++;
+    }
+    expect(r.budget.stats().base).toBeUndefined();
+    expect(held).toBeGreaterThan(100);
+    expect(r.budget.stats().used).toBeLessThan(600 * 0.6);
   });
 
   it('a counter inherited under the line holds nothing', () => {
@@ -85,6 +151,8 @@ describe('demand above the pace all day (a trading surge)', () => {
       }
     }
     expect(priceHeldMinutes).toBe(0);
+    // A surge is the pace at work, not a jump: nothing is re-based.
+    expect(r.budget.stats().base).toBeUndefined();
     expect(r.budget.stats().used).toBeLessThanOrEqual(18_000);
     // The surge is paid by the lower lanes, in order.
     expect(heldMinutes.pools_warm ?? 0).toBeGreaterThan(heldMinutes.pools_hot ?? 0);
@@ -114,18 +182,24 @@ describe('the effective cap falling during the day (the plan cap, read from Coin
     expect(r.budget.blocked('pools_hot')).toBe('pace');
   });
 
-  it('WEAKNESS: a large fall (20 %) holds every lane, prices included, until the lower line catches up', () => {
+  it('a large fall (20 %) re-bases: prices and busy pools go on within the lower cap', () => {
     const r = atTheLineAtNoon();
     const used = r.budget.stats().used;
     r.budget.notePlanRemaining(Math.round(18_000 * 0.8 * 22) + 5_000 - used);
     expect(r.budget.effectiveCap()).toBe(14_400);
-    for (const lane of LANES) expect(r.budget.blocked(lane), lane).toBe('pace');
-    expect({ price: hhmm(r.budget.resumesAt('price')), hot: hhmm(r.budget.resumesAt('pools_hot')) }).toMatchInlineSnapshot(`
-      {
-        "hot": "15:09",
-        "price": "14:31",
-      }
-    `);
+    expect(r.budget.blocked('price')).toBeNull();
+    expect(r.budget.blocked('pools_hot')).toBeNull();
+    expect(r.budget.stats().base).toMatchObject({ used, times: 1 });
+    // To the end of the day with unlimited demand: never more than the lower cap, prices never held.
+    let priceHeld = 0;
+    for (let t = at(12, 1); t < DAY + 86_400_000; t += 60_000) {
+      r.clock.now = t;
+      if (r.budget.blocked('price') === null) r.spend('price', 2);
+      else priceHeld++;
+      while (r.budget.blocked('pools_hot') === null) r.spend('pools_hot');
+    }
+    expect(priceHeld).toBe(0);
+    expect(r.budget.stats().used).toBeLessThanOrEqual(14_400);
   });
 
   it('the plan cap is not stored: after a restart the configured cap applies until CoinGecko is read again', () => {
