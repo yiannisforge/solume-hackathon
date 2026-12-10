@@ -34,7 +34,7 @@ import type { LiveResponse } from '../live/core';
 import { LIVE_OBJECT_NAME } from '../live/durable';
 import { OHLCV_TIMEFRAMES, type OhlcvTimeframe } from '../providers/pools/meteora-ohlcv';
 import type { PoolWithStateRow } from '../db/pools';
-import { ACTIVITY_OFF, marketActivityResponse, type ActivitySource } from './market-activity';
+import { ACTIVITY_OFF, marketActivityResponse, type ActivitySource, visitorKey } from './market-activity';
 import { createRwaSources } from '../providers/rwa/registry';
 import { tokenLinks } from './links';
 import { accessControl, tokensEqual } from './access';
@@ -336,7 +336,7 @@ export function createApp(opts: AppOptions = {}) {
     const tf = parse(timeframeQuery, c.req.query('timeframe'));
     const asset = await c.env.DB.prepare(`SELECT symbol FROM assets WHERE mint = ?1`).bind(mint).first<{ symbol: string }>();
     if (!asset) throw new ApiError(404, 'not_found', 'Asset not found');
-    const held = c.get('config').marketActivity ? await (opts.activity ?? durableActivity)(c.env).marketActivity(mint) : ACTIVITY_OFF(Date.now());
+    const held = c.get('config').marketActivity ? await (opts.activity ?? durableActivity)(c.env).marketActivity(mint, visitorKey(c.req.header('cf-connecting-ip'))) : ACTIVITY_OFF(Date.now());
     return c.json(marketActivityResponse({ mint, symbol: asset.symbol }, tf, held));
   }));
 

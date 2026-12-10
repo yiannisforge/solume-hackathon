@@ -4,12 +4,15 @@ import type { TypeActivity } from '../../shared/market-activity';
 import { useApi } from '../hooks/useApi';
 import {
   ATTRIBUTION_TEXT,
+  LATE_TAG_TEXT,
   LIMITED_TEXT,
   LIQUIDITY_TEXT,
   NO_POOLS_TEXT,
   pendingText,
   SCOPE_LABEL,
   STALE_TEXT,
+  freshnessText,
+  partialText,
   WARMING_TEXT,
   coverageText,
   searchedText,
@@ -22,7 +25,7 @@ import {
   shareText,
   trendText,
 } from '../lib/activity-text';
-import { ageLabel, safeHref } from '../lib/format';
+import { safeHref } from '../lib/format';
 import { useMoney } from '../lib/money';
 import { ErrorBanner } from './common';
 import { Icon } from './Icon';
@@ -87,6 +90,7 @@ export function MarketActivityView({ data, busy = false, failing = false }: { da
   const others = otherVenues(m);
   const trend = trendText(m.dlmmVolumeTrend);
   const rows = foldDexes(a.dexes);
+  const partial = partialText(a.freshness, tf, money.compact);
   const sided = a.totals.buyUsd + a.totals.sellUsd;
   const types: { key: string; label: string; t: TypeActivity; combined?: boolean }[] = [
     { key: 'dlmm', label: 'DLMM', t: a.meteora.dlmm },
@@ -109,7 +113,13 @@ export function MarketActivityView({ data, busy = false, failing = false }: { da
             <span>{STALE_TEXT}</span>
           </p>
         ) : null}
-        {data.limited && !data.stale ? (
+        {!data.stale && partial ? (
+          <p className="mact-alert mact-limited" role="status">
+            <Icon name="clock" size={12} />
+            <span>{partial}</span>
+          </p>
+        ) : null}
+        {data.limited && !data.stale && !partial ? (
           <p className="mact-alert mact-limited" role="status">
             <Icon name="clock" size={12} />
             <span>{LIMITED_TEXT}</span>
@@ -217,6 +227,11 @@ export function MarketActivityView({ data, busy = false, failing = false }: { da
               <div key={r.key} className={`mact-row${r.folded > 0 ? ' is-other' : ''}`} role="row">
                 <span role="rowheader" className="mact-name">
                   {r.label}
+                  {r.lateVolume ? (
+                    <span className="flag mact-late" title={LATE_TAG_TEXT}>
+                      late
+                    </span>
+                  ) : null}
                   <span className="mact-sub">{poolsText(r.pools)}</span>
                 </span>
                 <span role="cell" className="num" data-label="Volume">
@@ -260,6 +275,11 @@ export function MarketActivityView({ data, busy = false, failing = false }: { da
                 <div key={x.key} className={`mact-row${x.combined ? ' is-combined' : ''}`} role="row">
                   <span role="rowheader" className="mact-name">
                     {x.label}
+                    {x.t.lateVolume ? (
+                      <span className="flag mact-late" title={LATE_TAG_TEXT}>
+                        late
+                      </span>
+                    ) : null}
                     <span className="mact-sub">{x.combined ? `DLMM + DLMM Pro · ${x.t.pools > 0 ? poolsText(x.t.pools) : 'no pools'}` : poolsText(x.t.pools)}</span>
                   </span>
                   <span role="cell" className="num" data-label="Volume">
@@ -319,7 +339,11 @@ export function MarketActivityView({ data, busy = false, failing = false }: { da
         <footer className="mact-foot">
           {data.coverage ? <span title={`${poolsText(data.coverage.discoveredPools)} of this token were seen trading when CoinGecko was last searched; the largest by 24h volume are tracked. A completeness check, not a market figure.`}>{coverageText(data.coverage)}</span> : null}
           {data.coverage && searchedText(data.coverage.discoveredAt, data.generatedAt) ? <span>{searchedText(data.coverage.discoveredAt, data.generatedAt)}</span> : null}
-          {a.asOf ? <span className={data.stale ? 'mact-fresh is-late' : 'mact-fresh'}>{`Oldest figure fetched ${ageLabel(a.asOf.oldest, data.generatedAt)}${data.stale ? ' · stale' : ''}`}</span> : null}
+          {a.asOf ? (
+            <span className={data.stale || partial ? 'mact-fresh is-late' : 'mact-fresh'} title="A pool that traded recently is read every 2.5 minutes (every 30 seconds while this panel is open); a pool with no recent trades every 20 minutes.">
+              {freshnessText(a.freshness, a.asOf.oldest, data.generatedAt, tf, data.stale)}
+            </span>
+          ) : null}
           <span>
             Scope: {SCOPE_LABEL} of {symbol} only; none of this enters the LP Score or the pool rows.
           </span>

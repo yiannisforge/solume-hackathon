@@ -5480,6 +5480,13 @@ html[data-scrolled] .scanner-bar::after {
 .mact-fresh.is-late {
   color: var(--warn);
 }
+.mact-late {
+  margin-left: 6px;
+  padding: 0 5px;
+  font-size: 10px;
+  color: var(--warn);
+  border-color: currentColor;
+}
 .mact-attribution {
   margin-left: auto;
   font-weight: 500;

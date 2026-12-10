@@ -18,7 +18,7 @@
 import { describe, expect, it } from 'vitest';
 import { ProviderLimiter } from '../src/worker/lib/provider-limiter';
 import { silentLogger } from '../src/worker/lib/log';
-import { MarketActivityService } from '../src/worker/live/market-activity';
+import { ACTIVITY_TIMING, MarketActivityService } from '../src/worker/live/market-activity';
 import { TOKEN_SCHEDULES, TokenScheduler } from '../src/worker/live/token-scheduler';
 import { CallBudget, type CallLane } from '../src/worker/providers/coingecko/budget';
 import type { CoinGeckoClient, CoinGeckoPool } from '../src/worker/providers/coingecko/client';
@@ -69,6 +69,13 @@ interface Scenario {
   pace: 'none' | 'linear' | 'market';
   /** Panels held open between these UTC hours: `count` assets, the ones with the most pools or ordinary ones (about 15 pools each). */
   readers?: { count: number; pick: 'largest' | 'typical'; from: number; to: number };
+  /**
+   * Other visitors, all day, polling every 15 s like a panel does. heavy: one visitor keeps the two assets with the most
+   * pools open. single: one client polls every listed asset's panel. rotating: 60 identifiers, two assets each.
+   */
+  others?: 'heavy' | 'single' | 'rotating';
+  /** The window in which any trade makes a pool "busy" (ACTIVITY_TIMING.recentWindow); undefined = the code's own setting. */
+  recent?: '5m' | '15m' | null;
   dailyCap?: number;
   /** Unexpected activity: the busy-pool level is multiplied by `factor` between these UTC hours, whatever the session. */
   surge?: { from: number; to: number; factor: number };
@@ -122,21 +129,39 @@ async function runDay(sc: Scenario) {
     if (t.listed === null) return t.cls === 'live' || (t.cls === 'dormant' && t.jup === '1h');
     const r = world.rows[t.listed]!;
     if (r.traded5m > 0) return true;
-    return rand(t.listed, bucket) < (r.traded1h > 0 ? 0.1 : 0.01) * factor();
+    for (let j = 0; j < r.pools; j++) if (tradedIn(r, t.listed, j, bucket)) return true;
+    return false;
   };
   const poolAddr = (mint: string, j: number) => addr(`bench-pool-${mint.slice(0, 12)}-${j}`);
   const poolOwner = new Map<string, { t: Token; j: number }>();
   /** Every pool CoinGecko lists for a token, by 24h volume: the pools worth tracking hold 99.6 % of it, a tail holds the rest. */
   const poolsOf = (t: Token): { n: number; d: number } => (t.listed !== null ? { n: world.rows[t.listed]!.pools, d: Math.max(world.rows[t.listed]!.pools, world.rows[t.listed]!.discovered) } : { n: t.extraPools, d: t.extraPools });
+  /**
+   * Did the pool trade in 5-minute bucket `b`. The counts follow the measured ones (pools of the asset that traded in
+   * the last 5 minutes, 30 minutes, hour); which pool trades when is drawn per bucket, so quiet pools start and stop.
+   */
+  const tradedIn = (r: ListedRow, listed: number, j: number, b: number): boolean => {
+    const f = factor();
+    if (j < r.traded5m * f) return true;
+    return rand(listed * 257 + j, b) < (j < r.traded30m * f ? 0.25 : j < r.traded1h * f ? 0.1 : 0.005);
+  };
   const poolRow = (t: Token, j: number): CoinGeckoPool => {
     const { n, d } = poolsOf(t);
     const r = t.listed !== null ? world.rows[t.listed]! : null;
     const h24 = j < n ? (996_000 / n) * (1 + (n - j) * 1e-6) : 4_000 / Math.max(1, d - n);
     const busy = r ? j < busyCount(r) : t.cls === 'live' && j === 0 && sessionAt(clock.t) === 'core';
-    const traded = r ? j < r.traded1h * factor() : false;
-    const h1 = busy ? 1_000 : traded ? 20 : 0;
+    const b = Math.floor(clock.t / (5 * MIN));
+    const trades = (k: number): number => {
+      let c = 0;
+      if (r && j < n) for (let i = 0; i < k; i++) if (tradedIn(r, t.listed!, j, b - i)) c++;
+      return c;
+    };
+    // A busy pool has at least $1,000 in the hour; any other stays under the $100 threshold however often it trades.
+    const per = busy ? 100 : 8;
+    const short = { '5m': per * trades(1), '15m': per * trades(3), '30m': per * trades(6) };
+    const h1 = busy ? Math.max(1_000, per * trades(12)) : per * trades(12);
     const address = poolAddr(t.mint, j);
-    return { address, dexId: r && j < r.meteora ? 'meteora' : 'orca', name: 'A / USDC', baseMint: t.mint, quoteMint: USDC, volume: windows((tf) => (tf === '24h' ? h24 : tf === '6h' ? h24 / 4 : tf === '1h' ? h1 : h1 / 4)), buys: windows(() => 1), sells: windows(() => 1), buyUsd: windows(() => 0), sellUsd: windows(() => 0), reserveUsd: 50_000, basePriceUsd: 100, quotePriceUsd: 1, at: clock.t };
+    return { address, dexId: r && j < r.meteora ? 'meteora' : 'orca', name: 'A / USDC', baseMint: t.mint, quoteMint: USDC, volume: windows((tf) => (tf === '24h' ? h24 : tf === '6h' ? h24 / 4 : tf === '1h' ? h1 : short[tf])), buys: windows(() => 1), sells: windows(() => 1), buyUsd: windows(() => 0), sellUsd: windows(() => 0), reserveUsd: 50_000, basePriceUsd: 100, quotePriceUsd: 1, at: clock.t };
   };
   for (const t of world.tokens) for (let j = 0; j < poolsOf(t).d; j++) poolOwner.set(poolAddr(t.mint, j), { t, j });
   const tokenVolume = (t: Token): number | null => {
@@ -247,6 +272,17 @@ async function runDay(sc: Scenario) {
   const hourly: number[] = [];
   const blockedMinutes: Partial<Record<CallLane, number>> = {};
   const openAges: number[] = [];
+  const largest = [...world.rows.map((r, i) => ({ i, pools: r.pools }))].sort((a, b) => b.pools - a.pools).map((x) => listedMints[x.i]!);
+  const watch = (mint: string, visitor: string) => (service as unknown as { watch(m: string, v?: string): boolean }).watch(mint, visitor);
+  const pollOthers = () => {
+    if (sc.others === 'heavy') for (const m of largest.slice(0, 2)) watch(m, 'heavy');
+    else if (sc.others === 'single') for (const m of listedMints) watch(m, 'single-client');
+    else if (sc.others === 'rotating') for (let v = 0; v < 60; v++) for (const m of [listedMints[(v * 2) % listedMints.length]!, listedMints[(v * 2 + 1) % listedMints.length]!]) watch(m, `rotating-${v}`);
+  };
+  // Short-window freshness of what a panel would show (listed assets, once a minute), and what it would not show at all.
+  const windowStats = { '5m': { fresh: 0, partial: 0, stale: 0, held: 0, late: 0, real: 0, unseen: 0 }, '15m': { fresh: 0, partial: 0, stale: 0, held: 0, late: 0, real: 0, unseen: 0 } };
+  const LIMIT = { '5m': 5 * MIN, '15m': 15 * MIN } as const;
+  if (sc.recent !== undefined) (ACTIVITY_TIMING as unknown as { recentWindow: string | null }).recentWindow = sc.recent;
   let savedAt = 0;
   for (let step = 0; step * 5_000 < DAY; step++) {
     const tick = DAY_START + step * 5_000;
@@ -268,6 +304,29 @@ async function runDay(sc: Scenario) {
         panelMinutes++;
         if (snap.status === 'ready' || snap.status === 'warming') panelMinutesReady++;
         if (minute % 5 === 0) for (const p of snap.pools) (p.volume['1h'] !== null && p.volume['1h'] >= 100 ? ages.busy : ages.quiet).push((clock.t - p.at) / MIN);
+        if (snap.status !== 'ready' || minute % 2 !== 0) continue;
+        for (const tf of ['5m', '15m'] as const) {
+          const w = windowStats[tf];
+          let held = 0;
+          let late = 0;
+          let overdue = false;
+          for (const p of snap.pools) {
+            const v = p.volume[tf] ?? 0;
+            const old = clock.t - p.at > LIMIT[tf];
+            if (clock.t - p.at > 40 * MIN) overdue = true;
+            held += v;
+            if (old) late += v;
+            // What is really trading now in a pool whose held figure is older than the window and shows nothing: missing, and unmarked.
+            const o = poolOwner.get(p.address)!;
+            const real = poolRow(o.t, o.j).volume[tf] ?? 0;
+            w.real += real;
+            if (old && v === 0) w.unseen += real;
+          }
+          w.held += held;
+          w.late += late;
+          const material = late > Math.max(1, held * 0.01);
+          w[overdue || (material && late >= held * 0.5) ? 'stale' : material ? 'partial' : 'fresh']++;
+        }
       }
       const limited = (service as unknown as { limited?: () => boolean }).limited;
       if (limited ? limited.call(service) : !budget.allows('pools_hot')) limitedMinutes++;
@@ -277,9 +336,11 @@ async function runDay(sc: Scenario) {
       if (sc.readers && h >= sc.readers.from + 1 / 60 && h < sc.readers.to) for (const m of watched) openAges.push(Math.max(...service.snapshot(m).pools.map((p) => clock.t - p.at)) / 1000);
       if (minute % 60 === 0) hourly.push(budget.stats().used);
     }
-    if (sc.readers && step % 2 === 0) {
+    // Panels poll every 15 seconds; each reader is a visitor of their own with one panel open.
+    if (step % 3 === 0) {
       const h = (tick - DAY_START) / 3_600_000;
-      if (h >= sc.readers.from && h < sc.readers.to) for (const m of watched) service.watch(m);
+      if (sc.readers && h >= sc.readers.from && h < sc.readers.to) watched.forEach((m, i) => watch(m, `reader-${i}`));
+      pollOthers();
     }
     await scheduler.runSlice(tick + 5_000);
     await service.runSlice(tick + 5_000);
@@ -305,6 +366,9 @@ async function runDay(sc: Scenario) {
     panelAvailability: Math.round((panelMinutesReady / panelMinutes) * 1000) / 10,
     limitedMinutes,
     blockedMinutes,
+    others: sc.others ?? null,
+    recent: sc.recent === undefined ? 'default' : sc.recent,
+    windows: Object.fromEntries(Object.entries(windowStats).map(([tf, w]) => { const n = w.fresh + w.partial + w.stale; const pct = (x: number, of: number) => (of > 0 ? Math.round((x / of) * 10_000) / 100 : null); return [tf, { freshPct: pct(w.fresh, n), partialPct: pct(w.partial, n), stalePct: pct(w.stale, n), lateVolumePct: pct(w.late, w.held), unseenVolumePct: pct(w.unseen, w.real) }]; })),
     openPanelOldestPoolSec: { p50: q(openAges, 0.5), p95: q(openAges, 0.95), max: q(openAges, 1), within45s: openAges.length ? Math.round((openAges.filter((x) => x <= 45).length / openAges.length) * 1000) / 10 : null },
     usedByHour: hourly,
     assets: service.diagnostics().assets,
@@ -334,9 +398,16 @@ const scenarios = (): Scenario[] => {
   }
   // Unexpected overnight activity: busy pools at 2.2 times the overnight level from 01:00 to 09:00 UTC, an ordinary day after.
   out.push({ name: 'overnight surge then weekday', activity: 'weekday', restarts: RESTARTS, pace: paces.at(-1)!, surge: { from: 1, to: 9, factor: 2.2 }, readers: READERS });
+  const last = paces.at(-1)!;
   // Judging: many visitors at once, each on a different asset. 10 and 25 ordinary panels held open for six hours.
-  out.push({ name: 'weekday + 10 panels 15-21h', activity: 'weekday', restarts: RESTARTS, pace: paces.at(-1)!, readers: { count: 10, pick: 'typical', from: 15, to: 21 } });
-  out.push({ name: 'weekday + 25 panels 15-21h', activity: 'weekday', restarts: RESTARTS, pace: paces.at(-1)!, readers: { count: 25, pick: 'typical', from: 15, to: 21 } });
+  out.push({ name: 'weekday + 10 panels 15-21h', activity: 'weekday', restarts: RESTARTS, pace: last, readers: { count: 10, pick: 'typical', from: 15, to: 21 } });
+  out.push({ name: 'weekday + 25 panels 15-21h', activity: 'weekday', restarts: RESTARTS, pace: last, readers: { count: 25, pick: 'typical', from: 15, to: 21 } });
+  // The three ordinary readers, with someone else at work all day.
+  out.push({ name: 'readers + heavy visitor (2 largest, all day)', activity: 'weekday', restarts: RESTARTS, pace: last, readers: READERS, others: 'heavy' });
+  out.push({ name: 'readers + one client polling every panel', activity: 'weekday', restarts: RESTARTS, pace: last, readers: READERS, others: 'single' });
+  out.push({ name: 'readers + 60 rotating identifiers', activity: 'weekday', restarts: RESTARTS, pace: last, readers: READERS, others: 'rotating' });
+  // What promoting recently traded pools costs and buys: off, 5-minute window, 15-minute window.
+  for (const recent of [null, '5m', '15m'] as const) out.push({ name: `recent-trade window ${recent ?? 'off'}`, activity: 'weekday', restarts: RESTARTS, pace: last, readers: READERS, recent });
   out.push({ name: 'overnight level all day', activity: 'flat', restarts: [], pace: paces.at(-1)! });
   return out;
 };

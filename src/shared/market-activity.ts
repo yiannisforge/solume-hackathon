@@ -110,6 +110,8 @@ export interface DexActivity {
   /** USD volume buying / selling the ASSET in the selected timeframe (re-oriented the same way). */
   buyUsd: number;
   sellUsd: number;
+  /** The part of `volume` that comes from pool figures fetched longer ago than the timeframe allows (see ActivityFreshness); absent when none. */
+  lateVolume?: number;
 }
 
 export interface TypeActivity {
@@ -117,6 +119,39 @@ export interface TypeActivity {
   volume: number;
   share: number | null;
   liquidityUsd: number;
+  /** As DexActivity.lateVolume. */
+  lateVolume?: number;
+}
+
+/**
+ * How old a pool figure may be and still describe the selected window: a 5-minute figure fetched more than five
+ * minutes ago describes five minutes that are over. The short windows allow their own length; the longer ones the
+ * slowest refresh interval plus a missed round (`maxAgeMs`, given by the caller).
+ */
+export const WINDOW_FRESH_MS: Partial<Record<Timeframe, number>> = { '5m': 5 * 60_000, '15m': 15 * 60_000, '30m': 30 * 60_000 };
+
+export const FRESHNESS = {
+  /** Up to this share of the window's volume (and at least this many USD) may come from late figures and the view is still current: the asset list's rule. */
+  lateShare: 0.01,
+  lateMinUsd: 1,
+  /** From this share on the view is stale, not partly late. */
+  staleShare: 0.5,
+} as const;
+
+export interface ActivityFreshness {
+  /**
+   * fresh = the selected window's figures are current. partial = a part of its volume (more than 1 %) comes from pool
+   * figures fetched longer ago than the window allows: the totals and shares include them, the DEXes concerned carry
+   * `lateVolume`. stale = half or more does, or some pool figure is older than any refresh schedule allows.
+   * A pool with no figure for the window at all is counted in `missingWindow`, never as zero.
+   */
+  state: 'fresh' | 'partial' | 'stale';
+  /** The oldest a pool figure may be for this window (ms). */
+  limitMs: number;
+  /** Volume of the window from late figures, its share of the window's covered volume (null when nothing traded), and the pools concerned. */
+  lateVolume: number;
+  lateShare: number | null;
+  latePools: number;
 }
 
 export type MovementStatus = 'towards' | 'away' | 'stable' | 'thin' | 'no_trades';
@@ -158,6 +193,8 @@ export interface MarketActivity {
   movement: ShareMovement;
   /** Fetch times (unix ms) of the oldest and newest pool snapshot used; null without pools. */
   asOf: { oldest: number; newest: number } | null;
+  /** Whether the selected window's figures are current; present when the caller gave the time (the API always does), null without pools. */
+  freshness?: ActivityFreshness | null;
 }
 
 const pos = (v: number | null | undefined): number => (typeof v === 'number' && Number.isFinite(v) && v > 0 ? v : 0);
@@ -240,7 +277,7 @@ export function shareMovement(input: readonly ActivityPool[]): ShareMovement {
 }
 
 /** The asset's activity across its CoinGecko-covered pools for one timeframe. */
-export function computeMarketActivity(input: readonly ActivityPool[], mint: string, timeframe: Timeframe): MarketActivity {
+export function computeMarketActivity(input: readonly ActivityPool[], mint: string, timeframe: Timeframe, clock?: { now: number; maxAgeMs: number }): MarketActivity {
   // Only pools the asset is actually a side of (a defensive filter: the source is queried by token).
   const pools = dedupePools(input).filter((p) => p.baseMint === mint || p.quoteMint === mint);
   const byDex = new Map<string, DexActivity>();
@@ -252,6 +289,12 @@ export function computeMarketActivity(input: readonly ActivityPool[], mint: stri
   let missingWindow = 0;
   let oldest = Number.POSITIVE_INFINITY;
   let newest = 0;
+  const limitMs = clock ? Math.min(WINDOW_FRESH_MS[timeframe] ?? clock.maxAgeMs, clock.maxAgeMs) : 0;
+  let lateVolume = 0;
+  let latePools = 0;
+  const addLate = (x: { lateVolume?: number }, v: number) => {
+    x.lateVolume = (x.lateVolume ?? 0) + v;
+  };
 
   for (const p of pools) {
     oldest = Math.min(oldest, p.at);
@@ -279,6 +322,13 @@ export function computeMarketActivity(input: readonly ActivityPool[], mint: stri
     d.buyUsd += trades?.buyUsd ?? 0;
     d.sellUsd += trades?.sellUsd ?? 0;
     totals.volume += v;
+    // A figure for the window that was fetched longer ago than the window allows: counted as it is, and said.
+    const late = clock !== undefined && v > 0 && clock.now - p.at > limitMs;
+    if (late) {
+      lateVolume += v;
+      latePools++;
+      addLate(d, v);
+    }
     totals.liquidityUsd += liquidity;
     totals.buys += trades?.buys ?? 0;
     totals.sells += trades?.sells ?? 0;
@@ -292,6 +342,7 @@ export function computeMarketActivity(input: readonly ActivityPool[], mint: stri
       k.pools++;
       k.volume += v;
       k.liquidityUsd += liquidity;
+      if (late) addLate(k, v);
     }
   }
 
@@ -314,7 +365,15 @@ export function computeMarketActivity(input: readonly ActivityPool[], mint: stri
     meteora,
     movement: shareMovement(pools),
     asOf: pools.length > 0 ? { oldest, newest } : null,
+    ...(clock ? { freshness: pools.length > 0 ? freshnessOf(lateVolume, latePools, totals.volume, limitMs, clock.now - oldest > clock.maxAgeMs) : null } : {}),
   };
+}
+
+function freshnessOf(lateVolume: number, latePools: number, volume: number, limitMs: number, overdue: boolean): ActivityFreshness {
+  const lateShare = volume > 0 ? lateVolume / volume : null;
+  const material = lateVolume > Math.max(FRESHNESS.lateMinUsd, volume * FRESHNESS.lateShare);
+  const state = overdue || (material && (lateShare ?? 0) >= FRESHNESS.staleShare) ? 'stale' : material ? 'partial' : 'fresh';
+  return { state, limitMs, lateVolume, lateShare, latePools };
 }
 
 /** Covered volume per timeframe: the sum over the asset's pools (deduplicated); null when no pool reports the window. */

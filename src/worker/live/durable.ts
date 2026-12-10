@@ -575,6 +575,7 @@ export class LiveMarket extends DurableObject<Env> {
       next = core.status === 'fulfilled' ? core.value : 5_000;
       const underNext = under.status === 'fulfilled' ? under.value : 5_000;
       if (underNext !== null) next = next === null ? underNext : Math.min(next, underNext);
+      this.signalPoolTrading(Date.now());
       this.logCentralStats(Date.now());
       const failed = [core, onchain, under, tokens, activity].find((r) => r.status === 'rejected');
       if (failed) this.loop.lastError = errorMessage((failed as PromiseRejectedResult).reason).slice(0, 200);
@@ -651,6 +652,19 @@ export class LiveMarket extends DurableObject<Env> {
     if (now - this.lastActivitySave >= ACTIVITY_STATE_SAVE_MS) await this.saveActivity();
   }
 
+  /**
+   * Solume's own Meteora data as a signal for the CoinGecko collector: a Meteora pool whose current snapshot shows
+   * 5-minute volume is trading now, so the collector's figures for that pool are due (live/market-activity.ts,
+   * notePoolTrading: at most once per busy interval per pool, tracked pools only). Never a call.
+   */
+  private signalPoolTrading(now: number): void {
+    if (!this.activity) return;
+    for (const p of this.core.pools.values()) {
+      if (p.missing || now - p.at > 60_000 || p.missingWindows.includes('5m') || !((p.volume['5m'] ?? 0) > 0)) continue;
+      this.activity.notePoolTrading(p.address, p.at);
+    }
+  }
+
   /** Store what the Market Activity collector holds, when it changed (one atomic write; surplus chunks removed). */
   private async saveActivity(): Promise<void> {
     if (!this.activity?.takeDirty()) return;
@@ -666,13 +680,13 @@ export class LiveMarket extends DurableObject<Env> {
    * A reader opened an asset's Market Activity panel: what is held for it, and a note that it is being looked at (its
    * pools are refreshed first for a while). Never an upstream call; a mint outside the verified universe gets nothing.
    */
-  async marketActivity(mint: string): Promise<HeldActivity> {
+  async marketActivity(mint: string, visitor?: string): Promise<HeldActivity> {
     const now = Date.now();
     // The collector may run for the token-market provider alone: the panel exists only when it is switched on.
     if (!this.activity || !this.config.marketActivity) return { enabled: false, known: false, now, snapshot: null };
     await this.ensureLoop();
-    const known = this.activity.watch(mint);
-    return { enabled: true, known, now, snapshot: known ? this.activity.snapshot(mint) : null, limited: this.activity.limited() };
+    const known = this.activity.watch(mint, visitor);
+    return { enabled: true, known, now, snapshot: known ? this.activity.snapshot(mint) : null, limited: this.activity.limited(mint) };
   }
 
   /** Persist changed token snapshots (successful refreshes only) and the provider's health row. */

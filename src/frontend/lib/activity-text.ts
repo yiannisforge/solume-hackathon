@@ -9,7 +9,7 @@
  *   - an undefined share (nothing traded) is a dash or "no trades", never a zero percentage.
  */
 import type { MarketActivityResponse } from '../../shared/api-types';
-import { MOVEMENT, dexLabel, type DexActivity, type ShareMovement } from '../../shared/market-activity';
+import { MOVEMENT, dexLabel, type DexActivity, type MarketActivity, type ShareMovement } from '../../shared/market-activity';
 import { ageLabel, formatPct } from './format';
 
 /** The scope every figure of the panel has. */
@@ -47,7 +47,22 @@ export function pendingText(collection: MarketActivityResponse['collection'], no
 }
 export const WARMING_TEXT = 'Still collecting from CoinGecko: the pools are known, but buy / sell volume is still filling in pool by pool, so those figures are incomplete for now.';
 export const NO_POOLS_TEXT = 'CoinGecko lists no pool of this token that traded in the last 24 hours.';
-export const STALE_TEXT = 'Stale: the oldest figure here is older than its refresh schedule allows (CoinGecko could not be reached, or the day’s request allowance is used up). These are the last figures received.';
+export const STALE_TEXT = 'Stale: these figures are older than the selected timeframe or their refresh schedule allows (CoinGecko could not be reached, or the request allowance is used up). They are the last figures received, not the current window.';
+/** One sentence for a view whose window is partly built from late pool figures; null when it is current (or stale: that has its own text). */
+export function partialText(f: MarketActivity['freshness'], tf: string, money: (usd: number) => string): string | null {
+  if (!f || f.state !== 'partial') return null;
+  const minutes = Math.round(f.limitMs / 60_000);
+  return `Partly late: ${shareText(f.lateShare)} of this ${tf} volume (${money(f.lateVolume)}, ${f.latePools === 1 ? '1 pool' : `${f.latePools} pools`}) comes from pool figures fetched more than ${minutes} minutes ago. The DEXes concerned are marked “late”; everything else is current.`;
+}
+/** The footer's freshness line: what state the selected window is in, and how old the oldest figure is. */
+export function freshnessText(f: MarketActivity['freshness'], oldest: number, now: number, tf: string, stale: boolean): string {
+  const age = `oldest figure fetched ${ageLabel(oldest, now)}`;
+  if (stale || f?.state === 'stale') return `Stale · ${age}`;
+  if (f?.state === 'partial') return `${tf} partly late · ${age}`;
+  return f ? `${tf} current · ${age}` : `Oldest figure fetched ${ageLabel(oldest, now)}`;
+}
+export const LATE_TAG_TEXT = 'Part of this figure comes from pool figures fetched longer ago than the selected timeframe: they describe an earlier window.';
+
 export const LIMITED_TEXT = 'Refreshing less often than usual right now: Solume’s CoinGecko request allowance for this part of the day is used, so pool figures are arriving later than their normal schedule. Each figure below shows its own age.';
 export const LIQUIDITY_TEXT = 'Liquidity is the liquidity of pools that traded in the last 24 hours. Pools that did not trade are left out on purpose: their reserves are valued from old prices.';
 
@@ -161,6 +176,7 @@ export interface DexRow {
   sells: number;
   buyUsd: number;
   sellUsd: number;
+  lateVolume?: number;
 }
 
 /**
@@ -169,7 +185,7 @@ export interface DexRow {
  * the limit is shown as itself: folding it would hide a name without saving a row.
  */
 export function foldDexes(dexes: readonly DexActivity[], top = TOP_DEXES): DexRow[] {
-  const row = (d: DexActivity): DexRow => ({ key: d.dexId, label: d.label || dexLabel(d.dexId), meteora: d.meteora, folded: 0, pools: d.pools, volume: d.volume, share: d.share, liquidityUsd: d.liquidityUsd, liquidityShare: d.liquidityShare, buys: d.buys, sells: d.sells, buyUsd: d.buyUsd, sellUsd: d.sellUsd });
+  const row = (d: DexActivity): DexRow => ({ key: d.dexId, label: d.label || dexLabel(d.dexId), meteora: d.meteora, folded: 0, pools: d.pools, volume: d.volume, share: d.share, liquidityUsd: d.liquidityUsd, liquidityShare: d.liquidityShare, buys: d.buys, sells: d.sells, buyUsd: d.buyUsd, sellUsd: d.sellUsd, ...(d.lateVolume ? { lateVolume: d.lateVolume } : {}) });
   if (dexes.length <= top + 1) return dexes.map(row);
   const rest = dexes.slice(top);
   const sum = (f: (d: DexActivity) => number) => rest.reduce((s, d) => s + f(d), 0);
@@ -191,6 +207,7 @@ export function foldDexes(dexes: readonly DexActivity[], top = TOP_DEXES): DexRo
       sells: sum((d) => d.sells),
       buyUsd: sum((d) => d.buyUsd),
       sellUsd: sum((d) => d.sellUsd),
+      ...(sum((d) => d.lateVolume ?? 0) > 0 ? { lateVolume: sum((d) => d.lateVolume ?? 0) } : {}),
     },
   ];
 }

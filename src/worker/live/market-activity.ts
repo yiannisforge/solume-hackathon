@@ -59,10 +59,30 @@ export const ACTIVITY_TIMING = {
   restoreMaxAgeMs: 24 * 3_600_000,
   /** A pool is "hot" from this much volume in the last hour. */
   hotMinUsd: 100,
+  /**
+   * A pool whose last read shows any trade in this window is read at the busy cadence too, however small the trade:
+   * a 5M or 15M figure that is not zero is then never older than the busy interval. (A pool quiet for longer than
+   * the window is read every `warmMs`; its figures for the short windows are zero, and the signals below — the
+   * token's volume at CoinGecko and at Jupiter, a Meteora pool's own 5-minute volume — bring its next read forward
+   * when it trades.) null = off.
+   */
+  recentWindow: '15m' as '5m' | '15m' | null,
   /** A quiet asset whose token-level 24h volume rises by more than this (and 0.1 %) is trading again: its pools are re-read at once. */
   pokeMinUsd: 25,
   /** An opened asset stays prioritised this long after the last request for it. */
   watchMs: 90_000,
+  /**
+   * A panel counts as opened once the same visitor has asked for the same asset again at least this long after their
+   * first request (the panel polls every 15 s). A single request (a crawler, a link preview, someone clicking through
+   * the list) accelerates nothing: it is answered from what is held, like any read.
+   */
+  watchConfirmMs: 10_000,
+  /** A visitor's most recently polled assets that count as opened; older ones fall back to the background schedule. */
+  watchPerVisitor: 2,
+  /** Pools refreshed at the opened-panel cadence at any one time, over all visitors (8 calls per 30 s). */
+  watchMaxPools: 400,
+  /** Visitors remembered per asset (the most recent; memory bound). */
+  watchMaxVisitors: 64,
   /** Assets held only because someone opened them are dropped after this long without a request. */
   transientTtlMs: 30 * 60_000,
   maxTransient: 24,
@@ -91,7 +111,7 @@ export interface PendingCollection {
 export interface StoredActivity {
   v: 1;
   at: number;
-  assets: Omit<AssetState, 'watchUntil' | 'lastRequestAt'>[];
+  assets: Omit<AssetState, 'lastRequestAt'>[];
   pools: { pool: CoinGeckoPool; refreshedAt: number; owners: string[]; failures: number }[];
 }
 
@@ -145,7 +165,6 @@ interface AssetState {
   volumeAskedAt: number;
   /** When the token-level volume last showed a quiet asset trading again (its pools are due at the busy cadence since). */
   pokedAt: number;
-  watchUntil: number;
   lastRequestAt: number;
 }
 
@@ -156,7 +175,12 @@ interface PoolState {
   refreshedAt: number;
   owners: Set<string>;
   failures: number;
+  /** When another source last showed this pool trading (notePoolTrading): due at the busy cadence since. */
+  signalAt: number;
 }
+
+/** The visitor a request is counted under when the caller names none (tests, internal reads). */
+export const ANONYMOUS_VISITOR = 'anonymous';
 
 export interface MarketActivityDeps {
   client: CoinGeckoClient;
@@ -226,7 +250,7 @@ export class MarketActivityService {
   }
 
   private create(mint: string): AssetState {
-    const a: AssetState = { mint, listed: false, order: Number.MAX_SAFE_INTEGER, tracked: [], discoveredAt: 0, nextDiscoveryAt: 0, discoveryFailures: 0, discoveredPools: 0, truncated: false, noPools: false, tokenVolume24h: null, thinStreak: 0, volumeAskedAt: 0, pokedAt: 0, watchUntil: 0, lastRequestAt: 0 };
+    const a: AssetState = { mint, listed: false, order: Number.MAX_SAFE_INTEGER, tracked: [], discoveredAt: 0, nextDiscoveryAt: 0, discoveryFailures: 0, discoveredPools: 0, truncated: false, noPools: false, tokenVolume24h: null, thinStreak: 0, volumeAskedAt: 0, pokedAt: 0, lastRequestAt: 0 };
     this.assets.set(mint, a);
     return a;
   }
@@ -253,10 +277,11 @@ export class MarketActivityService {
   }
 
   /**
-   * A reader opened this asset's panel: its pools are refreshed first for a while. Returns false for a mint outside
-   * the verified universe (nothing is created, nothing will be fetched).
+   * A visitor asked for this asset's panel. Returns false for a mint outside the verified universe (nothing is
+   * created, nothing will be fetched). The request itself is always answered from what is held; whether the asset's
+   * pools are also refreshed at the opened-panel cadence is decided by `opened()`.
    */
-  watch(mint: string): boolean {
+  watch(mint: string, visitor: string = ANONYMOUS_VISITOR): boolean {
     const now = this.deps.now();
     let a = this.assets.get(mint);
     if (!a) {
@@ -266,10 +291,79 @@ export class MarketActivityService {
       a.lastRequestAt = now;
       this.prune(now);
     }
-    a.watchUntil = now + ACTIVITY_TIMING.watchMs;
     a.lastRequestAt = now;
+    let visitors = this.openers.get(mint);
+    if (!visitors) this.openers.set(mint, (visitors = new Map()));
+    const seen = visitors.get(visitor);
+    if (seen && now - seen.last <= ACTIVITY_TIMING.watchMs) seen.last = now;
+    else {
+      visitors.delete(visitor);
+      visitors.set(visitor, { first: now, last: now });
+      // Insertion order is age: past the bound the longest-known visitor of this asset is forgotten.
+      if (visitors.size > ACTIVITY_TIMING.watchMaxVisitors) visitors.delete(visitors.keys().next().value!);
+    }
+    this.openedAt = -1;
     return true;
   }
+
+  /**
+   * The assets refreshed at the opened-panel cadence right now, each with the weight its pools are served by when the
+   * lane cannot pay for all of them (lower first).
+   *
+   * - An asset counts once however many visitors have it open.
+   * - A visitor's request counts once they have asked again for the same asset (`watchConfirmMs`), and only for
+   *   their `watchPerVisitor` most recently polled assets: polling every asset, or switching quickly between them,
+   *   opens no more than that.
+   * - Over all visitors at most `watchMaxPools` pools are accelerated: assets with the most visitors first, then
+   *   those of the visitors who ask for least, then those open the longest. Rotating identifiers therefore cannot
+   *   raise the load above that bound; the lane's own share of the day's budget bounds it further.
+   * - Weight: the smallest total of pools any one of the asset's visitors has open. When calls are short, the
+   *   visitors who ask for little are served in full first and the shortage falls on the largest askers.
+   */
+  private opened(now: number): Map<string, number> {
+    if (this.openedAt === now) return this.openedNow;
+    const T = ACTIVITY_TIMING;
+    const size = (mint: string) => Math.max(1, this.assets.get(mint)?.tracked.length ?? 0);
+    // Each visitor's confirmed assets, most recently polled first.
+    const byVisitor = new Map<string, { mint: string; first: number; last: number }[]>();
+    for (const [mint, visitors] of this.openers) {
+      for (const [visitor, v] of visitors) {
+        if (now - v.last > T.watchMs) visitors.delete(visitor);
+        else if (v.last - v.first >= T.watchConfirmMs && this.assets.has(mint)) {
+          const list = byVisitor.get(visitor) ?? [];
+          list.push({ mint, ...v });
+          byVisitor.set(visitor, list);
+        }
+      }
+      if (visitors.size === 0) this.openers.delete(mint);
+    }
+    const candidates = new Map<string, { visitors: number; since: number; weight: number }>();
+    for (const list of byVisitor.values()) {
+      const mine = list.sort((a, b) => b.last - a.last).slice(0, T.watchPerVisitor);
+      const footprint = mine.reduce((sum, x) => sum + size(x.mint), 0);
+      for (const x of mine) {
+        const c = candidates.get(x.mint);
+        if (c) Object.assign(c, { visitors: c.visitors + 1, since: Math.min(c.since, x.first), weight: Math.min(c.weight, footprint) });
+        else candidates.set(x.mint, { visitors: 1, since: x.first, weight: footprint });
+      }
+    }
+    const out = new Map<string, number>();
+    let pools = 0;
+    for (const [mint, c] of [...candidates].sort((a, b) => b[1].visitors - a[1].visitors || a[1].weight - b[1].weight || a[1].since - b[1].since || a[0].localeCompare(b[0]))) {
+      // The first asset always fits (one asset is never refused for its size alone).
+      if (out.size > 0 && pools + size(mint) > T.watchMaxPools) continue;
+      pools += size(mint);
+      out.set(mint, c.weight);
+    }
+    this.openedAt = now;
+    this.openedNow = out;
+    return out;
+  }
+
+  /** Requests per asset and visitor in the last `watchMs` (memory only: never stored, never logged). */
+  private readonly openers = new Map<string, Map<string, { first: number; last: number }>>();
+  private openedAt = -1;
+  private openedNow = new Map<string, number>();
 
   /** CoinGecko's token-level 24h volume, supplied by another fetch of the same figure (no call is made for it here). */
   noteTokenVolume(mint: string, usd: number | null, at: number): void {
@@ -314,12 +408,36 @@ export class MarketActivityService {
     if (unread) a.pokedAt = at;
   }
 
+  /**
+   * Another source shows this very pool trading now (Solume's own Meteora data: the pool's 5-minute volume). A quiet
+   * pool not read within the busy interval becomes due at the busy cadence; at most once per busy interval per pool,
+   * and never for a pool the collector does not track. No call is made here.
+   */
+  notePoolTrading(address: string, at: number): void {
+    const p = this.pools.get(address);
+    if (!p || at - p.refreshedAt < ACTIVITY_TIMING.hotMs || at - p.signalAt < ACTIVITY_TIMING.hotMs) return;
+    if (this.busy(p)) return;
+    p.signalAt = at;
+  }
+
+  /** Read at the busy cadence on its own figures: enough volume in the last hour, or any trade in the recent window. */
+  private busy(p: PoolState): boolean {
+    if ((p.pool.volume['1h'] ?? 0) >= ACTIVITY_TIMING.hotMinUsd) return true;
+    const w = ACTIVITY_TIMING.recentWindow;
+    return w !== null && (p.pool.volume[w] ?? 0) > 0;
+  }
+
   /** The budget has nothing right now for busy pools or for opened panels: figures arrive later than their schedule. */
-  limited(): boolean {
+  limited(mint?: string): boolean {
     const budget = this.deps.client.budget;
     if (budget.pausedUntil() !== null) return false;
-    // Background reads, or the 30-second refresh of opened panels (its own lane and daily share).
-    return budget.blocked('pools_hot') !== null || budget.blocked('watch') !== null;
+    if (budget.blocked('pools_hot') !== null) return true;
+    // The 30-second refresh of opened panels (its own lane and share): said on the panels it is holding back only, the
+    // ones whose pools have waited more than two of their intervals; a panel served in full says nothing.
+    if (mint === undefined || budget.blocked('watch') === null) return false;
+    const now = this.deps.now();
+    if (!this.opened(now).has(mint)) return false;
+    return (this.assets.get(mint)?.tracked ?? []).some((address) => now - (this.pools.get(address)?.refreshedAt ?? now) > 2 * ACTIVITY_TIMING.watchedMs);
   }
 
   /** What is held for an asset right now (never a call). */
@@ -339,7 +457,7 @@ export class MarketActivityService {
     if (paused !== null) return { state: 'paused', resumesAt: paused };
     if (a && a.discoveryFailures > 0 && a.nextDiscoveryAt > now) return { state: 'retrying', resumesAt: a.nextDiscoveryAt };
     // An opened asset is fetched in the reader lane, any other in the discovery lane: waiting only when all are shut.
-    const lanes: CallLane[] = a && a.watchUntil > now ? ['watch', 'discovery'] : ['discovery'];
+    const lanes: CallLane[] = a && this.opened(now).has(a.mint) ? ['watch', 'discovery'] : ['discovery'];
     const resumes = lanes.map((lane) => budget.resumesAt(lane));
     if (resumes.every((at) => at !== null)) return { state: 'allowance', resumesAt: Math.min(...(resumes as number[])) };
     return { state: 'queued', resumesAt: null };
@@ -354,16 +472,18 @@ export class MarketActivityService {
 
   // ---- scheduling ---------------------------------------------------------------
 
-  private interval(p: PoolState, now: number): { kind: 'watched' | 'hot' | 'warm'; every: number } {
-    for (const mint of p.owners) if ((this.assets.get(mint)?.watchUntil ?? 0) > now) return { kind: 'watched', every: ACTIVITY_TIMING.watchedMs };
-    for (const mint of p.owners) if ((this.assets.get(mint)?.pokedAt ?? 0) > p.refreshedAt) return { kind: 'hot', every: ACTIVITY_TIMING.hotMs };
-    return (p.pool.volume['1h'] ?? 0) >= ACTIVITY_TIMING.hotMinUsd ? { kind: 'hot', every: ACTIVITY_TIMING.hotMs } : { kind: 'warm', every: ACTIVITY_TIMING.warmMs };
+  /** A pool's own schedule, whoever is looking: busy or quiet, by its figures and by the signals that it is trading. */
+  private schedule(p: PoolState): { kind: 'hot' | 'warm'; every: number } {
+    let hot = p.signalAt > p.refreshedAt || this.busy(p);
+    if (!hot) for (const mint of p.owners) if ((this.assets.get(mint)?.pokedAt ?? 0) > p.refreshedAt) hot = true;
+    return hot ? { kind: 'hot', every: ACTIVITY_TIMING.hotMs } : { kind: 'warm', every: ACTIVITY_TIMING.warmMs };
   }
 
   /** The most urgent job a lane's budget still allows, or null. */
   private next(now: number, blocked: ReadonlySet<CallLane>): Job | null {
     const allowed = (lane: CallLane) => !blocked.has(lane) && this.deps.client.budget.allows(lane);
-    const watched = [...this.assets.values()].filter((a) => a.watchUntil > now);
+    const opened = this.opened(now);
+    const watched = [...this.assets.values()].filter((a) => opened.has(a.mint));
 
     // 0. The plan's own counters, first after a start and then a few times a day: they bound what a day may spend.
     if (allowed('usage') && now - this.lastUsageAt >= ACTIVITY_TIMING.usageMs) return { lane: 'usage', run: () => this.refreshUsage() };
@@ -375,30 +495,48 @@ export class MarketActivityService {
     }
 
     // Pools by how overdue they are (relative to their own interval); never-refreshed pools are due at once.
-    const due: { address: string; p: PoolState; kind: 'watched' | 'hot' | 'warm'; every: number; over: number; urgent: boolean }[] = [];
+    // `due`: on the pool's own schedule (busy or quiet). `panel`: pools of opened assets, due every 30 seconds in the
+    // reader lane. A pool of an opened asset is in `due` only when its own schedule says so: when the reader lane is
+    // short, opened panels fall back to the background schedule and never crowd quiet pools out of the other lanes.
+    type Due = { address: string; p: PoolState; kind: 'hot' | 'warm'; over: number; urgent: boolean; weight: number };
+    const due: Due[] = [];
+    const panel: Due[] = [];
     for (const [address, p] of this.pools) {
-      const { kind, every } = this.interval(p, now);
-      const at = p.refreshedAt === 0 ? 0 : p.refreshedAt + every * Math.min(8, 2 ** Math.min(p.failures, 3));
-      if (at > now) continue;
-      // Never read, or its asset's token-level volume just rose (trades the held figures do not show): no waiting.
-      let urgent = p.refreshedAt === 0;
-      for (const mint of p.owners) if ((this.assets.get(mint)?.pokedAt ?? 0) > p.refreshedAt) urgent = true;
-      due.push({ address, p, kind, every, over: p.refreshedAt === 0 ? Number.MAX_SAFE_INTEGER : (now - at) / every, urgent });
+      const own = this.schedule(p);
+      const backoff = Math.min(8, 2 ** Math.min(p.failures, 3));
+      const overdue = (every: number): number => (p.refreshedAt === 0 ? Number.MAX_SAFE_INTEGER : (now - (p.refreshedAt + every * backoff)) / every);
+      // Never read, or another source shows trades the held figures do not have: no waiting.
+      let urgent = p.refreshedAt === 0 || p.signalAt > p.refreshedAt;
+      let weight = Number.MAX_SAFE_INTEGER;
+      for (const mint of p.owners) {
+        if ((this.assets.get(mint)?.pokedAt ?? 0) > p.refreshedAt) urgent = true;
+        weight = Math.min(weight, opened.get(mint) ?? Number.MAX_SAFE_INTEGER);
+      }
+      const entry = { address, p, kind: own.kind, urgent, weight };
+      if (overdue(own.every) >= 0) due.push({ ...entry, over: overdue(own.every) });
+      if (weight !== Number.MAX_SAFE_INTEGER && overdue(ACTIVITY_TIMING.watchedMs) >= 0) panel.push({ ...entry, over: overdue(ACTIVITY_TIMING.watchedMs) });
     }
-    const batch = (pick: (d: (typeof due)[number]) => boolean, wait = true): string[] => {
+    const fill = (first: Due[]): string[] => {
+      // Spare slots take the other pools already due on their own schedule (most overdue first): fewer, fuller calls.
+      const taken = new Set(first.map((d) => d.address));
+      const rest = due.filter((d) => !taken.has(d.address)).sort((a, b) => b.over - a.over);
+      // Slots still empty after that go to opened panels' pools: a call that is made anyway carries them for nothing.
+      for (const d of rest) taken.add(d.address);
+      const spare = panel.filter((d) => !taken.has(d.address)).sort((a, b) => a.weight - b.weight || b.over - a.over);
+      return [...first, ...rest, ...spare].slice(0, POOLS_PER_CALL).map((d) => d.address);
+    };
+    const batch = (pick: (d: Due) => boolean): string[] => {
       const first = due.filter(pick).sort((a, b) => b.over - a.over);
       if (first.length === 0) return [];
       // A call is made when it is full, or once its most overdue pool has waited its share (see `fillWait`).
-      if (wait && due.length < POOLS_PER_CALL && first[0]!.over < ACTIVITY_TIMING.fillWait && !first.some((d) => d.urgent)) return [];
-      // Spare slots take the other pools already due (most overdue first): fewer, fuller calls.
-      const rest = due.filter((d) => !pick(d)).sort((a, b) => b.over - a.over);
-      return [...first, ...rest].slice(0, POOLS_PER_CALL).map((d) => d.address);
+      if (due.length < POOLS_PER_CALL && first[0]!.over < ACTIVITY_TIMING.fillWait && !first.some((d) => d.urgent)) return [];
+      return fill(first);
     };
 
-    // 2. Pools of opened assets: at once, a reader is waiting.
-    if (allowed('watch')) {
-      const addresses = batch((d) => d.kind === 'watched', false);
-      if (addresses.length > 0) return { lane: 'watch', run: () => this.refresh(addresses, 'watch') };
+    // 2. Pools of opened assets: at once, a reader is waiting. The visitors who ask for least first (see opened()).
+    if (allowed('watch') && panel.length > 0) {
+      const addresses = fill(panel.sort((a, b) => a.weight - b.weight || b.over - a.over));
+      return { lane: 'watch', run: () => this.refresh(addresses, 'watch') };
     }
     // 3. Pools trading in the last hour, and pools never refreshed.
     if (allowed('pools_hot')) {
@@ -408,7 +546,7 @@ export class MarketActivityService {
     // 4. The coverage reference (token-level 24h volume), unless it is supplied from outside.
     if (allowed('price') && now - this.externalVolumeAt > ACTIVITY_TIMING.tokenVolumeMs * 2) {
       // Every asset held, discovered yet or not: one call covers a hundred, instead of one per newly discovered asset.
-      const stale = [...this.assets.values()].filter((a) => !a.noPools && now - (a.tokenVolume24h?.at ?? a.volumeAskedAt) >= ACTIVITY_TIMING.tokenVolumeMs);
+      const stale = [...this.assets.values()].filter((a) => !a.noPools && (a.listed || a.discoveredAt > 0 || opened.has(a.mint)) && now - (a.tokenVolume24h?.at ?? a.volumeAskedAt) >= ACTIVITY_TIMING.tokenVolumeMs);
       if (stale.length > 0) {
         const mints = stale.sort((a, b) => (a.tokenVolume24h?.at ?? a.volumeAskedAt) - (b.tokenVolume24h?.at ?? b.volumeAskedAt)).slice(0, TOKENS_PER_CALL).map((a) => a.mint);
         return { lane: 'price', run: () => this.refreshTokenVolumes(mints) };
@@ -416,7 +554,9 @@ export class MarketActivityService {
     }
     // 5. Discovery: assets never discovered first (the owner's order), then the longest overdue.
     if (allowed('discovery')) {
-      const a = [...this.assets.values()].filter((x) => x.nextDiscoveryAt <= now).sort((x, y) => Number(x.discoveredAt !== 0) - Number(y.discoveredAt !== 0) || (x.discoveredAt === 0 ? x.order - y.order : x.nextDiscoveryAt - y.nextDiscoveryAt))[0];
+      // An asset held only because someone asked for it is searched once its panel counts as opened (see opened()):
+      // a single request for each of thousands of tokens starts no search.
+      const a = [...this.assets.values()].filter((x) => x.nextDiscoveryAt <= now && (x.listed || x.discoveredAt > 0 || opened.has(x.mint))).sort((x, y) => Number(x.discoveredAt !== 0) - Number(y.discoveredAt !== 0) || (x.discoveredAt === 0 ? x.order - y.order : x.nextDiscoveryAt - y.nextDiscoveryAt))[0];
       if (a) return { lane: 'discovery', run: () => this.discover(a, 'discovery') };
     }
     // 6. Everything else that is due.
@@ -509,7 +649,7 @@ export class MarketActivityService {
       if (!keep.has(p.address)) continue;
       const cur = this.pools.get(p.address);
       if (cur) cur.owners.add(a.mint);
-      else this.pools.set(p.address, { pool: p, refreshedAt: 0, owners: new Set([a.mint]), failures: 0 });
+      else this.pools.set(p.address, { pool: p, refreshedAt: 0, owners: new Set([a.mint]), failures: 0, signalAt: 0 });
     }
     a.tracked = traded.filter((p) => keep.has(p.address)).map((p) => p.address);
     a.discoveredPools = traded.length;
@@ -626,7 +766,7 @@ export class MarketActivityService {
     return {
       v: 1,
       at: this.deps.now(),
-      assets: [...this.assets.values()].filter((a) => a.discoveredAt > 0).map(({ watchUntil: _w, lastRequestAt: _r, ...rest }) => ({ ...rest, tracked: [...rest.tracked] })),
+      assets: [...this.assets.values()].filter((a) => a.discoveredAt > 0).map(({ lastRequestAt: _r, ...rest }) => ({ ...rest, tracked: [...rest.tracked] })),
       pools: [...this.pools.values()].map((p) => ({ pool: p.pool, refreshedAt: p.refreshedAt, owners: [...p.owners], failures: p.failures })),
     };
   }
@@ -644,7 +784,7 @@ export class MarketActivityService {
     const pools = new Map<string, PoolState>();
     for (const p of stored.pools) {
       if (!p || typeof p !== 'object' || !p.pool || typeof p.pool.address !== 'string' || !p.pool.volume || !Array.isArray(p.owners)) continue;
-      pools.set(p.pool.address, { pool: p.pool, refreshedAt: Number(p.refreshedAt) || 0, owners: new Set(), failures: 0 });
+      pools.set(p.pool.address, { pool: p.pool, refreshedAt: Number(p.refreshedAt) || 0, owners: new Set(), failures: 0, signalAt: 0 });
     }
     let restored = 0;
     for (const s of stored.assets) {
@@ -652,7 +792,7 @@ export class MarketActivityService {
       const a = this.assets.get(s.mint) ?? this.create(s.mint);
       const tracked = s.tracked.filter((address) => pools.has(address));
       // Listed as stored until the owner next says which assets it lists: a restored asset is not pruned meanwhile.
-      Object.assign(a, { ...s, tracked, discoveryFailures: 0, thinStreak: Number.isFinite(s.thinStreak) ? s.thinStreak : 0, listed: a.listed || s.listed === true, watchUntil: a.watchUntil, lastRequestAt: Math.max(a.lastRequestAt, now) });
+      Object.assign(a, { ...s, tracked, discoveryFailures: 0, thinStreak: Number.isFinite(s.thinStreak) ? s.thinStreak : 0, listed: a.listed || s.listed === true, lastRequestAt: Math.max(a.lastRequestAt, now) });
       for (const address of tracked) {
         const p = pools.get(address)!;
         p.owners.add(a.mint);
@@ -683,7 +823,9 @@ export class MarketActivityService {
         discovered: assets.filter((a) => a.discoveredAt > 0).length,
         withoutPools: assets.filter((a) => a.noPools).length,
         truncated: assets.filter((a) => a.truncated).length,
-        watched: assets.filter((a) => a.watchUntil > now).length,
+        watched: this.opened(now).size,
+        /** Assets someone asked for in the last 90 s, opened or not (a request alone accelerates nothing). */
+        requested: [...this.openers.values()].filter((m) => [...m.values()].some((v) => now - v.last <= ACTIVITY_TIMING.watchMs)).length,
         discoveryDue: assets.filter((a) => a.nextDiscoveryAt <= now).length,
       },
       pools: { tracked: all.length, shared: all.filter((p) => p.owners.size > 1).length, hot: ages(hot), other: ages(all.filter((p) => !hot.includes(p))) },

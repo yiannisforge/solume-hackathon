@@ -20,7 +20,7 @@ import {
   type ActivityPool,
 } from '../src/shared/market-activity';
 import { CACHE_PARAMS, HEAVY_PATH, OWNER_PATH, cacheKeyUrl, createApp, rateLimitBucket } from '../src/worker/api/app';
-import { ACTIVITY_STALE_MS, COINGECKO_ATTRIBUTION, marketActivityResponse } from '../src/worker/api/market-activity';
+import { ACTIVITY_STALE_MS, COINGECKO_ATTRIBUTION, marketActivityResponse, visitorKey } from '../src/worker/api/market-activity';
 import { createHttpClient, RateLimitedError, type FetchFn } from '../src/worker/lib/http';
 import { silentLogger, type LogFields, type Logger } from '../src/worker/lib/log';
 import { ACTIVITY_STATE_PREFIX, loadActivityState, saveActivityState, type ActivityStorage } from '../src/worker/live/activity-storage';
@@ -97,6 +97,52 @@ describe('market activity calculations', () => {
     expect(a.pools).toBe(2);
     expect(a.totals).toMatchObject({ volume: 200, buys: 6, sells: 11, buyUsd: 80, sellUsd: 120 });
     expect(a.dexes.find((d) => d.dexId === 'raydium-clmm')).toMatchObject({ buys: 2, sells: 10, buyUsd: 20, sellUsd: 100 });
+  });
+
+  it('says whether the selected window is current, partly late or stale: a figure fetched longer ago than its window is never passed off as current', () => {
+    const now = T0;
+    const clock = { now, maxAgeMs: 40 * 60_000 };
+    const min = 60_000;
+    // A busy DLMM pool read 2 minutes ago, a quiet Orca pool read 12 minutes ago that showed a trade then, another quiet one that showed none.
+    const busy = ap('f-busy', 'meteora', { v: { '5m': 900, '15m': 2_000, '30m': 3_000, '1h': 5_000, '24h': 50_000 }, at: now - 2 * min });
+    const lateOne = ap('f-late', 'orca', { v: { '5m': 100, '15m': 100, '30m': 100, '1h': 100, '24h': 900 }, at: now - 12 * min });
+    const idle = ap('f-idle', 'raydium', { v: { '5m': 0, '15m': 0, '30m': 0, '1h': 0, '24h': 400 }, at: now - 18 * min });
+
+    // Without the time nothing is added (stored responses and other callers are unchanged).
+    expect(computeMarketActivity([busy, lateOne, idle], ASSET, '5m').freshness).toBeUndefined();
+
+    // 5M: the Orca figure describes five minutes that ended seven minutes ago. Counted, and said: 10 % of the volume.
+    const m5 = computeMarketActivity([busy, lateOne, idle], ASSET, '5m', clock);
+    expect(m5.totals.volume).toBe(1_000);
+    expect(m5.freshness).toEqual({ state: 'partial', limitMs: 5 * min, lateVolume: 100, lateShare: 0.1, latePools: 1 });
+    expect(m5.dexes.map((d) => [d.dexId, d.lateVolume ?? 0])).toEqual([['meteora', 0], ['orca', 100], ['raydium', 0]]);
+    // A quiet pool that showed no trade is not "late volume": it adds no warning (its zero is what the signals watch).
+    expect(computeMarketActivity([busy, idle], ASSET, '5m', clock).freshness).toMatchObject({ state: 'fresh', lateVolume: 0, latePools: 0 });
+    // The same figures in the windows that are long enough for them are current.
+    expect(computeMarketActivity([busy, lateOne, idle], ASSET, '15m', clock).freshness).toMatchObject({ state: 'fresh', limitMs: 15 * min, lateVolume: 0 });
+    expect(computeMarketActivity([busy, lateOne, idle], ASSET, '1h', clock).freshness).toMatchObject({ state: 'fresh', limitMs: 40 * min });
+    // Under the asset list's threshold (1 % of the window, and a dollar) it is not worth a mark.
+    const dust = ap('f-dust', 'orca', { v: { '5m': 5, '24h': 900 }, at: now - 12 * min });
+    expect(computeMarketActivity([busy, dust], ASSET, '5m', clock).freshness).toMatchObject({ state: 'fresh', lateVolume: 5 });
+    // Half or more of the window from late figures: stale, not partly late.
+    const bigLate = ap('f-biglate', 'orca', { v: { '5m': 2_000, '24h': 9_000 }, at: now - 6 * min });
+    expect(computeMarketActivity([busy, bigLate], ASSET, '5m', clock).freshness).toMatchObject({ state: 'stale', latePools: 1 });
+    // A pool figure older than any refresh schedule: stale in every window, whatever it shows.
+    const overdue = ap('f-overdue', 'orca', { v: { '5m': 0, '1h': 0, '24h': 100 }, at: now - 41 * min });
+    for (const tf of ['5m', '1h', '24h'] as const) expect(computeMarketActivity([busy, overdue], ASSET, tf, clock).freshness?.state).toBe('stale');
+    // DLMM breakdown: a late DLMM figure is marked on the pool-type rows it enters.
+    const lateDlmm = ap('f-late-dlmm', 'meteora', { v: { '5m': 300, '24h': 5_000 }, at: now - 9 * min });
+    const withDlmm = computeMarketActivity([busy, lateDlmm], ASSET, '5m', clock);
+    expect([withDlmm.meteora.dlmm.lateVolume, withDlmm.meteora.dlmmCombined.lateVolume, withDlmm.meteora.dammV2.lateVolume]).toEqual([300, 300, undefined]);
+    expect(withDlmm.freshness).toMatchObject({ state: 'partial', lateVolume: 300, lateShare: 0.25 });
+    // No pools at all: nothing to call fresh.
+    expect(computeMarketActivity([], ASSET, '5m', clock).freshness).toBeNull();
+
+    // The API: `stale` only for stale; partly late travels in `activity.freshness`.
+    const held = (pools: ActivityPool[]) => ({ enabled: true, known: true, now, snapshot: { status: 'ready' as const, pools, discoveredAt: now - min, discoveredPools: pools.length, truncated: false, tokenVolume24h: null } });
+    expect(marketActivityResponse({ mint: ASSET, symbol: 'A' }, '5m', held([busy, lateOne, idle]))).toMatchObject({ status: 'ok', stale: false, activity: { freshness: { state: 'partial' } } });
+    expect(marketActivityResponse({ mint: ASSET, symbol: 'A' }, '5m', held([busy, bigLate]))).toMatchObject({ status: 'ok', stale: true });
+    expect(marketActivityResponse({ mint: ASSET, symbol: 'A' }, '15m', held([busy, lateOne, idle]))).toMatchObject({ stale: false, activity: { freshness: { state: 'fresh' } } });
   });
 
   it('keeps an unreported window unknown and gives no share when nothing traded', () => {
@@ -325,7 +371,8 @@ describe('CoinGecko call budget', () => {
     expect(budget.stats()).toMatchObject({ dailyCap: 18_000, effectiveCap: 5_000, remainingToday: 5_000, plan: { dailyCap: 5_000 } });
     reserves(5_000);
     spend(4_249 - 1_750);
-    expect(open()).toEqual([...LANES].sort());
+    // Opened panels have had their whole share of the cap in force (15 %): that lane waits, the others go on.
+    expect(open()).toEqual(LANES.filter((l) => l !== 'watch').sort());
     spend(1); // 85 % of the cap in force
     expect(budget.blocked('discovery')).toBe('daily_cap');
     expect(budget.allows('pools_hot')).toBe(true);
@@ -601,6 +648,9 @@ interface RawSpec {
   quote: string;
   h24: number;
   h1?: number;
+  /** Volume in the last 5 / 15 minutes (the 30-minute figure follows the 15-minute one). */
+  m5?: number;
+  m15?: number;
   reserve?: number;
   buys1h?: number;
   sells1h?: number;
@@ -609,7 +659,7 @@ interface RawSpec {
 /** A pool row in CoinGecko's shape (numbers as strings, ids prefixed with the network); `breakdown` as /pools/multi adds it. */
 function rawPool(s: RawSpec, breakdown: boolean): unknown {
   const h1 = s.h1 ?? 0;
-  const per = (f: number) => ({ m5: '0', m15: '0', m30: '0', h1: String(h1 * f), h6: String(Math.max(h1, s.h24 / 4) * f), h24: String(s.h24 * f) });
+  const per = (f: number) => ({ m5: String((s.m5 ?? 0) * f), m15: String((s.m15 ?? 0) * f), m30: String((s.m15 ?? 0) * f), h1: String(h1 * f), h6: String(Math.max(h1, s.h24 / 4) * f), h24: String(s.h24 * f) });
   return {
     id: `solana_${s.address}`,
     type: 'pool',
@@ -955,7 +1005,13 @@ describe('market activity collector', () => {
     const before = cg.requests.length;
     expect(service.watch(A)).toBe(true);
     expect(cg.requests.length).toBe(before); // opening the panel is never a call
-    clock.t += 29_000;
+    // One request alone accelerates nothing; the panel's next poll (it polls every 15 s) makes it an opened panel.
+    clock.t += 10_000;
+    expect(await settle()).toBe(0);
+    expect(service.diagnostics().assets).toMatchObject({ watched: 0, requested: 1 });
+    service.watch(A);
+    expect(service.diagnostics().assets).toMatchObject({ watched: 1, requested: 1 });
+    clock.t += 19_000;
     expect(await settle()).toBe(0);
     clock.t += 2_000;
     expect(await settle()).toBe(1);
@@ -1420,7 +1476,15 @@ describe('market activity collector', () => {
     expect(service.watch(W)).toBe(true);
     expect(service.snapshot(W).status).toBe('pending');
     expect(cg.requests.length).toBe(before);
-    expect(service.diagnostics().assets).toMatchObject({ total: 2, listed: 1, watched: 1 });
+    expect(service.diagnostics().assets).toMatchObject({ total: 2, listed: 1, watched: 0, requested: 1 });
+    // A single request starts no search for an asset nobody lists (a crawler asking for every token costs nothing)…
+    await settle();
+    expect(cg.requests.length).toBe(before);
+    expect(service.snapshot(W)).toMatchObject({ status: 'pending', pending: { state: 'queued' } });
+    // …the panel's next poll does.
+    clock.t += 15_000;
+    service.watch(W);
+    expect(service.diagnostics().assets).toMatchObject({ watched: 1 });
 
     await settle();
     expect(service.snapshot(W)).toMatchObject({ status: 'ready', discoveredPools: 2 });
@@ -1435,6 +1499,158 @@ describe('market activity collector', () => {
     expect(service.snapshot(W).status).toBe('pending');
     expect(service.diagnostics().pools.tracked).toBe(25);
     expect(service.snapshot(A).status).toBe('ready');
+  });
+
+  it('reads a pool at the busy cadence while its last figures show a trade in the last 15 minutes, and when Solume’s Meteora data shows it trading', async () => {
+    const { cg, clock, service, settle } = rig();
+    // Three quiet pools (under $100 in the hour): one traded in the last 5 minutes, one in the last 15, one not at all.
+    const now5 = spec('rc-5m', 'orca', 400, { mint: A, h1: 20 });
+    const now15 = spec('rc-15m', 'orca', 300, { mint: A, h1: 20 });
+    const idle = spec('rc-idle', 'meteora', 300, { mint: A, h1: 0 });
+    cg.setPools(A, [[now5, now15, idle]]);
+    cg.volumes.set(A, 1_000);
+    const short = (address: string, m5: number, m15: number) => Object.assign(cg.rows.get(address)!, { m5, m15 });
+    short(now5.address, 12, 12);
+    short(now15.address, 0, 9);
+    short(idle.address, 0, 0);
+    service.setAssets([A]);
+    await settle();
+    const reads = (address: string) => cg.of('pools_multi').filter((c) => c.ids.includes(address)).length;
+    const base = [now5, now15, idle].map((p) => reads(p.address));
+    // One busy interval later the two that traded recently are read again; the idle one waits its 20 minutes.
+    clock.t = T0 + HOT + HOT_FILL + 1_000;
+    await settle();
+    expect([now5, now15, idle].map((p, i) => reads(p.address) - base[i]!)).toEqual([1, 1, 0]);
+    // Once their figures show no trade in the last 15 minutes they are quiet pools again.
+    short(now5.address, 0, 0);
+    short(now15.address, 0, 0);
+    clock.t += HOT + HOT_FILL + 1_000;
+    await settle();
+    const quietFrom = [now5, now15, idle].map((p) => reads(p.address));
+    clock.t += HOT + HOT_FILL + 1_000;
+    await settle();
+    expect([now5, now15, idle].map((p, i) => reads(p.address) - quietFrom[i]!)).toEqual([0, 0, 0]);
+
+    // Solume's own Meteora data shows the idle Meteora pool trading: it is due now, alone, without waiting to fill a call.
+    const before = cg.of('pools_multi').length;
+    service.notePoolTrading(idle.address, clock.t);
+    service.notePoolTrading(addr('rc-not-tracked'), clock.t);
+    await settle();
+    expect(cg.of('pools_multi').length).toBe(before + 1);
+    expect(cg.of('pools_multi').at(-1)!.ids).toContain(idle.address);
+    // Repeating the signal every few seconds reads it at most once per busy interval.
+    const from = reads(idle.address);
+    for (let i = 0; i < 60; i++) {
+      clock.t += 5_000;
+      service.notePoolTrading(idle.address, clock.t);
+      await service.runSlice(clock.t + 4_000);
+    }
+    expect(reads(idle.address) - from).toBeLessThanOrEqual(2);
+  });
+
+  it('counts a visitor by network, hashed: an IPv6 client cannot rotate inside its own /64, and no address is kept', () => {
+    const a = visitorKey('2001:db8:1:2:aaaa:bbbb:cccc:dddd');
+    expect(visitorKey('2001:DB8:1:2:1111:2222:3333:4444')).toBe(a);
+    expect(visitorKey('2001:db8:1:3:aaaa:bbbb:cccc:dddd')).not.toBe(a);
+    expect(visitorKey('203.0.113.7')).not.toBe(visitorKey('203.0.113.8'));
+    expect([visitorKey(undefined), visitorKey(''), visitorKey(null)]).toEqual(['unknown', 'unknown', 'unknown']);
+    for (const key of [a, visitorKey('203.0.113.7')]) expect(key).toMatch(/^v[0-9a-z]+$/);
+    expect(a).not.toContain('2001');
+  });
+
+  it('opened panels: one visitor accelerates at most two assets, however many they poll or switch between', async () => {
+    const { cg, clock, service, settle, budget } = rig();
+    const mints = Array.from({ length: 12 }, (_, i) => addr(`guard-${i}`));
+    for (const m of mints) {
+      cg.setPools(m, [[spec(`g-${m.slice(0, 6)}`, 'orca', 500, { mint: m, h1: 0 })]]);
+      cg.volumes.set(m, 500);
+    }
+    service.setAssets(mints);
+    await settle();
+    // A client polls every asset's panel every 15 seconds for ten minutes.
+    const start = budget.stats().byLane.watch ?? 0;
+    for (let t = 0; t < 10 * 60_000; t += 5_000) {
+      clock.t += 5_000;
+      if (t % 15_000 === 0) for (const m of mints) service.watch(m, 'visitor-1');
+      await service.runSlice(clock.t + 4_000);
+    }
+    expect(service.diagnostics().assets).toMatchObject({ watched: ACTIVITY_TIMING.watchPerVisitor, requested: 12 });
+    // Two pools at the opened cadence: one call per 30 seconds, not six times that.
+    expect((budget.stats().byLane.watch ?? 0) - start).toBeLessThanOrEqual(21);
+    // A second visitor's panel is opened alongside, and both visitors' assets are served.
+    service.watch(mints[5]!, 'visitor-2');
+    clock.t += 15_000;
+    service.watch(mints[5]!, 'visitor-2');
+    for (const m of mints) service.watch(m, 'visitor-1');
+    expect(service.diagnostics().assets.watched).toBe(ACTIVITY_TIMING.watchPerVisitor + 1);
+    // Many visitors on the same asset count once.
+    for (let v = 0; v < 30; v++) service.watch(mints[5]!, `crowd-${v}`);
+    clock.t += 15_000;
+    for (let v = 0; v < 30; v++) service.watch(mints[5]!, `crowd-${v}`);
+    expect(service.diagnostics().assets.watched).toBeLessThanOrEqual(ACTIVITY_TIMING.watchPerVisitor + 1);
+  });
+
+  it('opened panels: rotating identifiers cannot accelerate more than the global bound, and never evict a panel being read', async () => {
+    const { cg, clock, service, settle } = rig();
+    const mints = Array.from({ length: 30 }, (_, i) => addr(`rot-${i}`));
+    for (const m of mints) {
+      cg.setPools(m, [Array.from({ length: 20 }, (_, k) => spec(`r-${m.slice(0, 5)}-${k}`, 'orca', 100, { mint: m, h1: 0 }))]);
+      cg.volumes.set(m, 2_000);
+    }
+    service.setAssets(mints);
+    await settle();
+    const size = (m: string) => service.snapshot(m).pools.length;
+    // A reader has one panel open…
+    service.watch(mints[29]!, 'reader');
+    clock.t += 15_000;
+    service.watch(mints[29]!, 'reader');
+    // …then 29 other identifiers each open a different asset and keep polling.
+    for (let round = 0; round < 3; round++) {
+      for (let i = 0; i < 29; i++) service.watch(mints[i]!, `rotating-${i}`);
+      service.watch(mints[29]!, 'reader');
+      clock.t += 15_000;
+    }
+    for (let i = 0; i < 29; i++) service.watch(mints[i]!, `rotating-${i}`);
+    const due: string[] = [];
+    // What the collector would refresh at the opened cadence: read from its next calls.
+    const before = cg.of('pools_multi').length;
+    clock.t += 31_000;
+    for (let i = 0; i < 29; i++) service.watch(mints[i]!, `rotating-${i}`);
+    service.watch(mints[29]!, 'reader');
+    await settle();
+    for (const c of cg.of('pools_multi').slice(before)) due.push(...c.ids);
+    expect(due.length).toBeLessThanOrEqual(ACTIVITY_TIMING.watchMaxPools);
+    expect(service.diagnostics().assets.watched).toBeLessThanOrEqual(Math.floor(ACTIVITY_TIMING.watchMaxPools / size(mints[0]!)));
+    // The reader's panel, open first, is among them.
+    expect(due).toEqual(expect.arrayContaining(service.snapshot(mints[29]!).pools.map((p) => p.address)));
+  });
+
+  it('opened panels: when the lane is short, the visitor who asks for little is served before the one who asks for most', async () => {
+    const { cg, clock, service, settle } = rig();
+    const big = [addr('fair-big-1'), addr('fair-big-2')];
+    const small = addr('fair-small');
+    for (const m of big) {
+      cg.setPools(m, [Array.from({ length: 40 }, (_, k) => spec(`fb-${m.slice(0, 5)}-${k}`, 'orca', 100, { mint: m, h1: 0 }))]);
+      cg.volumes.set(m, 4_000);
+    }
+    cg.setPools(small, [[spec('fs-1', 'orca', 500, { mint: small, h1: 0 }), spec('fs-2', 'meteora', 500, { mint: small, h1: 0 })]]);
+    cg.volumes.set(small, 1_000);
+    service.setAssets([...big, small]);
+    await settle();
+    const poll = () => {
+      for (const m of big) service.watch(m, 'heavy');
+      service.watch(small, 'light');
+    };
+    poll();
+    clock.t += 15_000;
+    poll();
+    clock.t += 31_000;
+    poll();
+    const before = cg.of('pools_multi').length;
+    // 82 opened pools are due; the first call (50 pools) carries the light visitor's two.
+    await service.runSlice(clock.t + 1);
+    const firstCall = cg.of('pools_multi')[before]!;
+    expect(firstCall.ids).toEqual(expect.arrayContaining(service.snapshot(small).pools.map((p) => p.address)));
   });
 
   it('re-discovers early when tracked pools stop covering the token’s volume, and keeps a pool whose identity changed', async () => {
@@ -1587,8 +1803,10 @@ describe('GET /api/assets/:mint/activity', () => {
     const { asked, get } = await setup(() => ({ enabled: true, known: true, now: F.response1h.generatedAt, snapshot: snapshot() }));
     const h1 = await get<MarketActivityResponse>(path(), ON);
     expect(h1.status).toBe(200);
-    expect(h1.body).toEqual(F.response1h);
-    expect((await get<MarketActivityResponse>(path(MINT, '?timeframe=24h'), ON)).body).toEqual({ ...F.response24h, generatedAt: F.response1h.generatedAt });
+    // The stored figures, unchanged, plus the freshness of the selected window (the pools were all read seconds before).
+    const fresh = (r: MarketActivityResponse) => ({ ...r, activity: { ...r.activity, freshness: { state: 'fresh', limitMs: ACTIVITY_STALE_MS, lateVolume: 0, lateShare: 0, latePools: 0 } } });
+    expect(h1.body).toEqual(fresh(F.response1h));
+    expect((await get<MarketActivityResponse>(path(MINT, '?timeframe=24h'), ON)).body).toEqual(fresh({ ...F.response24h, generatedAt: F.response1h.generatedAt }));
     // No timeframe = the default, 1h; every supported timeframe answers.
     expect((await get<MarketActivityResponse>(path(MINT, ''), ON)).body.timeframe).toBe('1h');
     for (const tf of TIMEFRAMES) expect((await get<MarketActivityResponse>(path(MINT, `?timeframe=${tf}`), ON)).body.activity!.timeframe).toBe(tf);

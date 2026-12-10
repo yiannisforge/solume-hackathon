@@ -228,7 +228,11 @@ export interface MarketActivityResponse {
    * the last 24 hours; off = Market Activity is switched off.
    */
   status: 'ok' | 'warming' | 'pending' | 'no_pools' | 'off';
-  /** The oldest pool figure used is older than its refresh schedule allows (CoinGecko unreachable, or the day's call budget spent). */
+  /**
+   * The selected window's figures are not current: a pool figure is older than its refresh schedule allows, or half or
+   * more of the window's volume comes from figures fetched longer ago than the window is long (CoinGecko unreachable,
+   * or the call budget spent). A smaller late part is `activity.freshness.state === 'partial'`.
+   */
   stale: boolean;
   /**
    * Present and true while pool refreshes are waiting on Solume's CoinGecko request allowance: the figures are being

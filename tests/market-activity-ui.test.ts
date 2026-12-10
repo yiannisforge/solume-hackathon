@@ -403,12 +403,36 @@ describe('Market Activity panel: states', () => {
     expect(loading).toBe('<div class="mact"><div class="skeleton block small"></div></div>');
   });
 
+  it('freshness of the selected window: current says so quietly, partly late gets one line and a mark on the DEXes concerned, never a wall of warnings', () => {
+    const fresh = [pool('fr-1', 'meteora', 1_200, 30_000), pool('fr-2', 'orca', 600, 9_000)];
+    const withClock = (pools: ActivityPool[], tf: Timeframe) => response(pools, tf, { activity: computeMarketActivity(pools, MINT, tf, { now: NOW, maxAgeMs: 40 * 60_000 }) });
+    // Current: no alert, no mark; the footer names the window and the oldest figure.
+    const current = view(withClock(fresh, '5m'));
+    expect(current).not.toContain('mact-alert');
+    expect(current).not.toContain('mact-late');
+    expect(visible(current)).toContain('5M current · oldest figure fetched 20s ago');
+    // Partly late: an Orca figure fetched 9 minutes ago in a 5M view.
+    const late = [fresh[0]!, pool('fr-2', 'orca', 600, 9_000, { at: NOW - 9 * 60_000 })];
+    const partly = view(withClock(late, '5m'));
+    const text = visible(partly);
+    expect(text).toContain('Partly late: 33.3% of this 5M volume ($50, 1 pool) comes from pool figures fetched more than 5 minutes ago.');
+    expect(text).toContain('5M partly late · oldest figure fetched 9m ago');
+    expect(partly.match(/class="flag mact-late"/g)?.length).toBe(1);
+    expect((partly.match(/class="mact-alert/g) ?? []).length).toBe(1);
+    // The same pools in the 15M view are current: nothing is said.
+    expect(view(withClock(late, '15m'))).not.toContain('mact-late');
+    // Stale has its own note; the partly-late line is not stacked on top of it.
+    const stale = view({ ...withClock(late, '5m'), stale: true });
+    expect((stale.match(/class="mact-alert/g) ?? []).length).toBe(1);
+    expect(visible(stale)).toContain('Stale ·');
+  });
+
   it('stale: a visible note above the figures and beside the age; a failed refresh and a pending timeframe are said too', () => {
     const html = view({ ...nvdax, stale: true });
     const text = visible(html);
     expect(html).toContain('class="mact-alert mact-stale" role="status"');
-    expect(text).toContain('Stale: the oldest figure here is older than its refresh schedule allows');
-    expect(text).toContain('Oldest figure fetched 9s ago · stale');
+    expect(text).toContain('Stale: these figures are older than the selected timeframe or their refresh schedule allows');
+    expect(text).toContain('Stale · oldest figure fetched 9s ago');
     expect(html).toContain('>40.84%<'); // the last figures stay on screen
     expect(visible(view(nvdax, { failing: true }))).toContain('The last refresh failed: these are the last figures received.');
     expect(view(nvdax, { busy: true })).toContain('class="mact-panel is-busy" aria-label="NVDAx market intelligence" aria-busy="true"');

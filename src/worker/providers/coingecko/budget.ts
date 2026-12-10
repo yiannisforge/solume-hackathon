@@ -266,6 +266,9 @@ export class CallBudget {
     if (own !== undefined && mine >= this.dailyCap * own) return 'lane_cap';
     // Against what is released so far.
     const line = cap * this.paceShare();
+    // A lane with a share of its own has that share released through the day like everything else: reader-driven
+    // work can spend, at any moment, only its share of what is released so far — never the whole day's by the afternoon.
+    if (own !== undefined && mine >= line * own) return 'pace';
     if (this.state.used < line * LANE_CEILING[lane]) return null;
     if (reserve !== undefined && mine < line * reserve && this.state.used < line * RESERVE_CEILING) return null;
     return 'pace';
@@ -288,6 +291,8 @@ export class CallBudget {
     // The smallest released share at which either rule above lets the lane through.
     let share = this.state.used / (cap * LANE_CEILING[lane]);
     if (reserve !== undefined) share = Math.min(share, Math.max(mine / (cap * reserve), this.state.used / (cap * RESERVE_CEILING)));
+    const own = LANE_SHARE_MAX[lane];
+    if (own !== undefined) share = Math.max(share, mine / (cap * own));
     const at = Number.isFinite(share) ? this.whenReleased(share) : null;
     return at === null ? dayStart + DAY_MS : Math.max(now + 1_000, at);
   }

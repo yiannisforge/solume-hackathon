@@ -232,14 +232,43 @@ and the sample-based price changes rebuild over the following minutes and hours.
   is how a new or newly busy pool is found.
 - **Tracking** — the pools holding 99.5 % of the discovered 24h volume (at least three). Whether more pages existed than
   were read is recorded and shown.
-- **Refresh** — pools with at least $100 of volume in the last hour every 2.5 to 3 minutes; the rest every 20 to 24
-  minutes; the pools of an asset whose panel is open every 30 seconds. A quiet asset whose token-level volume rises is
-  re-read at once rather than 20 minutes later.
+- **Refresh** — every 2.5 to 3 minutes: pools with at least $100 of volume in the last hour, and any pool whose last
+  figures show a trade in the last 15 minutes, however small (so a 5M or 15M figure that is not zero is never older
+  than that). The rest every 20 to 24 minutes. A quiet pool is read at once, rather than up to 20 minutes later, when
+  another source shows it trading: the asset's token-level volume rising at CoinGecko, Jupiter's 5-minute volume for
+  the token (assets none of whose pools is busy), or the pool's own 5-minute volume in Solume's Meteora data. Each
+  signal acts at most once per busy interval.
+- **Opened panels** — the pools of an asset whose panel is open are read every 30 seconds, from a lane of their own
+  (15 % of what the day's pace has released so far). A panel counts as open once the same visitor has polled the same
+  asset twice (the panel polls every 15 seconds); a single request is answered from what is held and accelerates
+  nothing. A visitor's two most recently polled assets count; an asset counts once however many visitors have it
+  open; at most 400 pools are accelerated at a time over all visitors. When the lane is short, the visitors who ask
+  for least are served first, and opened pools fall back to their own schedule: they never crowd other pools out of
+  the background calls. Visitors are counted by network address, hashed, held in memory for 90 seconds, never stored
+  or logged.
 - **Full calls** — one call reads up to 50 pools. Pools fall due in the small groups they were first read in, so a due
   pool waits up to a fifth of its interval (30 seconds for a busy pool, 4 minutes for a quiet one) for its call to
   fill; a full call goes at once. Measured, this halved the calls spent on pools (see *Call budget*).
 - **No double counting** — a pool shared by two listed assets is held once and read from each asset's side; a pool row
   whose DEX or token pair does not match the pool Solume discovered is rejected.
+
+### How fresh a window is
+
+A pool figure fetched longer ago than the selected window is long describes a window that is over. For 5M, 15M and
+30M the limit is the window's own length; for the longer windows 40 minutes (the slowest schedule plus a missed
+round). The panel states one of four things, and only the last three are ever visible as a warning:
+
+| State | Meaning | Shown as |
+|---|---|---|
+| current | At most 1 % of the window's volume (or $1) comes from late figures | "5M current · oldest figure fetched …" in the footer |
+| partly late | More than that, less than half | One line saying how much, and a "late" mark on the DEX and pool-type rows it enters |
+| stale | Half or more, or a pool figure older than any schedule allows | The stale note; the figures stay, marked |
+| unavailable | Never collected, or the pool has no figure for the window | The collection status; pools without a figure are counted and left out, never shown as zero |
+
+Late figures stay in the totals, shares, buy / sell split and DLMM breakdown (leaving them out would understate the
+window); the rows they enter are the ones marked. The DLMM share movement compares the last hour with the 23 before
+it and falls under the 40-minute rule. The asset list's 15M / 30M volume uses the stricter rule it always had: the
+figure is withheld when more than 1 % of it is late.
 
 ### What is calculated
 
