@@ -377,12 +377,73 @@ plus one manual sample at 15:30 UTC. The day's counter and the effective cap wer
 - Freshness state of every answering panel (5M, 15M, 1H): `fresh`, late volume 0, no stale notice, no errors, HTTP 200
   throughout.
 - Oldest pool figure in a panel: 170-1,230 s. An opened panel (ANT, 5M) polled three times 12 s apart at 15:30: newest
-  pool figure 55, 68, 81 s old, oldest 781-806 s. **The 30-second target for an opened panel was not being met at that
-  moment**; the likely reason (hypothesis, no diagnostics) is that the hot lane is still held to the pace after the
-  inherited counter. To be re-measured after the midnight reset.
+  pool figure 55, 68, 81 s old, oldest 781-806 s. **Correction (16:30 UTC): that test was too short to say anything.**
+  A panel counts as opened only from the second request at least 10 s after the first, and its first refresh follows
+  within 30 s; three polls in 24 s end before that. The six-minute tests below show the target being met.
 - CoinGecko-priced share moves between 58 and 82 of 123 from sample to sample; whether that is the cross-check
   rejecting prices or the price lane being paced cannot be told from outside.
 - Plausibility at 15:30 (US core session): premium/discount against the underlying for 79 assets: median 0.33 %,
   90th percentile 0.96 %, largest 2.35 % (MUon, Jupiter-priced); CoinGecko-priced and Jupiter-priced assets have the
   same median (0.33 % and 0.35 %).
 - Response times: asset list 1.4-4.5 s (median about 2.6 s), panels 0.23-0.63 s.
+
+### Measured, 10 December 2026, 16:20-16:45 UTC: whole catalogue, fixed set, opened panels
+
+The monitor now also reads a fixed set every round (ANT, MU, SPCX, GOOGLx, SNDK, NET, LLY, NEURALINK, BLK: busy to
+quiet) and, every 15 minutes, one panel request for each of the 123 listed assets (a single request opens no panel).
+
+**Discovery across the catalogue (the earlier samples of three busiest assets hid this):**
+
+| Time (UTC) | Panels with data | Pending | Reason given for pending |
+| --- | --- | --- | --- |
+| 16:23 | 4 of 123 | 119 | `allowance`, resuming 16:25 |
+| 16:40 | 31 of 123 (30 ok, 1 no pools) | 92 | 89 `allowance`, 2 `retrying`, 1 `queued` |
+
+- Until 16:25, four and a half hours after the deployment, the only assets collected were the four the monitor itself
+  had opened (ANT 13:31, SKHY 14:36, MU 15:11, SPCX 16:19: opened panels are discovered in the reader lane). The
+  discovery lane for everything else was shut by the inherited counter.
+- From 16:25 the discovery lane released about 27 assets in 15 minutes and was shut again at 16:40.
+- SPCX: first collected 16:19:01 UTC (84 pools tracked, 96 % of its 24h volume).
+- Observation to explain (not yet a finding): the busiest listed assets (SPYx, NVDAx, CRCLx, QQQx, TSLAx) were still
+  pending at 16:40 while quieter ones had been collected, although discovery is meant to go busiest first.
+
+**Opened panels, polled every 15 s for six minutes (5M window):**
+
+| Asset | State before | Seconds between refreshes (median / max) | Age of newest figure at a poll (median / max) | Polls within 45 s | Limited / stale |
+| --- | --- | --- | --- | --- | --- |
+| ANT (busy, 68 pools) | collected | 34 / 34 | 16 / 31 s | 100 % | 0 / 0 |
+| MU (busy, 8 pools) | collected | 33 / 34 | 16 / 31 s | 100 % | 0 / 0 |
+| NET (quiet, 22 pools) | collected minutes earlier | 27 / 35 | 11 / 26 s | 100 % | 0 / 0 |
+| BLK (quiet, 8 pools) | collected minutes earlier | 33 / 35 | 19 / 34 s | 100 % | 0 / 0 |
+
+Every pool of the asset was refreshed on each cycle (oldest figure equal to newest within a second or two). The first
+refresh arrived 15-30 s after the first request.
+
+**Freshness indicator against the data (panel read just before and just after a full refresh, 5M):**
+
+| Asset | Before: state, oldest figure, 5M volume | After refresh: 5M volume | Reading |
+| --- | --- | --- | --- |
+| MU | fresh, 650 s, $84,120 | $84,120 | accurate: the old pools had no 5M volume |
+| NET | fresh, 332 s, $179 | $179 | accurate |
+| BLK | fresh, 241 s, $0 | $213 (one pool) | within its definition (no figure older than 300 s), but a trade of the last four minutes was not yet shown |
+| ANT | fresh, 282 s (newest 97 s), $77,289 | $131,202, then $142,230 | within its definition, yet the total rose 70 % on refresh |
+
+- `fresh` for 5M means: no material volume from a figure older than five minutes. On a busy asset read on the
+  background schedule (150 s) the five-minute total can still be materially behind, as ANT shows. A visitor sees this
+  only for the first 15-30 s of an opened panel, after which every figure is at most about 35 s old. Whether the 5M
+  limit should be tighter than 300 s for the first paint is a product decision; nothing was changed.
+- Two samples per case: to be repeated on more assets after midnight and during tomorrow's session.
+
+**Asset list changes on the branch, benchmarked locally** (`tests/asset-list-roundtrips.test.ts`, 120 assets, 240 pools):
+
+| Request | D1 statements | Live-service reads |
+| --- | --- | --- |
+| Deployed code path (cache off) | 3 (match, two pool-row chunks in sequence) | 2 |
+| Branch, cold | 3 (the two chunks side by side) | 2 |
+| Branch, warm (within 15 s) | 0 | 2 |
+| Branch, warm, other sort or next page | 0-1 | 2 |
+
+Measured locally: the round trips. Not measurable locally: their duration on Cloudflare. From the preview timings
+(no backend 0.2-0.4 s; one database read and one live read 0.4-0.5 s; full list 1.2-2.4 s) a warm request on the branch
+is estimated at 0.5-0.8 s from this vantage point (**estimate**); the `Server-Timing` header will give the split
+between the two live reads once deployed. If the second live read dominates, merging the two is the next step.

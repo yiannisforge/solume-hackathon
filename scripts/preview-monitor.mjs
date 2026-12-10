@@ -12,8 +12,18 @@
  *     monthly counters, stored-state restore time, Durable Object uptime (a drop = a restart), upstream requests
  *   - with --jupiter: the sampled assets' prices against Jupiter's at the same moment
  *
+ *   - with --fixed=SYM,SYM: the same named assets every round (one request per window, which opens no panel), so a
+ *     change in the busiest sample is not read as a change in availability
+ *   - with --catalogue=N: every N rounds, one panel request for every listed asset (a single request accelerates
+ *     nothing in the collector): how many are ok / warming / pending / no_pools, which are pending and why
+ *
+ * Opened-panel test (a separate mode): --watch=SYM,SYM [--watch-minutes=5] polls up to two assets every 15 s, as the
+ * open panel does, and reports how often the newest pool figure moved. The collector recognises an opened panel by
+ * the caller's network address: run this from a machine with one stable address (not through a rotating proxy).
+ *
  * Usage: node scripts/preview-monitor.mjs --url=https://<preview host> [--interval=300] [--hours=24] [--panels=3]
- *        [--out=monitor.jsonl] [--jupiter] [--once]
+ *        [--fixed=SYM,SYM] [--catalogue=3] [--out=monitor.jsonl] [--jupiter] [--once]
+ *        node scripts/preview-monitor.mjs --url=https://<preview host> --watch=SYM,SYM [--watch-minutes=5] [--out=watch.jsonl]
  * The owner token is read from the environment only, sent only over https, and never printed or written.
  */
 import { appendFileSync } from 'node:fs';
@@ -27,6 +37,8 @@ const INTERVAL = Math.max(60, Number(args.interval ?? 300)) * 1000;
 const UNTIL = Date.now() + Number(args.hours ?? 24) * 3_600_000;
 const PANELS = Math.max(0, Number(args.panels ?? 3));
 const OUT = args.out ? String(args.out) : null;
+const FIXED = args.fixed ? String(args.fixed).split(',').map((x) => x.trim()).filter(Boolean) : [];
+const CATALOGUE = args.catalogue ? Math.max(1, Number(args.catalogue)) : 0;
 const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
 
 async function timed(path, init) {
@@ -47,7 +59,12 @@ async function panel(mint, tf) {
   const b = r.body ?? {};
   const f = b.activity?.freshness;
   const oldest = b.activity?.asOf?.oldest ?? null;
+  const newest = b.activity?.asOf?.newest ?? null;
   return {
+    newestSec: newest && b.generatedAt ? Math.round((b.generatedAt - newest) / 1000) : null, newestAt: newest,
+    lateVolume: f?.lateVolume ?? null, latePools: f?.latePools ?? null, limitMs: f?.limitMs ?? null,
+    volume: b.activity?.totals?.volume ?? null, tradedPools: b.activity?.tradedPools ?? null,
+    collection: b.collection ?? null, discoveredAt: b.coverage?.discoveredAt ?? null, share: b.coverage?.share ?? null,
     tf, http: r.status, ms: r.ms, status: b.status ?? null, stale: b.stale ?? null, limited: b.limited ?? false,
     freshness: f?.state ?? null, lateShare: f?.lateShare ?? null,
     oldestSec: oldest && b.generatedAt ? Math.round((b.generatedAt - oldest) / 1000) : null,
@@ -55,6 +72,42 @@ async function panel(mint, tf) {
   };
 }
 
+/** Every listed asset (the list is paged). */
+async function catalogue() {
+  const all = [];
+  for (let offset = 0; offset < 2000; offset += 100) {
+    const r = await timed(`/api/assets?limit=100&offset=${offset}`);
+    const items = r.body?.items ?? [];
+    all.push(...items);
+    if (items.length < 100) break;
+  }
+  return all;
+}
+
+/** One request per listed asset: where the collection of the whole catalogue stands. */
+async function sweep() {
+  const all = await catalogue();
+  const rows = [];
+  for (const i of all) {
+    let p = await panel(i.mint, '1h');
+    if (p.http === 429) { await sleep(5_000); p = await panel(i.mint, '1h'); }
+    rows.push({ symbol: i.symbol, volume24h: i.volume ?? null, ...p });
+    await sleep(150);
+  }
+  const pending = rows.filter((x) => x.status === 'pending');
+  return {
+    assets: rows.length, status: count(rows, (x) => x.status ?? `http ${x.http}`),
+    discovered: rows.filter((x) => x.discoveredAt).length,
+    pending: pending.map((x) => ({ symbol: x.symbol, state: x.collection?.state ?? null, resumesAt: x.collection?.resumesAt ?? null })),
+    stale: rows.filter((x) => x.stale).map((x) => x.symbol), partial: rows.filter((x) => x.freshness === 'partial').map((x) => x.symbol),
+    limited: rows.filter((x) => x.limited).map((x) => x.symbol),
+    oldestSec: { p50: q(rows.map((x) => x.oldestSec), 0.5), p95: q(rows.map((x) => x.oldestSec), 0.95), max: q(rows.map((x) => x.oldestSec), 1) },
+    newestSec: { p50: q(rows.map((x) => x.newestSec), 0.5), p95: q(rows.map((x) => x.newestSec), 0.95), max: q(rows.map((x) => x.newestSec), 1) },
+    rows: rows.map((x) => ({ symbol: x.symbol, status: x.status, freshness: x.freshness, oldestSec: x.oldestSec, newestSec: x.newestSec, pools: x.pools, discoveredAt: x.discoveredAt, share: x.share })),
+  };
+}
+
+let roundNo = 0;
 async function round() {
   const row = { at: new Date().toISOString() };
   const health = await timed('/api/health');
@@ -75,6 +128,16 @@ async function round() {
     row.panels = [];
     for (const i of sample) for (const tf of ['5m', '15m', '1h']) row.panels.push({ symbol: i.symbol, ...(await panel(i.mint, tf)) });
   }
+  if (FIXED.length) {
+    const by = new Map((await catalogue()).map((i) => [i.symbol, i]));
+    row.fixed = [];
+    for (const sym of FIXED) {
+      const i = by.get(sym);
+      if (!i) { row.fixed.push({ symbol: sym, status: 'not_listed' }); continue; }
+      for (const tf of ['5m', '15m', '1h']) row.fixed.push({ symbol: sym, source: i.headlineSource?.id ?? null, fallback: i.headlineSource?.fallback ?? null, ...(await panel(i.mint, tf)) });
+    }
+  }
+  if (CATALOGUE && roundNo++ % CATALOGUE === 0) row.catalogue = await sweep();
   if (args.jupiter && sample.length) {
     try {
       const j = await (await fetch(`https://lite-api.jup.ag/tokens/v2/search?query=${sample.map((i) => i.mint).join(',')}`)).json();
@@ -98,6 +161,38 @@ async function round() {
   return row;
 }
 
+const q = (xs, f) => { const s = xs.filter((x) => x != null).sort((a, b) => a - b); return s.length ? s[Math.min(s.length - 1, Math.floor(f * s.length))] : null; };
+
+// ---- Opened-panel test ------------------------------------------------------------------------------------------
+if (args.watch) {
+  const symbols = String(args.watch).split(',').map((x) => x.trim()).filter(Boolean).slice(0, 2); // a visitor has two opened panels
+  const by = new Map((await catalogue()).map((i) => [i.symbol, i]));
+  const until = Date.now() + Math.max(1, Number(args['watch-minutes'] ?? 5)) * 60_000;
+  const seen = new Map(symbols.map((x) => [x, []]));
+  const trace = await timed('/cdn-cgi/trace');
+  console.log(`watching ${symbols.join(', ')} every 15 s (5M window); trace ${trace.status}`);
+  while (Date.now() < until) {
+    const started = Date.now();
+    for (const sym of symbols) {
+      const i = by.get(sym);
+      if (!i) { console.log(`${sym}: not listed`); continue; }
+      const p = await panel(i.mint, '5m');
+      seen.get(sym).push({ t: Date.now(), ...p });
+      if (OUT) appendFileSync(OUT, JSON.stringify({ at: new Date().toISOString(), symbol: sym, ...p }) + '\n');
+      console.log(`${new Date().toISOString().slice(11, 19)} ${sym.padEnd(10)} ${p.status} ${p.freshness ?? '-'} newest ${p.newestSec ?? '-'}s oldest ${p.oldestSec ?? '-'}s pools ${p.pools ?? '-'} late ${p.latePools ?? '-'}${p.limited ? ' LIMITED' : ''} ${p.ms}ms`);
+    }
+    await sleep(Math.max(0, 15_000 - (Date.now() - started)));
+  }
+  console.log('\nSummary (after the first 30 s, when the panel counts as opened)');
+  for (const [sym, xs] of seen) {
+    const open = xs.filter((x) => x.t - xs[0].t >= 30_000 && x.newestAt);
+    const moves = open.filter((x, k) => k > 0 && x.newestAt !== open[k - 1].newestAt);
+    const gaps = moves.map((x, k) => (k > 0 ? Math.round((x.newestAt - moves[k - 1].newestAt) / 1000) : null)).filter((x) => x != null);
+    console.log(`${sym}: polls ${open.length}; newest figure moved ${moves.length} times; seconds between refreshes p50/p95/max ${q(gaps, 0.5)}/${q(gaps, 0.95)}/${q(gaps, 1)}; newest age at poll p50/p95/max ${q(open.map((x) => x.newestSec), 0.5)}/${q(open.map((x) => x.newestSec), 0.95)}/${q(open.map((x) => x.newestSec), 1)} s; polls with newest <= 45 s ${open.length ? ((100 * open.filter((x) => x.newestSec <= 45).length) / open.length).toFixed(0) : 'n/a'} %; limited ${open.filter((x) => x.limited).length}; stale ${open.filter((x) => x.stale).length}`);
+  }
+  process.exit(0);
+}
+
 const rows = [];
 do {
   const started = Date.now();
@@ -113,6 +208,8 @@ do {
     `assets ${row.assets.http} ${row.assets.ms}ms cg=${row.assets.priceSource.coingecko ?? 0}/${row.assets.total ?? '?'}`,
     p.length ? `panels ok=${p.filter((x) => x.status === 'ok').length}/${p.length} stale=${p.filter((x) => x.stale).length} late=${p.filter((x) => x.freshness === 'partial').length} limited=${p.filter((x) => x.limited).length} oldest5m=${Math.max(...p.filter((x) => x.tf === '5m').map((x) => x.oldestSec ?? 0))}s maxMs=${Math.max(...p.map((x) => x.ms))}` : '',
     o?.budget ? `cg used=${o.budget.used}/${o.budget.cap} left=${o.budget.remaining} refused=${JSON.stringify(o.budget.refused)}` : o ? `owner ${o.http}` : '',
+    row.fixed ? `fixed ok=${row.fixed.filter((x) => x.status === 'ok').length}/${row.fixed.length} stale=${row.fixed.filter((x) => x.stale).length} late=${row.fixed.filter((x) => x.freshness === 'partial').length}` : '',
+    row.catalogue ? `catalogue ${JSON.stringify(row.catalogue.status)} pending=[${row.catalogue.pending.map((x) => x.symbol).join(',')}]` : '',
     restart ? `RESTART (uptime ${o.uptimeSec}s, restoredAt ${o.activity?.restoredAt})` : '',
   ].filter(Boolean).join(' | '));
   if (args.once) break;
@@ -122,7 +219,6 @@ do {
 // ---- Summary ----------------------------------------------------------------------------------------------------
 const panels = rows.flatMap((r) => r.panels ?? []);
 const pct = (n, d) => (d ? `${((100 * n) / d).toFixed(1)} %` : 'n/a');
-const q = (xs, f) => { const s = xs.filter((x) => x != null).sort((a, b) => a - b); return s.length ? s[Math.min(s.length - 1, Math.floor(f * s.length))] : null; };
 console.log('\nSummary');
 console.log(`rounds ${rows.length}; asset list errors ${rows.filter((r) => r.assets.http !== 200).length}; response p50/p95 ${q(rows.map((r) => r.assets.ms), 0.5)}/${q(rows.map((r) => r.assets.ms), 0.95)} ms`);
 if (panels.length) {
