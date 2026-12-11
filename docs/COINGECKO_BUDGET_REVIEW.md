@@ -671,3 +671,56 @@ All measured through the public API unless marked otherwise. No change proposed.
     a median 99.6 % of CoinGecko's token-level 24 h volume for the overdue assets (10th percentile 98.0 %). One
     asset is under the 90 % early-re-discovery line: DFDVx at 81.8 %. Watching; last night the overdue
     re-discoveries all ran within eight minutes of midnight UTC.
+
+### Trading-day assessment for Market Intelligence, release 2, 11 December 2026, 11:05-22:20 UTC
+
+Passive monitor through the public API: 134 rounds five minutes apart (three short gaps when the monitoring
+session restarted), 46 whole-catalogue sweeps, 6,030 panel readings, three opened-panel tests. No change was made
+to the deployment.
+
+**Measured**
+
+- **Availability.** No asset-list error in 134 rounds (list response p50 2.3 s, p95 3.2 s, max 4.1 s). No asset
+  pending, and none limited, in any of the 46 sweeps. All 6,030 panel readings returned ok. The catalogue grew
+  from 122 to 126 assets (HTZ, TQQQx, BACon, TSLA); each new asset was discovered and serving within the sweep
+  that first saw it. Assets with no traded pool: 5 in the morning, 7-8 in the afternoon (small assets found
+  without 24 h trading at re-discovery).
+- **Freshness.** Panels current in every round but one. **19:46 UTC: collection was held for about five to ten
+  minutes.** That round, all 100 headline prices came from Jupiter (reason `budget` for 90, `stale_price` for
+  10) and 11 of 45 panel readings were stale on the 5-minute window (newest figure 200-350 s old). The 19:41
+  and 19:52 rounds were normal, the 19:52 sweep showed nothing stale. Not seen again up to 22:18.
+- **Opened panels.** 11:14 MU, NET: median 33 s between refreshes, one 57 s gap each. 14:23 SPCX, LLY: median
+  14 s and 34 s, max 23 s and 36 s. 20:20 GOOGLx, NEURALINK: median 33 s, max 51 s and 34 s. Newest figure
+  within 45 s at 86-100 % of polls; nothing limited or stale in any test. The 57 s gap did not recur; one 51 s
+  gap did.
+- **Prices.** 39-78 of 122-126 CoinGecko-priced outside the 19:46 round (median 66). 14:37: 45 assets on
+  Jupiter for `price_disagrees`, back to normal in ten minutes. 15:22: 29 assets `multiplier_unknown` for one
+  round (the intermittent fallback of earlier days, partial this time). A price was shown for every asset in
+  every round.
+- **Restart or data loss.** None seen: discovery times kept across the deployment, no asset back to pending.
+- **Six-hourly re-discovery fell behind and did not catch up.** 95 of 119 assets were re-discovered after the
+  deployment; none of the assets with more than 20 pools was (ANT, NVDAx, SPCX, TSLAx, GOOGLx, SPYx, QQQx,
+  GMEx, RBLX and others: pool lists from 06:00-06:08 UTC, up to 18.9 h old at 22:13). From about 19:00 the
+  smaller assets stopped as well: 25 overdue at 18:56, 65 at 22:13.
+- **Effect on accuracy.** Tracked pools go on refreshing, but pools that began trading since the last discovery
+  are missing. Share of CoinGecko's token-level 24 h volume covered, at 22:13: ANT 86 %, SPCX 87 %, OPENAI
+  88 %, GOOGLx 82 %, DJT 81 % (all not re-discovered since the morning; the early re-discovery below 90 % did
+  not run either). Until 18:00 no large asset was under 90 %.
+
+**Inferred, not measured**
+
+- The discovery lane is paced by the day's budget and comes last; a discovery refused part-way through its
+  pages counts as failed and backs off, so many-page assets never complete while the lane is short, and late in
+  the day the lane has nothing at all. Consistent with: the same stall on the previous version from 06:12, the
+  slow single-file re-discoveries after the deployment, and last night's catch-up within eight minutes of
+  midnight UTC.
+- The 19:46 hold was Solume's own budget (the reason given is `budget`): pacing or a pause after a rate-limit
+  answer from CoinGecko. Which one is not visible from outside; the Workers Logs for 19:40-19:52 UTC or the
+  owner diagnostics would show it.
+- Busiest-first discovery and the budget re-base could not be observed directly: no asset was undiscovered at
+  the deployment, and the counter is not public.
+
+**Assessment.** Availability and freshness held through the US session with one short hold. The open issue is
+accuracy late in the UTC day: volume coverage of the busiest assets erodes when re-discovery starves. Next
+measurement: whether the backlog clears after midnight UTC, and how long the catalogue stays inside six hours
+on a day that starts with a clean counter. No change proposed before that.
