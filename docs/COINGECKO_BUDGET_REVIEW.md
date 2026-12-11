@@ -543,3 +543,39 @@ session's permission rules; it is ready to be run from the owner's machine.
   volume: 10th percentile 0.33, median 0.68, 90th percentile 1.04. No panel showed zero while Jupiter showed more
   than $1,000, and none the reverse. (Jupiter counts every venue and route; the panel counts tracked pools.)
 - Asset list: no errors; 1.6-5.5 s. No sign of a restart or data loss.
+
+### Measured, 10 December 18:20 UTC - 11 December 00:30 UTC: evening and the midnight reset (passive monitor)
+
+Deployed version unchanged (`abf838c`, 0fdda23a). Passive monitor every 5 minutes, catalogue sweep every 15; two
+six-minute opened-panel tests (the only requests that open panels).
+
+- **Catalogue before midnight (measured).** From 17:35 to 23:45 UTC the same seven listed assets stayed pending
+  (SPYx, MSFTx, MCDx, GLDx, AMC, DJT, TTWO); 108-110 had data, 5-6 had no pools.
+- **Catalogue after midnight (measured).** SPYx was discovered at 23:58:44; MSFTx, AMC, MCDx, GLDx and DJT between
+  00:00:04 and 00:00:23; TTWO at 00:03:47. The 00:15 sweep showed 116 with data, 5 with no pools, **0 pending**:
+  the first time the whole listed catalogue was available since the deployment (12 h 28 min after it).
+- **Re-discovery (measured).** ANT, SPCX, GOOGLx, SNDK, NET, NVDAx, TSLAx and BLK, discovered 13:31-18:53 on
+  10 December, were all discovered again between 00:05:53 and 00:07:43. Several had been due (6-hour interval) since
+  the evening and had not run.
+- **Reading (inferred, not measured).** Both facts fit one cause: on 10 December the discovery lane had no
+  allowance left under the inherited counter, so first discoveries were refused part-way, counted as failures and
+  backed off, and due re-discoveries waited; with the fresh counter all ran within four minutes. This is the
+  restriction that disappeared with the reset. The release candidate addresses the inherited counter (re-base) and
+  the order; it does not change the failure counting or the back-off. Workers Logs (`activity.call_failed`) would
+  confirm the refusal reason.
+- **Panels (measured).** None stale, partly late or limited in any round, before or after midnight.
+- **Opened panels (measured).** 20:24 UTC: SPCX 34 s between refreshes (p50 = max), LLY 34 s; newest figure within
+  45 s at 100 % and 91 % of polls. 00:24 UTC: GOOGLx p50 15 s / max 34 s, NEURALINK 34 s; 100 % and 95 %. Nothing
+  limited or stale. The 30-second target holds on both sides of the reset (34 s measured from polls 15 s apart).
+- **Prices (measured).** 57-79 of 121-122 from CoinGecko. Fallbacks `stale_price`, `price_disagrees`,
+  `thin_liquidity`. Two single rounds were entirely Jupiter-priced and recovered by the next round: 21:15:33
+  (`coingecko_unavailable` 49, `budget` 30, `stale_price` 21) and 23:20:44 (`multiplier_unknown` 94). No `budget`
+  fallback after midnight (5 rounds).
+- **Restart or data loss.** No list errors, no asset returned to pending, no discovery time was lost. The two
+  one-round price fallbacks above are the only anomalies; a restart at those times is possible but not shown by
+  the public API (**hypothesis**; the owner diagnostics or Durable Object metrics would settle it).
+- **Jupiter comparison (measured; direction only).** Panel 5M total over Jupiter 5M: 21:15-24:00, 264 readings,
+  p10 0.24, p50 0.74, p90 1.79; after midnight, 46 readings, p10 0.06, p50 0.63, p90 1.03. One case of a panel
+  marked current at $0 while Jupiter showed over $1,000: BLK, 21:35 ($1,985 at Jupiter; BLK's oldest pool figure
+  was 18 minutes old). None the reverse.
+- **Asset list (measured).** No errors; median 2.5-2.9 s, maximum 5.9 s.
