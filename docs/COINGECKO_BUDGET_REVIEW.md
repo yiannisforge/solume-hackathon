@@ -579,3 +579,37 @@ six-minute opened-panel tests (the only requests that open panels).
   marked current at $0 while Jupiter showed over $1,000: BLK, 21:35 ($1,985 at Jupiter; BLK's oldest pool figure
   was 18 minutes old). None the reverse.
 - **Asset list (measured).** No errors; median 2.5-2.9 s, maximum 5.9 s.
+
+### Go / no-go for the release candidate, 11 December 2026, 06:25 UTC
+
+**Recommendation: GO** for deploying the release candidate to the preview (`solume-preview` only), subject to the
+owner's approval. Worker code: commit `b231bf3`. Branch head `3fb963a` plus this entry differ from it in documents
+only (`git diff --stat b231bf3 HEAD -- src package.json package-lock.json wrangler.jsonc wrangler.preview.jsonc
+scripts/preview.mjs` prints nothing). Rollback target: version `0fdda23a-4eb1-42b3-8cf5-9ba4c06cc9f7` (`abf838c`).
+
+Overnight on the deployed version, 00:00-06:21 UTC, 77 passive rounds (measured unless marked):
+
+- **Catalogue.** Fully available from the 00:15 sweep and in every sweep since (23 sweeps): 116-118 with data,
+  5 with no pools, 0 pending. On 10 December seven assets had stayed pending for over six hours until the reset.
+- **Midnight reset.** The stuck discoveries and overdue re-discoveries all ran within four minutes of 00:00
+  (see the previous entry). Six-hourly re-discovery then ran on time at 06:01-06:11. Cause of the 10 December
+  blockage is inferred (discovery lane without allowance under the inherited counter), not measured.
+- **Prices.** 57-74 of 121-122 from CoinGecko (median 63); fallbacks `stale_price`, `price_disagrees`,
+  `thin_liquidity`; none for allowance. One round (01:21) at 20 with `multiplier_unknown` 57, recovered next round;
+  similar single rounds at 21:15 and 23:20 on 10 December. Cause unknown; prices were shown throughout.
+- **Opened panels.** 00:24 test: GOOGLx median 15 s / max 34 s between refreshes, NEURALINK 34 s; nothing limited.
+- **Passive panels.** 3,465 panel readings: all with data, none stale, partly late or limited. Oldest pool figure
+  median 17 minutes, maximum 21.
+- **Jupiter comparison (direction only).** 716 readings marked current: ratio p10 0.33, p50 0.84, p90 2.16. One
+  panel at $0 while Jupiter showed over $1,000 (NEURALINK 02:26, $3,019); five the reverse.
+- **Restart or data loss.** No list errors, no asset back to pending, no discovery time lost. Not provable from the
+  public API; the single-round price fallbacks are the only candidates.
+- **Asset list.** No errors; median 2.2 s, 95th percentile 4.1 s, maximum 4.5 s.
+
+Blockers: none found. Known and accepted: failed or refused discoveries back off up to six hours (unchanged in the
+release candidate); S3 and S4 (PREVIEW_RELEASE_2.md section 7); the list is still slower than the 500 ms aim on the
+deployed version, which the release candidate is expected (local benchmark, not live) to improve.
+
+After deployment: `Server-Timing` on `/api/assets` over the first hour; catalogue sweep until 0 pending and the
+time it takes (the restart starts discovery again); one opened-panel test; list answers and prices each round;
+allowance behaviour through the US session and the next midnight.
