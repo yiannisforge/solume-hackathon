@@ -645,3 +645,29 @@ client in North America (requests arrived at the IAD data centre) unless marked.
   missed cycle); newest figure within 45 s at 86 % and 91 % of polls; nothing limited or stale. Earlier tests on
   the previous version had a maximum of 34 s. One test; to be repeated at 14:22.
 - **Restart or data loss.** None seen: no list errors, no asset back to pending, discovery times kept.
+
+### Release 2, 11 December 2026, 11:05-14:30 UTC: Market Intelligence during the US morning (passive monitor)
+
+All measured through the public API unless marked otherwise. No change proposed.
+
+- **Availability.** 40 rounds, no list error; catalogue 117 ok / 5 no_pools / 0 pending in every sweep; sampled
+  and fixed panels all ok, none stale, late or limited.
+- **Prices.** 57-77 of 122 CoinGecko-priced; fallback reasons only `stale_price`, `price_disagrees`,
+  `thin_liquidity`; no `budget`, no all-Jupiter round.
+- **Opened panels (14:23 test, SPCX and LLY).** Seconds between refreshes: SPCX p50 14, max 23; LLY p50 34,
+  max 36; newest figure within 45 s at 100 % of polls; nothing limited or stale. The 57 s gap of the 11:14 test
+  did not recur.
+- **Six-hourly re-discovery is running late, on both versions.** Previous version: after the 06:01-06:11 round,
+  one re-discovery between 06:12 and 11:05 while 26 assets became overdue. Release 2: 46 re-discoveries between
+  11:10 and 14:12, about one every 70 s since 12:57, the longest overdue first (as the code orders them; busiest
+  first applies only to assets never discovered, none today). At 14:12, 71 assets were past six hours, the
+  oldest pool list 12.4 h old (ICE). None of the 22 overdue assets with more than 20 pools has been re-discovered
+  yet (ANT, NVDAx, SPCX, TSLAx, GMEx, RBLX among them).
+  - *Inferred from the code, not measured:* the discovery lane is paced by the day's budget; a discovery that
+    needs several pages and is refused part-way counts as failed and waits 1, 2, 4 ... minutes, so large assets
+    come last. That release 2 resumed re-discovery where the previous version had stopped is consistent with the
+    budget re-base, but the counter itself is not visible from outside.
+  - *Effect on the figures, measured:* small so far. Pools already tracked go on refreshing; tracked pools cover
+    a median 99.6 % of CoinGecko's token-level 24 h volume for the overdue assets (10th percentile 98.0 %). One
+    asset is under the 90 % early-re-discovery line: DFDVx at 81.8 %. Watching; last night the overdue
+    re-discoveries all ran within eight minutes of midnight UTC.
