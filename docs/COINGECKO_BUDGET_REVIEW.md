@@ -613,3 +613,35 @@ deployed version, which the release candidate is expected (local benchmark, not 
 After deployment: `Server-Timing` on `/api/assets` over the first hour; catalogue sweep until 0 pending and the
 time it takes (the restart starts discovery again); one opened-panel test; list answers and prices each round;
 allowance behaviour through the US session and the next midnight.
+
+### Release 2 on the preview: first measurements, 11 December 2026, 11:05-11:25 UTC
+
+Deployed by the owner at 11:05:30 UTC: commit `b231bf3`, version `b1149b01-50bd-4e8b-838c-b29dc159a075`. Previous
+version `0fdda23a` (`abf838c`) is the comparison baseline. All figures measured through the public API from one
+client in North America (requests arrived at the IAD data centre) unless marked.
+
+- **Catalogue after the restart.** No recovery was needed. The first round after deployment (11:06:56, 86 s later)
+  showed every fixed panel with data and its earlier discovery time (for example ANT 06:06:18, MU 03:19:05); the
+  11:11 sweep showed 117 with data, 5 with no pools, 0 pending, as before. Discovery state survives a deployment.
+- **Discovery order.** Not observable yet, because nothing had to be discovered again. First evidence will be the
+  six-hourly re-discovery at about 12:06 UTC and tomorrow's first-time discoveries, if any.
+- **Budget re-base.** Not exercised: today's counter was not inherited from an over-spending version. No `budget`
+  fallback in the rounds after deployment; 69-72 of 122 assets CoinGecko-priced. Remains verified by test and
+  simulation only.
+- **Asset list, `Server-Timing` (62 requests: 3 s apart, 20 s apart, and a sorted 1H query).** Client total median
+  1.61 s, 95th percentile 2.17 s, maximum 2.52 s. Server total median 1.32 s, 95th percentile 1.82 s. Stage
+  medians: `db_match` 174 ms, `live_headline` 218 ms, `db_pools` 460 ms, `live_page` 367 ms.
+- **The 15-second structure cache is rarely hit from one client.** Only 6 of 62 requests found it warm (server
+  median 273 ms, client 438 ms); the other 56 paid the database reads again (server median 1.34 s). Requests 3 s
+  apart were mostly served by Worker instances that had not seen the previous one. A page that refreshes less often
+  than every 15 seconds never benefits either. The cache works as designed when hit; it is hit too rarely to carry
+  the sub-500 ms aim on its own.
+- **Against yesterday (same monitor request, `limit=100`).** 10 December 12:00-24:00: median 2.68 s, p95 4.21 s
+  (143 rounds). 11 December 00:00-11:05: 2.20 s, 3.44 s (133 rounds). After deployment: 1.30-1.99 s (3 rounds so
+  far; too few for a percentile). The parallel pool reads account for most of the gain (`db_pools` median 460 ms);
+  the cache for little.
+- **Page load in a headless browser.** Navigation to first asset card: desktop 1.1-1.6 s, phone profile 1.9-2.4 s.
+- **Opened panels (11:14 test, MU and NET).** Median 33 s between refreshes for both; one gap of 57 s each (a
+  missed cycle); newest figure within 45 s at 86 % and 91 % of polls; nothing limited or stale. Earlier tests on
+  the previous version had a maximum of 34 s. One test; to be repeated at 14:22.
+- **Restart or data loss.** None seen: no list errors, no asset back to pending, discovery times kept.
