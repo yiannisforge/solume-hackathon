@@ -742,3 +742,29 @@ stale or limited, nothing pending in any sweep.
   not busiest first (it is longest overdue first for re-discovery, by design).
 - **To measure on 12 December.** Almost the whole catalogue is now due together at about 06:01, 12:01 and 18:01
   UTC. On 11 December the 06:01 round ran in ten minutes and the 12:00 round did not run for the large assets.
+
+### Saturday 12 December 2026, 00:15-20:20 UTC: stable, and re-discovery stopped again in the evening
+
+Release 2 (`b231bf3`, version `b1149b01`), unchanged. All figures measured from the public API by the passive monitor
+unless marked otherwise.
+
+- **Availability and freshness.** About 240 rounds, 0 asset-list errors; every catalogue sweep: nothing pending,
+  stale or limited; every sampled panel reading ok and current.
+- **Prices.** 44-70 assets priced from CoinGecko. One all-Jupiter round at 07:23 UTC (`multiplier_unknown` 65,
+  `stale_price` 35); no `budget` fallback all day.
+- **Opened panels, 14:26-14:32 UTC (ANT, BLK).** ANT: refresh p50 16 s, max 23 s, 100 % of polls with a figure of
+  45 s or newer. BLK: 17-18 s between refreshes once running, but its first refresh came about 90 s after the panel
+  was opened (newest figure 152 s at worst). Nothing limited or stale. The 57 s gap of 11 December did not recur.
+- **Re-discovery.** The 00:01, 06:01, 12:01 and 18:01 UTC rounds ran on time and included the large assets (ANT,
+  GOOGLx, SPCX, TSLAx, NVDAx). 0 assets overdue at every sweep until 18:17 UTC.
+- **Re-discovery stopped at 18:02:55 UTC.** No asset has been re-discovered since (sweeps 18:32-20:14: none in the
+  last 30 minutes each time). Overdue (older than 6.25 h): 7 at 18:32, 13 at 20:14, oldest 8.2 h. This is the same
+  pattern as 11 December (stopped about 19:00 UTC, cleared at 00:01 UTC). Assets under 90 % pool coverage at 20:14:
+  NEURALINK 61 %, TSLAx 73 %, NFLX 76 %, PLTRx 84 %, RBLX 89 %. Panels remain ok and current: the effect is on how
+  complete the pool list is, not on whether figures are shown.
+- **Asset list.** 128 at 12:00, then RDDT (15:15), CRWV (15:40) and ICE (19:59) left it: 125. Cause not established.
+
+Inferred, not measured: the discovery lane may start a call only while the day's spend is under 85 % of what the
+pace has released, or while discovery itself has used less than its 8 % reserve (`LANE_CEILING`, `LANE_RESERVE` in
+`budget.ts`). In the evening both conditions appear to fail until the counters reset at 00:00 UTC. The owner
+diagnostics (`/api/live/diagnostics`: `pace`, `byLane`, `refused`) would confirm or refute this in one reading.
