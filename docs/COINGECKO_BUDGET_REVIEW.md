@@ -724,3 +724,21 @@ to the deployment.
 accuracy late in the UTC day: volume coverage of the busiest assets erodes when re-discovery starves. Next
 measurement: whether the backlog clears after midnight UTC, and how long the catalogue stays inside six hours
 on a day that starts with a clean counter. No change proposed before that.
+
+### Midnight UTC, 11 to 12 December 2026: the re-discovery backlog cleared (passive monitor)
+
+Measured, 22:20-00:11 UTC: 23 rounds, no list error, 60-70 of 126 CoinGecko-priced, no `budget` reason, no panel
+stale or limited, nothing pending in any sweep.
+
+- **Before midnight.** 52-65 assets past six hours in every sweep from 22:21 to 23:51, the oldest pool list
+  20.5 h old; eight re-discoveries of small assets between 22:51 and 23:32, none of a large one. Coverage under
+  90 % at 23:51: ANT 83 %, GOOGLx 80 %, SPCX 87 %, OPENAI 81 %, DJT 78 %, RDDT 90 %, SQQQ 87 %, LLY 79 %.
+- **After midnight.** 74 assets re-discovered between 00:01:03 and 00:04:42, 71 of them in the first 105 s,
+  the large ones included (GOOGLx 00:01:12, OPENAI 00:01:19, SPCX 00:01:25, TSLAx 00:02:08, NVDAx 00:02:19,
+  ANT 00:02:22). At the 00:06 sweep: 0 overdue, oldest pool list 5.9 h, 120 ok / 6 no_pools, and only ICE under
+  90 % coverage (85 %). The pool lists changed: GOOGLx 35 to 78 pools, OPENAI 44 to 85, ANT 65 to 80.
+- **Reading.** That the whole backlog clears within two minutes of the daily counter's reset, two nights
+  running, supports the inference that the day's budget, not CoinGecko, was holding re-discovery. The order was
+  not busiest first (it is longest overdue first for re-discovery, by design).
+- **To measure on 12 December.** Almost the whole catalogue is now due together at about 06:01, 12:01 and 18:01
+  UTC. On 11 December the 06:01 round ran in ten minutes and the 12:00 round did not run for the large assets.
