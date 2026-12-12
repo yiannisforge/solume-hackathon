@@ -315,9 +315,14 @@ export class CallBudget {
     return line > 0 ? f.used / line : Number.POSITIVE_INFINITY;
   }
 
-  /** Why a lane may not start a call right now; null = it may. Never waits, never counts. */
-  blocked(lane: CallLane): CallBudgetError['reason'] | null {
+  /**
+   * Why a lane may not start a call right now; null = it may. Never waits, never counts.
+   * `calls` asks for that many calls in a row (a discovery reads several pages): every limit is then tested as it
+   * will stand before the last of them, so the answer for more than one call is never more permissive than for one.
+   */
+  blocked(lane: CallLane, calls = 1): CallBudgetError['reason'] | null {
     this.roll();
+    const extra = Math.max(0, Math.floor(calls) - 1);
     if (this.limiter.paused(this.now()) !== null) return 'paused';
     const own = LANE_SHARE_MAX[lane];
     const mine = this.state.byLane[lane] ?? 0;
@@ -326,17 +331,18 @@ export class CallBudget {
     const cap = this.effectiveCap();
     const reserve = LANE_RESERVE[lane];
     // Against the whole day: nothing the rest of the day could still release would let this lane go on.
-    if (this.state.used >= cap * LANE_CEILING[lane] && (reserve === undefined || mine >= cap * reserve || this.state.used >= cap * RESERVE_CEILING)) return 'daily_cap';
-    if (own !== undefined && mine >= this.dailyCap * own) return 'lane_cap';
+    const used = this.state.used + extra;
+    if (used >= cap * LANE_CEILING[lane] && (reserve === undefined || mine + extra >= cap * reserve || used >= cap * RESERVE_CEILING)) return 'daily_cap';
+    if (own !== undefined && mine + extra >= this.dailyCap * own) return 'lane_cap';
     // Against what is released so far (counted from the re-base, if the counter was once found above the line).
     this.rebase();
     const f = this.frame();
     const line = f.cap * f.share;
     // A lane with a share of its own has that share released through the day like everything else: reader-driven
     // work can spend, at any moment, only its share of what is released so far — never the whole day's by the afternoon.
-    if (own !== undefined && f.mine(lane) >= line * own) return 'pace';
-    if (f.used < line * LANE_CEILING[lane]) return null;
-    if (reserve !== undefined && f.mine(lane) < line * reserve && f.used < line * RESERVE_CEILING) return null;
+    if (own !== undefined && f.mine(lane) + extra >= line * own) return 'pace';
+    if (f.used + extra < line * LANE_CEILING[lane]) return null;
+    if (reserve !== undefined && f.mine(lane) + extra < line * reserve && f.used + extra < line * RESERVE_CEILING) return null;
     return 'pace';
   }
 
@@ -364,8 +370,9 @@ export class CallBudget {
     return at === null ? dayStart + DAY_MS : Math.max(now + 1_000, at);
   }
 
-  allows(lane: CallLane): boolean {
-    return this.blocked(lane) === null;
+  /** May the lane start `calls` calls in a row right now (see `blocked`). */
+  allows(lane: CallLane, calls = 1): boolean {
+    return this.blocked(lane, calls) === null;
   }
 
   /** Claim one call for a lane (waits for the limiter's spacing) or throw CallBudgetError. Count it with succeeded(). */

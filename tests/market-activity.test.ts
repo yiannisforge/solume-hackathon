@@ -1946,3 +1946,270 @@ describe('discovery order and passive monitoring', () => {
     expect(repeat.calls).toBeGreaterThan(none.calls);
   });
 });
+
+// ---- Discovery under a short budget (the evening stall of 11 and 12 December 2026) ---------------
+
+describe('CoinGecko call budget: room for several calls in a row', () => {
+  const DAY = '2026-12-05';
+  const at = (used: number, byLane: Partial<Record<CallLane, number>>, dailyCap = 1_000) => {
+    const budget = new CallBudget({ dailyCap, now: () => T0, ratePerSec: 1_000, burst: 1_000, sleep: async () => undefined, paceLead: 1 });
+    budget.restore({ day: DAY, used, byLane, byEndpoint: {} });
+    return budget;
+  };
+
+  it('tests every limit as it will stand before the last call, and asks nothing new of a single call', () => {
+    // Under the 85 % ceiling: four more calls end below it, five would not (and discovery is past its reserve).
+    const free = at(846, { price: 346, discovery: 500 });
+    expect([1, 4, 5].map((n) => free.allows('discovery', n))).toEqual([true, true, false]);
+    // Past the ceiling, on the reserve (8 % of 1,000): three calls are left of it.
+    const reserve = at(900, { price: 823, discovery: 77 });
+    expect([1, 2, 3, 4].map((n) => reserve.allows('discovery', n))).toEqual([true, true, true, false]);
+    expect(reserve.blocked('discovery', 4)).not.toBeNull();
+    // The reserve ends at 98 % of what is spendable, for a run of calls as for one.
+    const late = at(978, { price: 968, discovery: 10 });
+    expect([1, 2, 3].map((n) => late.allows('discovery', n))).toEqual([true, true, false]);
+    // A lane with a daily share of its own (opened panels: 15 %).
+    const readers = at(400, { price: 252, watch: 148 });
+    expect([1, 2, 3].map((n) => readers.allows('watch', n))).toEqual([true, true, false]);
+    // One call, or none named, is the rule as it always was.
+    for (const b of [free, reserve, late, readers]) for (const lane of ['price', 'pools_hot', 'watch', 'crosscheck', 'discovery', 'pools_warm', 'usage'] as CallLane[]) {
+      expect(b.allows(lane, 1)).toBe(b.allows(lane));
+      expect(b.blocked(lane, 0)).toBe(b.blocked(lane));
+    }
+  });
+
+  it('is never more permissive for more calls, and a run it allows is then granted call by call', async () => {
+    let seed = 7;
+    const rnd = () => ((seed = (seed * 1_103_515_245 + 12_345) >>> 0) / 4_294_967_296);
+    for (let i = 0; i < 400; i++) {
+      const used = Math.floor(rnd() * 1_000);
+      const mine = Math.floor(rnd() * Math.min(used, 200));
+      const lane = (['discovery', 'pools_warm', 'watch', 'crosscheck', 'pools_hot', 'price'] as CallLane[])[Math.floor(rnd() * 6)]!;
+      const budget = at(used, { price: used - mine, [lane]: mine });
+      let last = true;
+      for (let n = 1; n <= 6; n++) {
+        const ok = budget.allows(lane, n);
+        if (ok) expect(last).toBe(true); // allowed for n means allowed for every smaller run
+        last = ok;
+      }
+      const n = [5, 4, 3, 2, 1].find((k) => budget.allows(lane, k));
+      if (!n) continue;
+      for (let k = 0; k < n; k++) {
+        await budget.acquire(lane);
+        budget.succeeded(lane, 'x');
+      }
+    }
+  });
+});
+
+describe('discovery when the budget is short', () => {
+  const DAY = '2026-12-05';
+  const CAP = 4_000;
+  /** Pools of equal volume: 45 are read in three calls (20, 20, 5), 85 in five, 10 in one. */
+  const asset = (label: string, pools: number) => {
+    const mint = addr(`short-${label}`);
+    return { mint, pages: (n = pools) => Array.from({ length: Math.ceil(n / 20) }, (_, p) => many(`sh-${label}-${p}`, Math.min(20, n - p * 20), 'orca', 100, mint)) };
+  };
+  /**
+   * The evening as it was measured: the day's spend above 85 % of what the pace has released, so discovery lives on
+   * its reserve (8 % of what is released), of which `room` calls are left now. The reserve grows as the day goes on:
+   * here by one call every five minutes.
+   */
+  const squeeze = (budget: CallBudget, room: number) => {
+    const line = CAP * budget.paceShare();
+    const mine = Math.ceil(line * LANE_RESERVE.discovery!) - room;
+    const used = Math.max(Math.floor(line * 0.96), budget.stats().used + 1);
+    budget.restore({ day: DAY, used, byLane: { ...budget.stats().byLane, price: used - mine, discovery: mine }, byEndpoint: {} });
+    expect([budget.allows('discovery', room), budget.allows('discovery', room + 1)]).toEqual([true, false]);
+  };
+  const short = () => rig({ dailyCap: CAP, paceLead: PACE_LEAD });
+  type Rig = ReturnType<typeof short>;
+  const searched = (r: Rig) => r.cg.of('token_pools').map((q) => q.ids[0]!);
+  /** Let time pass in steps of 30 s, the collector working at each; returns the pool searches made meanwhile. */
+  const pass = async (r: Rig, ms: number) => {
+    const before = searched(r).length;
+    for (let t = 0; t < ms; t += 30_000) {
+      r.clock.t += 30_000;
+      await r.settle();
+    }
+    return searched(r).slice(before);
+  };
+  /** Wait (at most three hours) until the lane has room for `calls`, without the collector running. */
+  const untilRoom = (r: Rig, calls: number) => {
+    for (let i = 0; i < 360 && !r.budget.allows('discovery', calls); i++) r.clock.t += 30_000;
+    expect(r.budget.allows('discovery', calls)).toBe(true);
+  };
+
+  it('a refusal between two pages is not a failure: nothing backs off, nothing loops, and the next attempt waits for room for the pages it needs', async () => {
+    const r = short();
+    const big = asset('refused', 45);
+    r.cg.setPools(big.mint, big.pages());
+    r.service.setUniverse([big.mint]);
+    r.service.setAssets([big.mint]);
+    squeeze(r.budget, 2);
+    await r.settle();
+    // Never discovered, so nothing says it needs three calls: two are made, the third is refused.
+    expect(searched(r)).toEqual([big.mint, big.mint]);
+    expect(r.service.diagnostics()).toMatchObject({ discoveries: 0, discoveryFailures: 0, discoveryRefusals: 1 });
+    const snap = r.service.snapshot(big.mint);
+    expect(snap.status).toBe('pending');
+    expect(snap.pending?.state).not.toBe('retrying');
+    // The reserve releases a call every five minutes. Before the change each was spent on page 1 again; now none is
+    // spent until there is room for three.
+    expect(await pass(r, 9 * 60_000)).toEqual([]);
+    untilRoom(r, 3);
+    await r.settle();
+    expect(searched(r).length).toBe(5);
+    expect(r.service.snapshot(big.mint)).toMatchObject({ discoveredPools: 45 });
+    expect(r.service.diagnostics()).toMatchObject({ discoveries: 1, discoveryFailures: 0, discoveryRefusals: 1 });
+  });
+
+  it('does not start a re-discovery the lane cannot finish, and completes it in one go once it can', async () => {
+    const r = short();
+    const big = asset('whole', 45);
+    r.cg.setPools(big.mint, big.pages());
+    r.service.setUniverse([big.mint]);
+    r.service.setAssets([big.mint]);
+    await r.settle();
+    expect(searched(r).length).toBe(3);
+    r.clock.t += ACTIVITY_TIMING.discoveryMs + 60_000;
+    squeeze(r.budget, 2);
+    // Room for two of the three pages it read last time: not one call is made for it.
+    expect(await pass(r, 4 * 60_000)).toEqual([]);
+    expect(r.service.diagnostics().discoveryRefusals).toBe(0);
+    untilRoom(r, 3);
+    const before = r.service.snapshot(big.mint).discoveredAt!;
+    await r.settle();
+    expect(searched(r).length).toBe(6);
+    expect(r.service.snapshot(big.mint).discoveredAt!).toBeGreaterThan(before);
+    expect(r.service.diagnostics()).toMatchObject({ discoveries: 2, discoveryFailures: 0, discoveryRefusals: 0 });
+  });
+
+  it('small assets wait with a large one first in line, but never longer than the hold; the large one then gets its turn', async () => {
+    const r = short();
+    const big = asset('head', 85);
+    const smalls = ['s1', 's2', 's3'].map((x) => asset(x, 10));
+    r.cg.setPools(big.mint, big.pages());
+    for (const s of smalls) r.cg.setPools(s.mint, s.pages());
+    r.service.setUniverse([big.mint, ...smalls.map((s) => s.mint)]);
+    r.service.setAssets([big.mint]);
+    await r.settle();
+    r.clock.t += 60_000;
+    r.service.setAssets([big.mint, ...smalls.map((s) => s.mint)]);
+    await r.settle();
+    expect(searched(r).length).toBe(5 + 3);
+    // Six hours on all four are due, the large one the longest. One call of room, one more every five minutes.
+    r.clock.t += ACTIVITY_TIMING.discoveryMs + 60_000;
+    const due = r.clock.t;
+    squeeze(r.budget, 1);
+    const log: { mint: string; min: number }[] = [];
+    let seen = searched(r).length;
+    for (let t = 0; t < 90 * 60_000; t += 30_000) {
+      r.clock.t += 30_000;
+      await r.settle();
+      for (const mint of searched(r).slice(seen)) log.push({ mint, min: (r.clock.t - due) / 60_000 });
+      seen = searched(r).length;
+    }
+    const first = (mint: string) => log.find((x) => x.mint === mint)!.min;
+    // Before the change the small assets took each call as it was released and the large one never read its five pages.
+    // Now: nothing for the length of the hold (the room is saved for the large one)...
+    expect(log[0]!.min).toBeGreaterThanOrEqual(ACTIVITY_TIMING.discoveryHoldMs / 60_000);
+    // ...then one small asset, since five calls of room had not gathered: it was not held longer than the hold.
+    expect(log[0]!.mint).toBe(smalls[0]!.mint);
+    expect(log[0]!.min).toBeLessThanOrEqual(ACTIVITY_TIMING.discoveryHoldMs / 60_000 + 1);
+    // The large one is read whole, in one run, before the hold would let a second small one pass.
+    expect(log.filter((x) => x.mint === big.mint).length).toBe(5);
+    expect(new Set(log.filter((x) => x.mint === big.mint).map((x) => x.min)).size).toBe(1);
+    expect(first(big.mint)).toBeLessThan(first(smalls[1]!.mint));
+    // Everything due was discovered, each small asset with one call; nothing failed and nothing was refused half-way.
+    expect(log.length).toBe(5 + 3);
+    expect(r.service.diagnostics()).toMatchObject({ discoveries: 8, discoveryFailures: 0, discoveryRefusals: 0 });
+  });
+
+  it('an asset that grew needs more pages than last time: read at once when there is room, and with a short budget never more than once per extra page for nothing', async () => {
+    // With room: the longer discovery simply happens.
+    const free = short();
+    const a = asset('grew-free', 10);
+    free.cg.setPools(a.mint, a.pages());
+    free.service.setUniverse([a.mint]);
+    free.service.setAssets([a.mint]);
+    await free.settle();
+    free.cg.setPools(a.mint, a.pages(45));
+    free.clock.t += ACTIVITY_TIMING.discoveryMs + 60_000;
+    await free.settle();
+    expect(searched(free).length).toBe(1 + 3);
+    expect(free.service.snapshot(a.mint)).toMatchObject({ discoveredPools: 45 });
+    expect(free.service.diagnostics()).toMatchObject({ discoveryFailures: 0, discoveryRefusals: 0 });
+
+    // On the reserve: it starts with room for the one page it needed, learns at each refusal how many it needs now,
+    // and keeps showing what it holds meanwhile.
+    const r = short();
+    const b = asset('grew-short', 10);
+    r.cg.setPools(b.mint, b.pages());
+    r.service.setUniverse([b.mint]);
+    r.service.setAssets([b.mint]);
+    await r.settle();
+    r.cg.setPools(b.mint, b.pages(45));
+    r.clock.t += ACTIVITY_TIMING.discoveryMs + 60_000;
+    squeeze(r.budget, 1);
+    const made = await pass(r, 60 * 60_000);
+    // 1 (refused at page 2) + 2 (refused at page 3) + 3 (complete): six calls, three of them for nothing, then no more.
+    expect(made.length).toBe(6);
+    expect(r.service.snapshot(b.mint)).toMatchObject({ discoveredPools: 45 });
+    expect(r.service.diagnostics()).toMatchObject({ discoveries: 2, discoveryFailures: 0, discoveryRefusals: 2 });
+    // The next re-discovery knows it needs three (and starts only with room for them: see the tests above).
+    expect((r.service.exportState().assets[0] as unknown as { discoveryPages: number }).discoveryPages).toBe(3);
+  });
+
+  it('remembers across a restart how many pages an asset needs, and estimates it for state stored before the change', async () => {
+    const first = short();
+    const big = asset('stored', 45);
+    first.cg.setPools(big.mint, big.pages());
+    first.service.setUniverse([big.mint]);
+    first.service.setAssets([big.mint]);
+    await first.settle();
+    const stored = structuredClone(first.service.exportState());
+    expect((stored.assets[0] as unknown as { discoveryPages: number }).discoveryPages).toBe(3);
+    for (const legacy of [false, true]) {
+      const state = structuredClone(stored);
+      if (legacy) delete (state.assets[0] as unknown as { discoveryPages?: number }).discoveryPages;
+      const r = short();
+      r.cg.setPools(big.mint, big.pages());
+      r.service.setUniverse([big.mint]);
+      expect(r.service.importState(state)).toBe(1);
+      r.service.setAssets([big.mint]);
+      r.clock.t += ACTIVITY_TIMING.discoveryMs + 60_000;
+      squeeze(r.budget, 2);
+      expect(await pass(r, 4 * 60_000)).toEqual([]);
+      untilRoom(r, 3);
+      await r.settle();
+      expect(searched(r).length).toBe(3);
+      expect(r.service.diagnostics()).toMatchObject({ discoveryFailures: 0, discoveryRefusals: 0 });
+    }
+  });
+
+  it('a real failure still backs off as before, and a budget refusal on the first page costs nothing', async () => {
+    const r = short();
+    const a = asset('failing', 10);
+    r.cg.setPools(a.mint, a.pages());
+    r.cg.failing.add(a.mint);
+    r.service.setUniverse([a.mint]);
+    r.service.setAssets([a.mint]);
+    await r.settle();
+    expect(r.service.diagnostics()).toMatchObject({ discoveryFailures: 1, discoveryRefusals: 0 });
+    expect(r.service.snapshot(a.mint).pending).toMatchObject({ state: 'retrying', resumesAt: r.clock.t + ACTIVITY_TIMING.discoveryRetryMs });
+    // No room at all: no request is made, and no failure or refusal is counted.
+    const none = short();
+    const b = asset('no-room', 10);
+    none.cg.setPools(b.mint, b.pages());
+    none.service.setUniverse([b.mint]);
+    none.service.setAssets([b.mint]);
+    squeeze(none.budget, 1);
+    await none.budget.acquire('discovery');
+    none.budget.succeeded('discovery', 'x');
+    expect(none.budget.allows('discovery')).toBe(false);
+    await none.settle();
+    expect(searched(none)).toEqual([]);
+    expect(none.service.diagnostics()).toMatchObject({ discoveryFailures: 0, discoveryRefusals: 0 });
+  });
+});

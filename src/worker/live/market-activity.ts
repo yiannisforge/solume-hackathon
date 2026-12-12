@@ -38,6 +38,13 @@ export const ACTIVITY_TIMING = {
   rediscoverBelow: 0.9,
   /** …but not more often than this. */
   rediscoverMinMs: 15 * 60_000,
+  /**
+   * A discovery starts only when its lane has room for all the pages it is expected to read (see `next`). While the
+   * asset first in line waits for that room, the assets behind it wait with it — for this long at most; then one that
+   * fits goes ahead, and the wait starts again. So a large asset is not overtaken by every small one (which is how
+   * it never got its turn), and small ones are never held for longer than this by a large one.
+   */
+  discoveryHoldMs: 15 * 60_000,
   maxPages: 5,
   /** Stop paging once another full page could add less than this share of the volume already seen. */
   tailShare: 0.002,
@@ -152,6 +159,11 @@ interface AssetState {
   discoveredAt: number;
   nextDiscoveryAt: number;
   discoveryFailures: number;
+  /**
+   * Calls a discovery of this asset needs, as far as known: the pages the last one read, or the page at which the
+   * budget stopped one (0 = not known: estimated from the pools found). A discovery starts only with room for these.
+   */
+  discoveryPages: number;
   discoveredPools: number;
   truncated: boolean;
   noPools: boolean;
@@ -216,9 +228,13 @@ export class MarketActivityService {
   /** Something worth storing changed since the last export. */
   private dirty = false;
   private restoredAt: number | null = null;
+  /** The asset first in line for discovery that its lane has no room for yet, and since when the others wait with it. */
+  private discoveryHold: { mint: string; since: number } | null = null;
   private readonly counters = {
     discoveries: 0,
     discoveryFailures: 0,
+    /** Discoveries the budget stopped between two pages (not failures: the asset stays due). */
+    discoveryRefusals: 0,
     refreshCalls: 0,
     poolsRefreshed: 0,
     refreshFailures: 0,
@@ -264,7 +280,7 @@ export class MarketActivityService {
   }
 
   private create(mint: string): AssetState {
-    const a: AssetState = { mint, listed: false, order: Number.MAX_SAFE_INTEGER, tracked: [], discoveredAt: 0, nextDiscoveryAt: 0, discoveryFailures: 0, discoveredPools: 0, truncated: false, noPools: false, tokenVolume24h: null, thinStreak: 0, volumeAskedAt: 0, pokedAt: 0, lastRequestAt: 0 };
+    const a: AssetState = { mint, listed: false, order: Number.MAX_SAFE_INTEGER, tracked: [], discoveredAt: 0, nextDiscoveryAt: 0, discoveryFailures: 0, discoveryPages: 0, discoveredPools: 0, truncated: false, noPools: false, tokenVolume24h: null, thinStreak: 0, volumeAskedAt: 0, pokedAt: 0, lastRequestAt: 0 };
     this.assets.set(mint, a);
     return a;
   }
@@ -493,9 +509,18 @@ export class MarketActivityService {
     return hot ? { kind: 'hot', every: ACTIVITY_TIMING.hotMs } : { kind: 'warm', every: ACTIVITY_TIMING.warmMs };
   }
 
+  /** The calls a discovery of the asset is expected to make: one per page, as last time (or as far as one got). */
+  private pagesNeeded(a: AssetState): number {
+    const pages = a.discoveryPages > 0 ? a.discoveryPages : Math.ceil((a.discoveredPools + 1) / POOLS_PER_PAGE);
+    return Math.min(ACTIVITY_TIMING.maxPages, Math.max(1, pages));
+  }
+
   /** The most urgent job a lane's budget still allows, or null. */
   private next(now: number, blocked: ReadonlySet<CallLane>): Job | null {
     const allowed = (lane: CallLane) => !blocked.has(lane) && this.deps.client.budget.allows(lane);
+    // A discovery is several calls in a row: it starts only when its lane has room for all of them. One the budget
+    // stops half-way has spent its first pages for nothing.
+    const fits = (a: AssetState, lane: CallLane) => !blocked.has(lane) && this.deps.client.budget.allows(lane, this.pagesNeeded(a));
     const opened = this.opened(now);
     const watched = [...this.assets.values()].filter((a) => opened.has(a.mint));
 
@@ -504,7 +529,7 @@ export class MarketActivityService {
 
     // 1. An opened asset that was never discovered.
     if (allowed('watch')) {
-      const a = watched.filter((x) => x.discoveredAt === 0 && x.nextDiscoveryAt <= now).sort((x, y) => y.lastRequestAt - x.lastRequestAt)[0];
+      const a = watched.filter((x) => x.discoveredAt === 0 && x.nextDiscoveryAt <= now && fits(x, 'watch')).sort((x, y) => y.lastRequestAt - x.lastRequestAt)[0];
       if (a) return { lane: 'watch', run: () => this.discover(a, 'watch') };
     }
 
@@ -567,11 +592,27 @@ export class MarketActivityService {
       }
     }
     // 5. Discovery: assets never discovered first (the owner's order), then the longest overdue.
-    if (allowed('discovery')) {
+    if (!blocked.has('discovery')) {
       // An asset held only because someone asked for it is searched once its panel counts as opened (see opened()):
       // a single request for each of thousands of tokens starts no search.
-      const a = [...this.assets.values()].filter((x) => x.nextDiscoveryAt <= now && (x.listed || x.discoveredAt > 0 || opened.has(x.mint))).sort((x, y) => Number(x.discoveredAt !== 0) - Number(y.discoveredAt !== 0) || (x.discoveredAt === 0 ? x.order - y.order : x.nextDiscoveryAt - y.nextDiscoveryAt))[0];
-      if (a) return { lane: 'discovery', run: () => this.discover(a, 'discovery') };
+      const due = [...this.assets.values()].filter((x) => x.nextDiscoveryAt <= now && (x.listed || x.discoveredAt > 0 || opened.has(x.mint))).sort((x, y) => Number(x.discoveredAt !== 0) - Number(y.discoveredAt !== 0) || (x.discoveredAt === 0 ? x.order - y.order : x.nextDiscoveryAt - y.nextDiscoveryAt));
+      const head = due[0];
+      if (!head) this.discoveryHold = null;
+      else if (fits(head, 'discovery')) {
+        this.discoveryHold = null;
+        return { lane: 'discovery', run: () => this.discover(head, 'discovery') };
+      } else if (this.discoveryHold?.mint !== head.mint) {
+        // The lane has no room for all of its pages yet: the room grows as the day's allowance is released, and the
+        // assets behind it wait with it, so that smaller ones do not take the room as fast as it appears.
+        this.discoveryHold = { mint: head.mint, since: now };
+      } else if (now - this.discoveryHold.since >= ACTIVITY_TIMING.discoveryHoldMs) {
+        // Waited long enough: the first asset behind it that fits goes ahead, and the wait starts again.
+        const a = due.find((x) => fits(x, 'discovery'));
+        if (a) {
+          this.discoveryHold = { mint: head.mint, since: now };
+          return { lane: 'discovery', run: () => this.discover(a, 'discovery') };
+        }
+      }
     }
     // 6. Everything else that is due.
     if (allowed('pools_warm')) {
@@ -623,8 +664,9 @@ export class MarketActivityService {
     const started = this.deps.now();
     const seen = new Map<string, CoinGeckoPool>();
     let truncated = false;
+    let page = 1;
     try {
-      for (let page = 1; page <= ACTIVITY_TIMING.maxPages; page++) {
+      for (; page <= ACTIVITY_TIMING.maxPages; page++) {
         const { pools, full } = await this.deps.client.tokenPools(a.mint, page, lane);
         let sawIdle = false;
         for (const p of pools) {
@@ -643,6 +685,16 @@ export class MarketActivityService {
         if (page === ACTIVITY_TIMING.maxPages) truncated = true;
       }
     } catch (err) {
+      if (err instanceof CallBudgetError) {
+        // Solume's own budget said not now: nothing failed, so nothing backs off. The asset stays due, and the next
+        // attempt starts only with room for at least the page this one was stopped at — so a refusal can neither
+        // loop nor spend the first pages again and again.
+        if (page > 1) {
+          a.discoveryPages = Math.max(this.pagesNeeded(a), page);
+          this.counters.discoveryRefusals++;
+        }
+        throw err;
+      }
       a.discoveryFailures++;
       a.nextDiscoveryAt = started + Math.min(ACTIVITY_TIMING.discoveryMs, ACTIVITY_TIMING.discoveryRetryMs * 2 ** (a.discoveryFailures - 1));
       this.counters.discoveryFailures++;
@@ -667,6 +719,7 @@ export class MarketActivityService {
     }
     a.tracked = traded.filter((p) => keep.has(p.address)).map((p) => p.address);
     a.discoveredPools = traded.length;
+    a.discoveryPages = Math.min(page, ACTIVITY_TIMING.maxPages);
     a.truncated = truncated;
     a.noPools = traded.length === 0;
     a.discoveredAt = now;
@@ -806,7 +859,7 @@ export class MarketActivityService {
       const a = this.assets.get(s.mint) ?? this.create(s.mint);
       const tracked = s.tracked.filter((address) => pools.has(address));
       // Listed as stored until the owner next says which assets it lists: a restored asset is not pruned meanwhile.
-      Object.assign(a, { ...s, tracked, discoveryFailures: 0, thinStreak: Number.isFinite(s.thinStreak) ? s.thinStreak : 0, listed: a.listed || s.listed === true, lastRequestAt: Math.max(a.lastRequestAt, now) });
+      Object.assign(a, { ...s, tracked, discoveryFailures: 0, discoveryPages: Number.isFinite(s.discoveryPages) && s.discoveryPages > 0 ? Math.min(ACTIVITY_TIMING.maxPages, Math.floor(s.discoveryPages)) : 0, thinStreak: Number.isFinite(s.thinStreak) ? s.thinStreak : 0, listed: a.listed || s.listed === true, lastRequestAt: Math.max(a.lastRequestAt, now) });
       for (const address of tracked) {
         const p = pools.get(address)!;
         p.owners.add(a.mint);

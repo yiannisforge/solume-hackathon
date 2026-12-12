@@ -34,13 +34,16 @@ const marketPace = Object.values(paceModules)[0] ?? null;
 const DAY = 86_400_000;
 const MIN = 60_000;
 /** Thursday 10 December 2026, 00:00 UTC: a US trading day (New York is UTC−5). */
-const DAY_START = Date.UTC(2026, 11, 10);
+const THURSDAY = Date.UTC(2026, 11, 10);
+/** The day being run: that Thursday unless the scenario names another (set at the start of each run; runs are sequential). */
+let DAY_START = THURSDAY;
 const USDC = addr('bench-usdc');
 
 type Session = 'overnight' | 'pre_market' | 'core' | 'after_hours';
 /** The US session by the UTC clock of that Thursday (the bench does not depend on the code under test for it). */
 function sessionAt(ms: number): Session {
   const h = ((ms - DAY_START) % DAY) / 3_600_000;
+  if (new Date(DAY_START).getUTCDay() === 6) return 'overnight'; // Saturday: the market is shut all day
   if (h < 1) return 'after_hours'; // Wednesday's, until 20:00 New York
   if (h < 9) return 'overnight';
   if (h < 14.5) return 'pre_market';
@@ -91,6 +94,14 @@ interface Scenario {
   monitor?: 'opening' | 'passive';
   /** Unexpected activity: the busy-pool level is multiplied by `factor` between these UTC hours, whatever the session. */
   surge?: { from: number; to: number; factor: number };
+  /** The UTC day run (default: Thursday 10 December 2026). saturday = 12 December 2026: the market is shut, the pace flat. */
+  day?: 'friday' | 'saturday';
+  /**
+   * New pools through the day: every `everyHours`, each asset with at least 20 pools gets one more traded pool holding
+   * `share` of its volume. Only a re-discovery finds it, so the tracked share of the token-level volume (the panel's
+   * coverage) falls until the asset is discovered again. An assumption, sized to the erosion measured on 11 December.
+   */
+  drift?: { everyHours: number; share: number };
 }
 
 interface ListedRow { cls: string; jup1h: boolean; jup24h: boolean; pools: number; discovered: number; traded1h: number; traded30m: number; traded5m: number; meteora: number; share: number | null }
@@ -120,6 +131,7 @@ const rand = (a: number, b: number): number => {
 };
 
 async function runDay(sc: Scenario) {
+  DAY_START = sc.day === 'saturday' ? Date.UTC(2026, 11, 12) : sc.day === 'friday' ? Date.UTC(2026, 11, 11) : THURSDAY;
   const world = buildWorld();
   const clock = { t: DAY_START };
   const now = () => clock.t;
@@ -160,7 +172,7 @@ async function runDay(sc: Scenario) {
   const poolRow = (t: Token, j: number): CoinGeckoPool => {
     const { n, d } = poolsOf(t);
     const r = t.listed !== null ? world.rows[t.listed]! : null;
-    const h24 = j < n ? (996_000 / n) * (1 + (n - j) * 1e-6) : 4_000 / Math.max(1, d - n);
+    const h24 = j >= BORN ? bornUsd() : j < n ? (996_000 / n) * (1 + (n - j) * 1e-6) : 4_000 / Math.max(1, d - n);
     const busy = r ? j < busyCount(r) : t.cls === 'live' && j === 0 && sessionAt(clock.t) === 'core';
     const b = Math.floor(clock.t / (5 * MIN));
     const trades = (k: number): number => {
@@ -176,11 +188,44 @@ async function runDay(sc: Scenario) {
     return { address, dexId: r && j < r.meteora ? 'meteora' : 'orca', name: 'A / USDC', baseMint: t.mint, quoteMint: USDC, volume: windows((tf) => (tf === '24h' ? h24 : tf === '6h' ? h24 / 4 : tf === '1h' ? h1 : short[tf])), buys: windows(() => 1), sells: windows(() => 1), buyUsd: windows(() => 0), sellUsd: windows(() => 0), reserveUsd: 50_000, basePriceUsd: 100, quotePriceUsd: 1, at: clock.t };
   };
   for (const t of world.tokens) for (let j = 0; j < poolsOf(t).d; j++) poolOwner.set(poolAddr(t.mint, j), { t, j });
+  // Pools that appear during the day (sc.drift): index BORN + k, listed first by CoinGecko (they trade more than the tail).
+  const BORN = 10_000;
+  const drifts = (t: Token) => sc.drift !== undefined && t.listed !== null && world.rows[t.listed]!.pools >= 20;
+  const born = (t: Token) => (drifts(t) ? Math.floor((clock.t - DAY_START) / (sc.drift!.everyHours * 3_600_000)) : 0);
+  const bornUsd = () => 1_000_000 * sc.drift!.share;
+  if (sc.drift) for (const t of world.tokens) if (drifts(t)) for (let k = 0; k < Math.ceil(24 / sc.drift.everyHours); k++) poolOwner.set(poolAddr(t.mint, BORN + k), { t, j: BORN + k });
   const tokenVolume = (t: Token): number | null => {
     if (t.cls === 'none') return null;
     if (t.listed === null) return t.extraPools > 0 ? 1_000_000 : 0;
     const r = world.rows[t.listed]!;
-    return r.pools === 0 ? 0 : r.share ? 996_000 / r.share : 1_000_000;
+    return (r.pools === 0 ? 0 : r.share ? 996_000 / r.share : 1_000_000) + born(t) * (sc.drift ? bornUsd() : 0);
+  };
+
+  // ---- discovery, as the monitor of the deployment sees it and as only a bench can ------------------
+  const hourNow = () => Math.min(23, Math.floor((clock.t - DAY_START) / 3_600_000));
+  const disc = { calls: [] as number[], done: [] as number[], doneMulti: [] as number[], wasted: [] as number[], refusedStarts: 0 };
+  /** Calls of the discovery attempt under way per asset, and the `discoveredAt` it would replace. */
+  const attempt = new Map<string, { calls: number; before: number | null }>();
+  let snapshotOf: (mint: string) => { discoveredAt: number | null } = () => ({ discoveredAt: null });
+  const isMulti = (mint: string) => { const t = world.byMint.get(mint); return !!t && poolsOf(t).d > 20; };
+  /** Close the asset's attempt: completed if `discoveredAt` moved since it began, else its calls bought nothing. */
+  const settle = (mint: string) => {
+    const a = attempt.get(mint);
+    if (!a) return;
+    attempt.delete(mint);
+    const h = hourNow();
+    if (snapshotOf(mint).discoveredAt !== a.before) {
+      disc.done[h] = (disc.done[h] ?? 0) + 1;
+      if (isMulti(mint)) disc.doneMulti[h] = (disc.doneMulti[h] ?? 0) + 1;
+    } else disc.wasted[h] = (disc.wasted[h] ?? 0) + a.calls;
+  };
+  const noteDiscoveryCall = (mint: string, page: number) => {
+    if (page === 1) {
+      settle(mint);
+      attempt.set(mint, { calls: 0, before: snapshotOf(mint).discoveredAt });
+    }
+    const a = attempt.get(mint);
+    if (a) a.calls++;
   };
 
   const spend = async (lane: CallLane, endpoint: string) => {
@@ -192,11 +237,16 @@ async function runDay(sc: Scenario) {
     configured: true,
     budget,
     async tokenPools(mint: string, page: number, lane: CallLane) {
+      noteDiscoveryCall(mint, page);
       await spend(lane, 'token_pools');
+      disc.calls[hourNow()] = (disc.calls[hourNow()] ?? 0) + 1;
       const t = world.byMint.get(mint);
       const d = t ? poolsOf(t).d : 0;
+      const b = t ? born(t) : 0;
       const from = (page - 1) * 20;
-      const pools = t ? Array.from({ length: Math.max(0, Math.min(20, d - from)) }, (_, k) => poolRow(t, from + k)) : [];
+      // The pools born today first, then the fixture's own.
+      const index = (i: number) => (i < b ? BORN + i : i - b);
+      const pools = t ? Array.from({ length: Math.max(0, Math.min(20, d + b - from)) }, (_, k) => poolRow(t, index(from + k))) : [];
       return { pools, full: pools.length >= 20 };
     },
     async poolsMulti(addresses: readonly string[], lane: CallLane) {
@@ -256,6 +306,7 @@ async function runDay(sc: Scenario) {
   const canStore = () => typeof (service as unknown as { exportState?: unknown }).exportState === 'function';
   const start = (restoring: boolean) => {
     service = new MarketActivityService({ client, log: silentLogger, now });
+    snapshotOf = (mint) => service.snapshot(mint);
     if (restoring && stored && canStore()) (service as unknown as { importState(s: unknown): number }).importState(stored);
     const inner = createCoinGeckoMarketProvider({ client, jupiter, activity: service, multipliers: { get: () => 1, due: () => [], refresh: async () => 0 }, log: silentLogger, now });
     extras = () => inner.tradedTokens();
@@ -291,6 +342,7 @@ async function runDay(sc: Scenario) {
   let panelMinutesReady = 0;
   let limitedMinutes = 0;
   const hourly: number[] = [];
+  const discHourly: { overdue: number; overdueMulti: number; oldestH: number; covMin: number | null; covMean: number | null; under90: number }[] = [];
   const blockedMinutes: Partial<Record<CallLane, number>> = {};
   const openAges: number[] = [];
   const largest = [...world.rows.map((r, i) => ({ i, pools: r.pools }))].sort((a, b) => b.pools - a.pools).map((x) => listedMints[x.i]!);
@@ -369,6 +421,29 @@ async function runDay(sc: Scenario) {
       const h = minute / 60;
       if (sc.readers && h >= sc.readers.from + 1 / 60 && h < sc.readers.to) for (const m of watched) openAges.push(Math.max(...service.snapshot(m).pools.map((p) => clock.t - p.at)) / 1000);
       if (minute % 60 === 0) hourly.push(budget.stats().used);
+      if (minute % 60 === 59) {
+        // At the end of each hour: pool lists overdue (as the monitor counts them: older than 6.25 h) and coverage.
+        for (const m of [...attempt.keys()]) if (snapshotOf(m).discoveredAt !== attempt.get(m)!.before) settle(m);
+        let overdue = 0;
+        let overdueMulti = 0;
+        let oldest = 0;
+        const shares: number[] = [];
+        for (const m of withPools) {
+          const snap = service.snapshot(m);
+          if (!snap.discoveredAt) continue;
+          const age = (clock.t - snap.discoveredAt) / 3_600_000;
+          oldest = Math.max(oldest, age);
+          if (age > 6.25) { overdue++; if (isMulti(m)) overdueMulti++; }
+          const t = world.byMint.get(m)!;
+          if (drifts(t)) {
+            // The true volume, now, of the pools the collector tracks ÷ the true token-level volume.
+            const held = snap.pools.reduce((s, p) => { const o = poolOwner.get(p.address); return s + (o ? poolRow(o.t, o.j).volume['24h'] ?? 0 : 0); }, 0);
+            shares.push(held / tokenVolume(t)!);
+          }
+        }
+        shares.sort((a, b) => a - b);
+        discHourly.push({ overdue, overdueMulti, oldestH: Math.round(oldest * 10) / 10, covMin: shares.length ? Math.round(shares[0]! * 1000) / 10 : null, covMean: shares.length ? Math.round((shares.reduce((a, b) => a + b, 0) / shares.length) * 1000) / 10 : null, under90: shares.filter((x) => x < 0.9).length });
+      }
       for (const m of withPools) if (!discoveredAtMin.has(m) && service.snapshot(m).status !== 'pending') discoveredAtMin.set(m, minute - startStep / 12);
     }
     // Panels poll every 15 seconds; each reader is a visitor of their own with one panel open.
@@ -407,6 +482,14 @@ async function runDay(sc: Scenario) {
     windows: Object.fromEntries(Object.entries(windowStats).map(([tf, w]) => { const n = w.fresh + w.partial + w.stale; const pct = (x: number, of: number) => (of > 0 ? Math.round((x / of) * 10_000) / 100 : null); return [tf, { freshPct: pct(w.fresh, n), partialPct: pct(w.partial, n), stalePct: pct(w.stale, n), lateVolumePct: pct(w.late, w.held), unseenVolumePct: pct(w.unseen, w.real) }]; })),
     openPanelOldestPoolSec: { p50: q(openAges, 0.5), p95: q(openAges, 0.95), max: q(openAges, 1), within45s: openAges.length ? Math.round((openAges.filter((x) => x <= 45).length / openAges.length) * 1000) / 10 : null },
     usedByHour: hourly,
+    // Discovery by hour: calls, completed discoveries (all / of assets needing more than one page), calls of attempts
+    // that did not complete, and at the end of each hour the overdue pool lists and the coverage of the drifting assets.
+    discovery: (() => {
+      const fill = (xs: number[]) => Array.from({ length: 24 }, (_, h) => xs[h] ?? 0);
+      const sum = (xs: number[]) => xs.reduce((a, b) => a + (b ?? 0), 0);
+      const from18 = (xs: number[]) => sum(fill(xs).slice(18));
+      return { calls: sum(disc.calls), completed: sum(disc.done), completedMulti: sum(disc.doneMulti), wastedCalls: sum(disc.wasted), evening: { calls: from18(disc.calls), completed: from18(disc.done), completedMulti: from18(disc.doneMulti), wastedCalls: from18(disc.wasted) }, callsByHour: fill(disc.calls), completedByHour: fill(disc.done), completedMultiByHour: fill(disc.doneMulti), wastedByHour: fill(disc.wasted), endOfHour: discHourly, failures: (service.diagnostics() as unknown as { discoveryFailures?: number }).discoveryFailures ?? null };
+    })(),
     order: sc.order ?? 'fixture',
     cold: sc.cold ?? null,
     monitor: sc.monitor ?? null,
@@ -462,6 +545,14 @@ const scenarios = (): Scenario[] => {
     out.push({ name: `discovery: first start 11:47 on 11,000 used, order ${order}`, activity: 'weekday', restarts: [], pace: last, order, cold: { atMinute: 707, used: 11_000 } });
   }
   for (const monitor of [undefined, 'passive', 'opening'] as const) out.push({ name: `monitor: ${monitor ?? 'none'}`, activity: 'weekday', restarts: [], pace: last, order: 'mint', ...(monitor ? { monitor } : {}) });
+  // The evening re-discovery stall (docs/DISCOVERY_STALL_PROPOSAL.md): the two days it was measured on, shaped as they
+  // were (the passive monitor all day; Friday a trading day with a restart at the 11:05 deployment, Saturday shut),
+  // with new pools appearing through the day. The cap variants bracket what the deployment's effective cap may be.
+  const DRIFT = { everyHours: 2, share: 0.022 };
+  for (const dailyCap of [18_000, 16_000, 14_000, 11_000]) {
+    out.push({ name: `evening: friday 11 Dec, cap ${dailyCap}`, activity: 'weekday', restarts: [665], pace: last, order: 'activity', monitor: 'passive', day: 'friday', drift: DRIFT, dailyCap });
+    out.push({ name: `evening: saturday 12 Dec, cap ${dailyCap}`, activity: 'flat', restarts: [], pace: last, order: 'activity', monitor: 'passive', day: 'saturday', drift: DRIFT, dailyCap });
+  }
   return out;
 };
 
