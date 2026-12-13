@@ -87,8 +87,10 @@ simulated day never runs short, at 16,000 to 11,000 it does. Old = `b231bf3` sou
 
 (The one asset under 90 % in every run is in the fixture: CoinGecko's pool list does not cover its volume.)
 
-- **Where the budget is not short, nothing changes:** all 18,000-cap evening scenarios and 9 of the 16 existing
-  regression scenarios give the same figures in every lane, call for call.
+- **Where the budget is not short, nothing changes:** the 18,000-cap evening scenarios, Saturday at 16,000 and 8 of the 16
+  existing regression scenarios give the same figures in every lane, call for call. The other 8 are days on which
+  the simulated budget runs short; they change in the same direction as the table (for example "busy day + readers":
+  multi-page discoveries 56 → 110, wasted calls 256 → 1, total calls 16,484 → 16,491).
 - **The old code reproduces the fault:** in every short scenario it completes no multi-page discovery between 18:00
   and 24:00 (0 against 5 to 27 with the fix), as measured on both evenings.
 - **Discovery consumption is not increased:** the lane makes the same number of calls or 2 fewer. It is bounded by
@@ -97,7 +99,7 @@ simulated day never runs short, at 16,000 to 11,000 it does. Old = `b231bf3` sou
   always under the unchanged cap. That difference is not discovery: pools the completed discoveries find are then
   refreshed like any other tracked pool.
 - **Other lanes:** opened-panel figures unchanged where panels were simulated (99.3 % within 45 s before and after;
-  heavy-reader scenarios within 0.2 points). Busy-pool age p95 2.4 to 2.5 minutes before and after. Share of panels
+  heavy-reader scenarios within 0.2 points). Busy-pool age p95 within 0.1 minute of before in every scenario. Share of panels
   with a current 5-minute window: unchanged at 16,000 and above; 99.74 % → 99.46 % (Fri, 14,000).
 - **One trade-off, in the two 11,000 scenarios only:** current 5-minute windows 72.7 % → 70.6 % (Fri) and 90.0 % →
   84.5 % (Sat). There the whole day is starved (pool refreshes held for 650 to 790 minutes in both old and new,
@@ -108,7 +110,7 @@ simulated day never runs short, at 16,000 to 11,000 it does. Old = `b231bf3` sou
 ## 3. Existing functionality and refresh frequencies
 
 - **Tested:** the full suite passes unchanged apart from the 8 added tests; no existing test was modified.
-- **Simulated:** 9 regression scenarios identical; in the other 7 (budget short) the differences are those above.
+- **Simulated:** 8 regression scenarios identical; in the other 8 (budget short) the differences are those above.
 - **Code review of the diff:** the only behaviour that changes is when a discovery starts and what a budget refusal
   does to it. Refresh scheduling, lanes other than discovery, panel responses and calculations are not touched.
   For a single call `allows(lane)` and `blocked(lane)` return exactly what they did (tested for every lane).
