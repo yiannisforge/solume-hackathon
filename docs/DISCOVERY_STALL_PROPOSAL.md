@@ -1,6 +1,7 @@
 # Proposal: the evening re-discovery stall (not implemented)
 
-Status: proposal for the owner's decision. Nothing here is implemented or deployed. Preview release 2
+Status: approved for implementation on 12 December 2026 and implemented in commit `cb552eb` (see
+`docs/PREVIEW_RELEASE_3.md` for the tests, the benchmark and the deployment commands). Not deployed. Preview release 2
 (`b231bf3`, version `b1149b01`) is unchanged. Written 12 December 2026, about 23:00 UTC.
 
 ## 1. What is measured

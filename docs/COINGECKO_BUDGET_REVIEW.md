@@ -768,3 +768,10 @@ Inferred, not measured: the discovery lane may start a call only while the day's
 pace has released, or while discovery itself has used less than its 8 % reserve (`LANE_CEILING`, `LANE_RESERVE` in
 `budget.ts`). In the evening both conditions appear to fail until the counters reset at 00:00 UTC. The owner
 diagnostics (`/api/live/diagnostics`: `pace`, `byLane`, `refused`) would confirm or refute this in one reading.
+
+### Midnight UTC, 12 to 13 December 2026: the backlog cleared again
+
+Measured, release 2 unchanged. Last sweep before midnight (23:52): 33 pool lists overdue (7 multi-page), oldest
+11.8 h, 17 assets under 90 % coverage. 69 assets were re-discovered between 00:00:03 and 00:02:46 UTC, 24 of them
+multi-page. At 00:07: 0 overdue, 3 assets under 90 % (SPCX 90 %, LLY 88 %, NEURALINK 64 %), nothing pending or
+limited, no list error. The correction prepared for this is in `docs/PREVIEW_RELEASE_3.md` (not deployed).
