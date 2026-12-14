@@ -775,3 +775,37 @@ Measured, release 2 unchanged. Last sweep before midnight (23:52): 33 pool lists
 11.8 h, 17 assets under 90 % coverage. 69 assets were re-discovered between 00:00:03 and 00:02:46 UTC, 24 of them
 multi-page. At 00:07: 0 overdue, 3 assets under 90 % (SPCX 90 %, LLY 88 %, NEURALINK 64 %), nothing pending or
 limited, no list error. The correction prepared for this is in `docs/PREVIEW_RELEASE_3.md` (not deployed).
+
+### Release 3, Sunday 13 December 2026, 00:17 UTC to 00:20 UTC Monday: the evening stall did not recur
+
+Release 3 (`cb552eb`, deployed as `a89e3da`, version `3ee44c37`), unchanged since 00:16 UTC on 13 December. All
+figures measured from the public API by the passive monitor unless marked otherwise.
+
+- **Availability and freshness.** 285 rounds, 0 asset-list errors. 99 catalogue sweeps: none with anything stale or
+  limited; one with an asset pending (BACon at 15:51, a newly listed asset queued for its first discovery, ok at the
+  next sweep). Every sampled panel read ok and current; panel response p95 under 530 ms in every hour.
+- **Prices.** 40-71 assets priced from CoinGecko. Seven rounds between 05:03 and 10:38 UTC priced 40-44, with the
+  rest falling back for `stale_price` and `price_disagrees` (weekend quotes); no `budget` fallback and no
+  all-Jupiter round all day. 53-66 from 22:20 to midnight.
+- **Opened panels, 14:27-14:33 UTC (MU, NET).** Both ok, fresh and never limited. About 150 s passed after opening
+  before every pool of both panels had been refreshed (NET's newest figure reached 216 s); after that MU refreshed
+  every 4-32 s and NET every 15-34 s, oldest figure 35 s at most, no gap over 45 s. The first full refresh took
+  longer than BLK's 90 s on 12 December; it is noted here and will be checked at Monday's tests.
+- **Re-discovery, the purpose of release 3.** The 06:00, 12:00 and 18:00 UTC rounds completed (18:00-18:02: ANT 79
+  pools, TSLAx 88, TTWO 59, GOOGLx 38, ANTHROPIC 33, QQQx 26, AMZNx 24, MSTRx 22). Unlike 11 and 12 December, assets
+  with more than 20 pools kept being re-discovered through the evening: 150 re-discoveries between 18:00 and 24:00,
+  26 of them multi-page, including RBLX 18:30, DJT 18:59, OPENAI 19:17 (92 pools), SPCX 20:13 (93), TSLAx 21:25,
+  NVDAx 21:44, DJT 22:27, QQQx 22:38, ANT 23:17 (82) and SPYx 23:48. Small assets kept getting through (124 with 20
+  pools or fewer). Overdue pool lists (older than 6.25 h): 0 at every sweep all day; oldest 6.0 h.
+- **Pool coverage.** No asset under 90 % from the afternoon on (NEURALINK 56-64 % until midday, then above 90 %).
+  At the same point on Saturday under release 2: 33 overdue (7 multi-page), oldest 11.8 h, 17 assets under 90 %
+  (TSLAx 54 %, SNDKx 29 %).
+- **Midnight UTC.** Nothing to clear: 25 assets re-discovered between 00:00 and 00:20 (4 multi-page: GOOGLx,
+  AMZNx, ANTHROPIC, DJT), against 69 under release 2 the night before, when the backlog was released at once. At
+  00:08: 0 overdue, none under 90 %, nothing pending or limited.
+- **Asset list.** 120-122 during the day (BACon added); 121 at midnight.
+
+Comparison with release 2 is between days, not a controlled experiment: Saturday and Sunday differ in market
+activity. The benchmark in `docs/PREVIEW_RELEASE_3.md` predicted no difference at an 18,000 daily cap and the
+improvement only under a short budget; the live evening is consistent with the fix (no stall), but the owner
+diagnostics were not read, so the budget state behind it is inferred, not measured.
