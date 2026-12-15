@@ -809,3 +809,42 @@ Comparison with release 2 is between days, not a controlled experiment: Saturday
 activity. The benchmark in `docs/PREVIEW_RELEASE_3.md` predicted no difference at an 18,000 daily cap and the
 improvement only under a short budget; the live evening is consistent with the fix (no stall), but the owner
 diagnostics were not read, so the budget state behind it is inferred, not measured.
+
+### Release 3, Monday 14 December 2026, 00:20 UTC to 00:20 UTC Tuesday: a weekday under release 3
+
+Same deployment, still unchanged. All figures measured from the public API by the passive monitor unless marked
+otherwise. The weekday comparison is with Friday 11 December under release 2.
+
+- **Availability and freshness.** 284 rounds, 0 asset-list errors. 99 catalogue sweeps: none with anything pending,
+  stale or limited. Every sampled panel read ok and current in every monitor run. Panel response p95 over an hour
+  was 400-680 ms all day, except 1.4 s in the hour to 19:05 UTC (US trading); back to 600-680 ms after 21:00.
+  Asset-list response p50/p95 2.1/3.6 s. Asset list 118-124.
+- **Prices.** 37-80 assets priced from CoinGecko. The low point was at the US open (14:36 and 14:41 UTC: 37 and 43),
+  from `price_disagrees` (up to 43) and `stale_price`; no `budget` fallback and no all-Jupiter round all day.
+- **Opened panels, 14:29-14:35 UTC (SPCX, LLY).** LLY (6 pools) had every pool refreshed about 90 s after opening,
+  then every 33-35 s. SPCX (92 pools) took about 3 min, then refreshed every 15-30 s, oldest figure 31 s at most.
+- **Opened panels, 20:24-20:30 UTC (GOOGLx, NEURALINK).** Both had every pool refreshed about 60 s after opening
+  (GOOGLx 36 pools, NEURALINK 7). Afterwards 22 polls each, all ok and fresh, never limited; refreshes every 21-34 s
+  (p50 27 s and 21 s), oldest figure 33 s at most, no gap over 45 s. Across the three release 3 tests the time to
+  the first full refresh varied from about 60 s to 3 min; larger pool counts took longer in two of them (inferred).
+- **Re-discovery.** 395 re-discoveries before 18:00 UTC (61 multi-page) and 131 between 18:00 and 24:00 (28
+  multi-page: SPYx 44 pools, ANTHROPIC 55, OPENAI 93, SPCX 86, DJT 58, TTWO 53, TSLAx 47, NVDAx 46, NET 43 and
+  others).
+  - **One slowdown, 17:31 to 18:18 UTC.** Only one re-discovery in those 47 minutes, while the batch first listed
+    around noon came due. Overdue pool lists rose to 12 at 18:25 (3 multi-page: SPYx 6.6 h, ANTHROPIC, MSTRx; the
+    rest small assets such as QQQ, NVDA and COIN). It cleared without intervention: re-discovery resumed at 18:26,
+    8 lists were overdue at 18:55 and 0 at 20:06. Seven small lists were briefly overdue at 22:18 (oldest 6.4 h).
+    Overdue was 0 at 23:45.
+  - **Cause not established.** The owner diagnostics were not read, so the cause is unknown; a budget hold is
+    possible but not measured.
+  - **Release 2 on Friday 11 December, same windows.** 25 lists overdue at 18:26 (oldest 12.3-15.1 h, every large
+    asset), 71 at 22:21 (oldest 16.4 h). No asset over 20 pools was re-discovered all evening.
+- **Pool coverage.** Three assets fell under 90 % during the slowdown (BXBL 27 % with 5 pools at 18:25, MRVLx 62-72 %,
+  OPENAI 86-88 %); BXBL recovered at its 18:35 re-discovery (9 pools). None under 90 % from 20:06 to midnight.
+- **Midnight UTC.** Nothing to clear: 6 re-discoveries between 23:30 and 00:25 (DJT 64 pools at 00:01), against 36
+  the night before under release 3 and 69 two nights before under release 2. At 00:15: 0 overdue, oldest 6.0 h,
+  none under 90 %, nothing pending or limited.
+
+Comparison with release 2 is between days, not a controlled experiment. The evening slowdown is the only departure
+from Sunday's pattern; it was shorter and far smaller than release 2's stall and cleared on its own. No change was
+made in response.
